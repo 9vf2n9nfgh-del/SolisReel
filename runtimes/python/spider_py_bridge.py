@@ -490,6 +490,25 @@ def _normalize_result(res):
     return {"data": res}
 
 
+def _prewarm_local_stream(url):
+    """Pre-warm local 127.0.0.1 decrypted stream URLs (e.g. Hongguo CENC MP4 proxy)
+    so mpv gets instant 206 bytes on first open instead of hitting lazy-download 404/timeout."""
+    if not isinstance(url, str):
+        return True
+    low = url.strip().lower()
+    if not (low.startswith("http://127.0.0.1:") or low.startswith("http://localhost:")):
+        return True
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(url.strip(), headers={"Range": "bytes=0-0"})
+    try:
+        with opener.open(req, timeout=25) as resp:
+            status = getattr(resp, "status", 200)
+            resp.read(1)
+            return 200 <= int(status) < 400
+    except Exception:
+        return False
+
+
 def _invoke_spider(payload):
     action = payload.get("action", "")
     site_id = str(payload.get("site_id", ""))
@@ -533,7 +552,15 @@ def _invoke_spider(payload):
     elif action in ("play", "player", "playerContent"):
         flag = str(params.get("flag") or params.get("route_name") or "")
         vid = str(params.get("id") or params.get("url") or "")
-        res = inst.playerContent(flag, vid, params.get("vipFlags") or [])
+        vip_flags = params.get("vipFlags") or []
+        norm = {}
+        for _attempt in range(3):
+            res = inst.playerContent(flag, vid, vip_flags)
+            norm = _normalize_result(res)
+            play_url = str(norm.get("url") or "").strip() if isinstance(norm, dict) else ""
+            if play_url and _prewarm_local_stream(play_url):
+                return norm
+        return norm
     else:
         raise ValueError(f"Unsupported action: {action}")
 

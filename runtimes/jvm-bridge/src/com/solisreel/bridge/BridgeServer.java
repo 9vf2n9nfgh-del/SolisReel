@@ -35,6 +35,17 @@ import java.util.zip.ZipFile;
 public class BridgeServer {
     private static final int DEFAULT_PORT = 19801;
     private static final int TVBOX_PROXY_PORT = 9978;
+    private static volatile int bridgeListenPort = DEFAULT_PORT;
+    private static final Map<String, String> BAIDU_M3U8_CACHE = java.util.Collections.synchronizedMap(
+            new LinkedHashMap<String, String>(32, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                    return size() > 32;
+                }
+            }
+    );
+    private static volatile String lastUcTvRaw = "";
+    private static volatile String lastUcTvDeviceId = "";
     private static final Map<String, Spider> SPIDER_CACHE = new ConcurrentHashMap<>();
     private static final Map<String, URLClassLoader> LOADER_CACHE = new ConcurrentHashMap<>();
     private static final Map<String, File> JAR_ASSETS_DIR_MAP = new ConcurrentHashMap<>();
@@ -75,10 +86,12 @@ public class BridgeServer {
             throw new IOException("Failed to create cache directory: " + cacheDir.getAbsolutePath());
         }
 
+        bridgeListenPort = port;
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
         server.createContext("/health", BridgeServer::handleHealth);
         server.createContext("/spider/invoke", BridgeServer::handleInvoke);
         server.createContext("/proxy", BridgeServer::handleTvBoxProxy);
+        server.createContext("/baidu_m3u8", BridgeServer::handleBaiduM3u8);
         server.setExecutor(Executors.newCachedThreadPool());
         server.start();
         startTvBoxProxyListener();
@@ -95,6 +108,40 @@ public class BridgeServer {
             System.err.println("[BridgeServer] TVBox local /proxy & /file listening on 127.0.0.1:" + TVBOX_PROXY_PORT);
         } catch (Throwable t) {
             System.err.println("[BridgeServer] TVBox /proxy port " + TVBOX_PROXY_PORT + " busy or unavailable: " + t.getMessage());
+        }
+    }
+
+    private static void handleBaiduM3u8(HttpExchange exchange) throws IOException {
+        try {
+            String rawQuery = exchange.getRequestURI().getRawQuery();
+            String id = "";
+            if (rawQuery != null) {
+                for (String pair : rawQuery.split("&")) {
+                    int eq = pair.indexOf('=');
+                    if (eq > 0 && "id".equals(pair.substring(0, eq))) {
+                        id = java.net.URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+                        break;
+                    }
+                }
+            }
+            String body = id.isEmpty() ? null : BAIDU_M3U8_CACHE.get(id);
+            if (body == null) {
+                exchange.sendResponseHeaders(404, -1);
+                exchange.close();
+                return;
+            }
+            byte[] data = body.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8");
+            exchange.sendResponseHeaders(200, data.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(data);
+            }
+        } catch (Throwable t) {
+            try {
+                exchange.sendResponseHeaders(500, -1);
+                exchange.close();
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -803,12 +850,18 @@ private static String findSpiderClass(StackTraceElement[] st) {
                 ucTvRaw = asString(rawCookies.get("uc_token"));
             }
             if (!ucTvRaw.trim().isEmpty()) {
+                lastUcTvRaw = ucTvRaw.trim();
                 writeUtf8Quietly(new File(filesDir, "uc_user"), buildFtyUcUserJson(ucTvRaw.trim()));
                 if (!useStatePrefs.contains("uc_useState")) {
                     useStateEd.putBoolean("uc_useState", true);
                 }
             } else if (explicitlyCleared.contains("uc_tv")) {
+                lastUcTvRaw = "";
                 deleteQuietly(new File(filesDir, "uc_user"));
+            }
+            String ucTvDev = rawCookies != null ? asString(rawCookies.get("uc_tv_device_id")) : "";
+            if (!ucTvDev.trim().isEmpty()) {
+                lastUcTvDeviceId = ucTvDev.trim();
             }
 
             if (!baidu.isEmpty() && !useStatePrefs.contains("bd_useState")) {
@@ -1979,7 +2032,16 @@ private static String findSpiderClass(StackTraceElement[] st) {
     private static volatile String cachedBaiduRawKey = "";
     private static volatile String cachedBaiduMergedCookie = "";
     private static volatile String cachedBaiduBdsToken = "";
+    private static volatile int cachedBaiduVipType = 0;
     private static volatile long cachedBaiduAtMs = 0L;
+
+    private static volatile String cachedUcMemberKey = "";
+    private static volatile boolean cachedUcIsVip = false;
+    private static volatile long cachedUcMemberAtMs = 0L;
+
+    private static final String UCTV_API = "https://open-api-drive.uc.cn";
+    private static final String UCTV_CLIENT_ID = "5acf882d27b74502b7040b0c65519aa7";
+    private static final String UCTV_SIGN_KEY = "l3srvtd7p42l0d0x1u8d7yc8ye9kki4d";
 
     private static String getJsonStr(JsonObject obj, String key) {
         if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) {
@@ -2027,16 +2089,21 @@ private static String findSpiderClass(StackTraceElement[] st) {
                     if (resolved != null && resolved.length >= 2 && resolved[0] != null && !resolved[0].isEmpty()) {
                         String mergedCookie = (resolved[1] != null && !resolved[1].isEmpty()) ? resolved[1] : ucCookie;
                         lastUcCookie = mergedCookie;
+                        String streamMode = resolved.length >= 3 && resolved[2] != null ? resolved[2] : "pc";
                         JsonObject out = new JsonObject();
                         out.addProperty("parse", 0);
                         out.addProperty("jx", 0);
                         out.addProperty("url", resolved[0]);
                         JsonObject hdr = new JsonObject();
-                        hdr.addProperty("Cookie", mergedCookie);
-                        hdr.addProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch");
-                        hdr.addProperty("Referer", "https://drive.uc.cn/");
+                        if ("uctv".equals(streamMode)) {
+                            hdr.addProperty("User-Agent", "Mozilla/5.0 (Linux; U; Android 11; zh-cn; M2004J7AC Build/RKQ1.200826.002) AppleWebKit/533.1 (KHTML, like Gecko) Mobile Safari/533.1");
+                        } else {
+                            hdr.addProperty("Cookie", mergedCookie);
+                            hdr.addProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch");
+                            hdr.addProperty("Referer", "https://drive.uc.cn/");
+                        }
                         out.add("header", hdr);
-                        System.err.println("[UcDirect] Resolved direct stream URL len=" + resolved[0].length() + " for flag=" + flag);
+                        System.err.println("[UcDirect] Resolved (" + streamMode + ") stream URL len=" + resolved[0].length() + " for flag=" + flag);
                         return out.toString();
                     }
                 }
@@ -2055,16 +2122,21 @@ private static String findSpiderClass(StackTraceElement[] st) {
                 if (!bdCookie.isEmpty() && !shareId.isEmpty() && !uk.isEmpty() && !fsId.isEmpty()) {
                     String[] resolved = resolveBaiduShareDirectUrl(shareId, uk, surl, fsId, seKey, bdCookie);
                     if (resolved != null && resolved.length >= 2 && resolved[0] != null && !resolved[0].isEmpty()) {
+                        String bdMode = resolved.length >= 3 && resolved[2] != null ? resolved[2] : "pcs";
                         JsonObject out = new JsonObject();
                         out.addProperty("parse", 0);
                         out.addProperty("jx", 0);
                         out.addProperty("url", resolved[0]);
                         JsonObject hdr = new JsonObject();
-                        hdr.addProperty("Cookie", resolved[1]);
-                        hdr.addProperty("User-Agent", "netdisk;P2SP;3.0.10.22");
-                        hdr.addProperty("Referer", "https://pan.baidu.com/");
+                        if ("m3u8".equals(bdMode)) {
+                            hdr.addProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+                        } else {
+                            hdr.addProperty("Cookie", resolved[1]);
+                            hdr.addProperty("User-Agent", "netdisk;P2SP;3.0.10.22");
+                            hdr.addProperty("Referer", "https://pan.baidu.com/");
+                        }
                         out.add("header", hdr);
-                        System.err.println("[BaiduDirect] Resolved direct stream URL len=" + resolved[0].length() + " for flag=" + flag);
+                        System.err.println("[BaiduDirect] Resolved (" + bdMode + ") stream URL len=" + resolved[0].length() + " for flag=" + flag);
                         return out.toString();
                     }
                 }
@@ -2192,34 +2264,68 @@ private static String findSpiderClass(StackTraceElement[] st) {
             return null;
         }
 
-        JsonObject dlReq = new JsonObject();
-        JsonArray fids = new JsonArray();
-        fids.add(savedFid);
-        dlReq.add("fids", fids);
-        String dlRaw = ucHttpJson(
-                "POST",
-                "https://pc-api.uc.cn/1/clouddrive/file/download?pr=UCBrowser&fr=pc&uc_param_str=",
-                cookieJar,
-                dlReq.toString()
-        );
-        if (dlRaw.contains("21001")) {
-            Thread.sleep(400);
-            dlRaw = ucHttpJson(
+        boolean isUcVip = isUcAccountVip(cookie, cookieJar);
+        String directUrl = "";
+        String streamMode = "pc";
+
+        if (isUcVip) {
+            JsonObject dlReq = new JsonObject();
+            JsonArray fids = new JsonArray();
+            fids.add(savedFid);
+            dlReq.add("fids", fids);
+            String dlRaw = ucHttpJson(
                     "POST",
                     "https://pc-api.uc.cn/1/clouddrive/file/download?pr=UCBrowser&fr=pc&uc_param_str=",
                     cookieJar,
                     dlReq.toString()
             );
-        }
-        JsonObject dlObj = tryParseJsonObject(dlRaw);
-        String directUrl = "";
-        if (dlObj != null && dlObj.has("data") && dlObj.get("data").isJsonArray()
-                && dlObj.getAsJsonArray("data").size() > 0) {
-            JsonObject item = dlObj.getAsJsonArray("data").get(0).getAsJsonObject();
-            directUrl = getJsonStr(item, "download_url");
+            if (dlRaw.contains("21001")) {
+                Thread.sleep(400);
+                dlRaw = ucHttpJson(
+                        "POST",
+                        "https://pc-api.uc.cn/1/clouddrive/file/download?pr=UCBrowser&fr=pc&uc_param_str=",
+                        cookieJar,
+                        dlReq.toString()
+                );
+            }
+            JsonObject dlObj = tryParseJsonObject(dlRaw);
+            if (dlObj != null && dlObj.has("data") && dlObj.get("data").isJsonArray()
+                    && dlObj.getAsJsonArray("data").size() > 0) {
+                JsonObject item = dlObj.getAsJsonArray("data").get(0).getAsJsonObject();
+                directUrl = getJsonStr(item, "download_url");
+            }
+        } else {
+            // Non-VIP UC: pc-api file/download returns a 15MB "请使用UC浏览器播放" VIP QR placeholder video.
+            // Use UC TV streaming API (highest quality available, e.g. high/super) first, then pc-api v2/play.
+            directUrl = fetchUcTvStreamingUrl(savedFid);
+            if (!directUrl.isEmpty()) {
+                streamMode = "uctv";
+            } else {
+                JsonObject playReq = new JsonObject();
+                playReq.addProperty("fid", savedFid);
+                playReq.addProperty("resolutions", "normal,low,high,super,2k,4k");
+                playReq.addProperty("supports", "fmp4,m3u8");
+                String pRaw = ucHttpJson(
+                        "POST",
+                        "https://pc-api.uc.cn/1/clouddrive/file/v2/play?pr=UCBrowser&fr=pc",
+                        cookieJar,
+                        playReq.toString()
+                );
+                if (pRaw.contains("21001")) {
+                    Thread.sleep(400);
+                    pRaw = ucHttpJson(
+                            "POST",
+                            "https://pc-api.uc.cn/1/clouddrive/file/v2/play?pr=UCBrowser&fr=pc",
+                            cookieJar,
+                            playReq.toString()
+                    );
+                }
+                directUrl = pickBestUcV2PlayUrl(pRaw);
+                streamMode = "pc";
+            }
         }
         if (directUrl.isEmpty()) {
-            System.err.println("[UcDirect] download failed: " + (dlRaw.length() > 240 ? dlRaw.substring(0, 240) : dlRaw));
+            System.err.println("[UcDirect] failed to resolve stream url (vip=" + isUcVip + ")");
         }
         final String cleanupFid = savedFid;
         final Map<String, String> cleanupJar = new LinkedHashMap<>(cookieJar);
@@ -2242,7 +2348,141 @@ private static String findSpiderClass(StackTraceElement[] st) {
             }
         }, "uc-tmp-cleanup").start();
 
-        return directUrl.isEmpty() ? null : new String[]{directUrl, formatCookieMap(cookieJar)};
+        return directUrl.isEmpty() ? null : new String[]{directUrl, formatCookieMap(cookieJar), streamMode};
+    }
+
+    private static boolean isUcAccountVip(String rawCookie, Map<String, String> cookieJar) {
+        long now = System.currentTimeMillis();
+        if (rawCookie.equals(cachedUcMemberKey) && (now - cachedUcMemberAtMs) < 30 * 60_000L) {
+            return cachedUcIsVip;
+        }
+        boolean vip = false;
+        try {
+            String raw = ucHttpJson("GET", "https://pc-api.uc.cn/1/clouddrive/member?pr=UCBrowser&fr=pc", cookieJar, null);
+            JsonObject obj = tryParseJsonObject(raw);
+            if (obj != null && obj.has("data") && obj.get("data").isJsonObject()) {
+                String mt = getJsonStr(obj.getAsJsonObject("data"), "member_type").toUpperCase();
+                vip = mt.equals("VIP") || mt.equals("SVIP") || mt.equals("SUPER_VIP") || mt.equals("MINI_VIP");
+                System.err.println("[UcDirect] member_type=" + mt + " -> isVip=" + vip);
+            }
+        } catch (Throwable ignored) {
+        }
+        cachedUcMemberKey = rawCookie;
+        cachedUcIsVip = vip;
+        cachedUcMemberAtMs = now;
+        return vip;
+    }
+
+    private static String extractUcTvAccessToken() {
+        String raw = lastUcTvRaw != null ? lastUcTvRaw.trim() : "";
+        if (raw.isEmpty()) return "";
+        JsonObject obj = tryParseJsonObject(raw);
+        if (obj != null) {
+            if (obj.has("data") && obj.get("data").isJsonObject()) {
+                String t = getJsonStr(obj.getAsJsonObject("data"), "access_token");
+                if (!t.isEmpty()) return t;
+            }
+            String t = getJsonStr(obj, "access_token");
+            if (!t.isEmpty()) return t;
+        }
+        return "";
+    }
+
+    private static String fetchUcTvStreamingUrl(String fid) {
+        try {
+            String accessToken = extractUcTvAccessToken();
+            if (accessToken.isEmpty()) {
+                return "";
+            }
+            String devId = (lastUcTvDeviceId != null && !lastUcTvDeviceId.isEmpty()) ? lastUcTvDeviceId : "solisreel001";
+            for (int retry = 0; retry < 2; retry++) {
+                String tm = String.valueOf(System.currentTimeMillis());
+                String path = "/file";
+                String tok = sha256Hex("GET&" + path + "&" + tm + "&" + UCTV_SIGN_KEY);
+                String reqId = java.util.UUID.randomUUID().toString().replace("-", "");
+                String urlStr = UCTV_API + path
+                        + "?req_id=" + reqId
+                        + "&access_token=" + java.net.URLEncoder.encode(accessToken, StandardCharsets.UTF_8)
+                        + "&app_ver=1.6.5"
+                        + "&device_id=" + java.net.URLEncoder.encode(devId, StandardCharsets.UTF_8)
+                        + "&device_brand=Xiaomi&platform=tv&device_name=M2004J7AC&device_model=M2004J7AC"
+                        + "&build_device=M2004J7AC&build_product=M2004J7AC&device_gpu=Adreno&activity_rect=%7B%7D&channel=UCTVOFFICIALWEB"
+                        + "&method=streaming&fid=" + java.net.URLEncoder.encode(fid, StandardCharsets.UTF_8)
+                        + "&resolutions=normal,low,high,super,2k,4k&supports=fmp4,m3u8";
+                java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new URL(urlStr).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(15000);
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; U; Android 11; zh-cn; M2004J7AC Build/RKQ1.200826.002) AppleWebKit/533.1 (KHTML, like Gecko) Mobile Safari/533.1");
+                conn.setRequestProperty("x-pan-tm", tm);
+                conn.setRequestProperty("x-pan-token", tok);
+                conn.setRequestProperty("x-pan-client-id", UCTV_CLIENT_ID);
+                InputStream is = conn.getResponseCode() < 400 ? conn.getInputStream() : conn.getErrorStream();
+                String raw = is != null ? readAll(is) : "";
+                if (raw.contains("21001") && retry == 0) {
+                    Thread.sleep(400);
+                    continue;
+                }
+                JsonObject obj = tryParseJsonObject(raw);
+                if (obj != null && obj.has("data") && obj.get("data").isJsonObject()) {
+                    JsonObject d = obj.getAsJsonObject("data");
+                    if (d.has("video_info") && d.get("video_info").isJsonArray()) {
+                        String[] pref = {"4k", "2k", "super", "high", "normal", "low"};
+                        Map<String, String> byRes = new HashMap<>();
+                        String firstAny = "";
+                        for (JsonElement el : d.getAsJsonArray("video_info")) {
+                            if (el != null && el.isJsonObject()) {
+                                JsonObject vi = el.getAsJsonObject();
+                                String u = getJsonStr(vi, "url");
+                                String res = getJsonStr(vi, "resolution").toLowerCase();
+                                if (!u.isEmpty()) {
+                                    if (firstAny.isEmpty()) firstAny = u;
+                                    byRes.put(res, u);
+                                }
+                            }
+                        }
+                        for (String r : pref) {
+                            if (byRes.containsKey(r)) {
+                                System.err.println("[UcDirect] UC TV streaming picked resolution=" + r);
+                                return byRes.get(r);
+                            }
+                        }
+                        if (!firstAny.isEmpty()) return firstAny;
+                    }
+                }
+                break;
+            }
+        } catch (Throwable t) {
+            System.err.println("[UcDirect] UC TV streaming error: " + t.getMessage());
+        }
+        return "";
+    }
+
+    private static String pickBestUcV2PlayUrl(String raw) {
+        JsonObject obj = tryParseJsonObject(raw);
+        if (obj == null || !obj.has("data") || !obj.get("data").isJsonObject()) return "";
+        JsonObject d = obj.getAsJsonObject("data");
+        if (!d.has("video_list") || !d.get("video_list").isJsonArray()) return "";
+        String[] pref = {"4k", "2k", "super", "high", "normal", "low"};
+        Map<String, String> byRes = new HashMap<>();
+        String firstAny = "";
+        for (JsonElement el : d.getAsJsonArray("video_list")) {
+            if (el != null && el.isJsonObject()) {
+                JsonObject item = el.getAsJsonObject();
+                String res = getJsonStr(item, "resolution").toLowerCase();
+                if (item.has("video_info") && item.get("video_info").isJsonObject()) {
+                    String u = getJsonStr(item.getAsJsonObject("video_info"), "url");
+                    if (!u.isEmpty()) {
+                        if (firstAny.isEmpty()) firstAny = u;
+                        byRes.put(res, u);
+                    }
+                }
+            }
+        }
+        for (String r : pref) {
+            if (byRes.containsKey(r)) return byRes.get(r);
+        }
+        return firstAny;
     }
 
     private static String baiduHttp(String method, String urlStr, String cookie, String referer, String userAgent, String formBody) throws IOException {
@@ -2312,9 +2552,27 @@ private static String findSpiderClass(StackTraceElement[] st) {
             System.err.println("[BaiduDirect] loginStatus missing bdstoken: " + (lsRaw.length() > 200 ? lsRaw.substring(0, 200) : lsRaw));
             return null;
         }
+        int vipType = 0;
+        try {
+            String uinfoRaw = baiduHttp(
+                    "GET",
+                    "https://pan.baidu.com/rest/2.0/xpan/nas?method=uinfo",
+                    merged,
+                    "https://pan.baidu.com/",
+                    null,
+                    null
+            );
+            JsonObject uObj = tryParseJsonObject(uinfoRaw);
+            if (uObj != null && uObj.has("vip_type") && !uObj.get("vip_type").isJsonNull()) {
+                vipType = uObj.get("vip_type").getAsInt();
+            }
+            System.err.println("[BaiduDirect] vip_type=" + vipType);
+        } catch (Throwable ignored) {
+        }
         cachedBaiduRawKey = rawCookie;
         cachedBaiduMergedCookie = merged;
         cachedBaiduBdsToken = bdsToken;
+        cachedBaiduVipType = vipType;
         cachedBaiduAtMs = now;
         return new String[]{merged, bdsToken};
     }
@@ -2388,29 +2646,61 @@ private static String findSpiderClass(StackTraceElement[] st) {
                 return null;
             }
 
-            String locUrl = "https://d.pcs.baidu.com/rest/2.0/pcs/file?method=locatedownload&app_id=250528&ver=4.0&vip=2&path="
-                    + java.net.URLEncoder.encode(savedPath, StandardCharsets.UTF_8);
-            String locRaw = baiduHttp("GET", locUrl, merged, "https://pan.baidu.com/", "netdisk;P2SP;3.0.10.22", null);
-            JsonObject locObj = tryParseJsonObject(locRaw);
             String directUrl = "";
-            if (locObj != null && locObj.has("urls") && locObj.get("urls").isJsonArray()) {
-                JsonArray urls = locObj.getAsJsonArray("urls");
-                for (JsonElement el : urls) {
-                    if (el != null && el.isJsonObject()) {
-                        String u = getJsonStr(el.getAsJsonObject(), "url");
-                        if (u.startsWith("https://")) {
-                            directUrl = u;
+            String bdMode = "pcs";
+            if (cachedBaiduVipType < 2) {
+                // Non-VIP Baidu: locatedownload is severely throttled (~100KB/s).
+                // Use M3U8 streaming API (with adToken if errno=133) served via local /baidu_m3u8 for smooth playback.
+                String[] m3u8Types = {"M3U8_AUTO_1080", "M3U8_AUTO_720", "M3U8_AUTO_480"};
+                for (String mtype : m3u8Types) {
+                    try {
+                        String mUrl = "https://pan.baidu.com/api/streaming?path="
+                                + java.net.URLEncoder.encode(savedPath, StandardCharsets.UTF_8)
+                                + "&app_id=250528&clienttype=0&type=" + mtype + "&vip=0&isplayer=1&check_blue=1";
+                        String mBody = baiduHttp("GET", mUrl, merged, "https://pan.baidu.com/", null, null);
+                        if (mBody != null && !mBody.startsWith("#EXTM3U") && mBody.contains("adToken")) {
+                            JsonObject adObj = tryParseJsonObject(mBody);
+                            String adTok = getJsonStr(adObj, "adToken");
+                            if (!adTok.isEmpty()) {
+                                mBody = baiduHttp("GET", mUrl + "&adToken=" + java.net.URLEncoder.encode(adTok, StandardCharsets.UTF_8), merged, "https://pan.baidu.com/", null, null);
+                            }
+                        }
+                        if (mBody != null && mBody.startsWith("#EXTM3U")) {
+                            String tokId = java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+                            BAIDU_M3U8_CACHE.put(tokId, mBody);
+                            directUrl = "http://127.0.0.1:" + bridgeListenPort + "/baidu_m3u8?id=" + tokId;
+                            bdMode = "m3u8";
+                            System.err.println("[BaiduDirect] Non-VIP M3U8 ready (" + mtype + ", len=" + mBody.length() + ")");
                             break;
                         }
-                        if (directUrl.isEmpty() && u.startsWith("http://")) {
-                            directUrl = u;
-                        }
+                    } catch (Throwable ignored) {
                     }
                 }
             }
             if (directUrl.isEmpty()) {
-                System.err.println("[BaiduDirect] locatedownload failed: "
-                        + (locRaw.length() > 240 ? locRaw.substring(0, 240) : locRaw));
+                String locUrl = "https://d.pcs.baidu.com/rest/2.0/pcs/file?method=locatedownload&app_id=250528&ver=4.0&vip=2&path="
+                        + java.net.URLEncoder.encode(savedPath, StandardCharsets.UTF_8);
+                String locRaw = baiduHttp("GET", locUrl, merged, "https://pan.baidu.com/", "netdisk;P2SP;3.0.10.22", null);
+                JsonObject locObj = tryParseJsonObject(locRaw);
+                if (locObj != null && locObj.has("urls") && locObj.get("urls").isJsonArray()) {
+                    JsonArray urls = locObj.getAsJsonArray("urls");
+                    for (JsonElement el : urls) {
+                        if (el != null && el.isJsonObject()) {
+                            String u = getJsonStr(el.getAsJsonObject(), "url");
+                            if (u.startsWith("https://")) {
+                                directUrl = u;
+                                break;
+                            }
+                            if (directUrl.isEmpty() && u.startsWith("http://")) {
+                                directUrl = u;
+                            }
+                        }
+                    }
+                }
+                if (directUrl.isEmpty()) {
+                    System.err.println("[BaiduDirect] locatedownload failed: "
+                            + (locRaw.length() > 240 ? locRaw.substring(0, 240) : locRaw));
+                }
             }
             final String cleanupPath = savedPath;
             final String cleanupCookie = merged;
@@ -2433,7 +2723,7 @@ private static String findSpiderClass(StackTraceElement[] st) {
                 }
             }, "baidu-tmp-cleanup").start();
 
-            return directUrl.isEmpty() ? null : new String[]{directUrl, merged};
+            return directUrl.isEmpty() ? null : new String[]{directUrl, merged, bdMode};
         }
         return null;
     }
