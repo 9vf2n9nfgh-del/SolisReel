@@ -60,7 +60,7 @@ public class BridgeServer {
                 }
             }
     );
-    private static final java.util.concurrent.ExecutorService BAIDU_PREFETCH_POOL = Executors.newFixedThreadPool(4);
+    private static final java.util.concurrent.ExecutorService BAIDU_PREFETCH_POOL = Executors.newFixedThreadPool(8);
     private static volatile String lastUcTvRaw = "";
     private static volatile String lastUcTvDeviceId = "";
     private static final Map<String, Spider> SPIDER_CACHE = new ConcurrentHashMap<>();
@@ -129,7 +129,36 @@ public class BridgeServer {
         }
     }
 
-    private static java.util.concurrent.CompletableFuture<byte[]> getOrFetchBaiduSeg(String tokId, int idx) {
+    private static byte[] downloadBaiduSegBytes(String segUrl) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new URL(segUrl).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(25000);
+                conn.setRequestProperty("User-Agent", "netdisk;13.35.7;");
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 300) {
+                    try (InputStream is = conn.getInputStream(); ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                        byte[] buf = new byte[32768];
+                        int n;
+                        while ((n = is.read(buf)) != -1) {
+                            bos.write(buf, 0, n);
+                        }
+                        byte[] out = bos.toByteArray();
+                        if (out.length > 0) {
+                            return out;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static java.util.concurrent.CompletableFuture<byte[]> getOrFetchBaiduSeg(String tokId, int idx, boolean highPriority) {
         List<String> urls = BAIDU_SEG_URLS.get(tokId);
         if (urls == null || idx < 0 || idx >= urls.size()) {
             return null;
@@ -141,35 +170,26 @@ public class BridgeServer {
             if (existing != null && !existing.isCompletedExceptionally()) {
                 return existing;
             }
-            java.util.concurrent.CompletableFuture<byte[]> fut = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
-                for (int attempt = 0; attempt < 2; attempt++) {
+            java.util.concurrent.CompletableFuture<byte[]> fut;
+            if (highPriority) {
+                // High-priority demand fetch (e.g. seek / auto-resume to 02:59):
+                // never block behind queued background prefetch tasks!
+                fut = new java.util.concurrent.CompletableFuture<>();
+                BAIDU_SEG_DATA.put(key, fut);
+                new Thread(() -> {
                     try {
-                        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new URL(segUrl).openConnection();
-                        conn.setRequestMethod("GET");
-                        conn.setInstanceFollowRedirects(true);
-                        conn.setConnectTimeout(10000);
-                        conn.setReadTimeout(25000);
-                        conn.setRequestProperty("User-Agent", "netdisk;13.35.7;");
-                        int code = conn.getResponseCode();
-                        if (code >= 200 && code < 300) {
-                            try (InputStream is = conn.getInputStream(); ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
-                                byte[] buf = new byte[32768];
-                                int n;
-                                while ((n = is.read(buf)) != -1) {
-                                    bos.write(buf, 0, n);
-                                }
-                                byte[] out = bos.toByteArray();
-                                if (out.length > 0) {
-                                    return out;
-                                }
-                            }
-                        }
-                    } catch (Throwable ignored) {
+                        fut.complete(downloadBaiduSegBytes(segUrl));
+                    } catch (Throwable t) {
+                        fut.complete(null);
                     }
-                }
-                return null;
-            }, BAIDU_PREFETCH_POOL);
-            BAIDU_SEG_DATA.put(key, fut);
+                }, "baidu-seg-demand-" + idx).start();
+            } else {
+                fut = java.util.concurrent.CompletableFuture.supplyAsync(
+                        () -> downloadBaiduSegBytes(segUrl),
+                        BAIDU_PREFETCH_POOL
+                );
+                BAIDU_SEG_DATA.put(key, fut);
+            }
             return fut;
         }
     }
@@ -191,15 +211,15 @@ public class BridgeServer {
                     }
                 }
             }
-            java.util.concurrent.CompletableFuture<byte[]> curFut = getOrFetchBaiduSeg(id, idx);
+            java.util.concurrent.CompletableFuture<byte[]> curFut = getOrFetchBaiduSeg(id, idx, true);
             if (curFut == null) {
                 exchange.sendResponseHeaders(404, -1);
                 exchange.close();
                 return;
             }
-            // Prefetch next 4 segments in parallel so mpv never stalls on 350KB/s single-thread cap
-            for (int ahead = 1; ahead <= 4; ahead++) {
-                getOrFetchBaiduSeg(id, idx + ahead);
+            // Prefetch next 3 segments in parallel in background pool
+            for (int ahead = 1; ahead <= 3; ahead++) {
+                getOrFetchBaiduSeg(id, idx + ahead, false);
             }
             byte[] data = curFut.get(30, java.util.concurrent.TimeUnit.SECONDS);
             if (data == null || data.length == 0) {
@@ -209,6 +229,11 @@ public class BridgeServer {
                 return;
             }
             exchange.getResponseHeaders().set("Content-Type", "video/mp2t");
+            if ("HEAD".equalsIgnoreCase(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(200, -1);
+                exchange.close();
+                return;
+            }
             exchange.sendResponseHeaders(200, data.length);
             try (OutputStream os = exchange.getResponseBody()) {
                 os.write(data);
@@ -238,9 +263,9 @@ public class BridgeServer {
             }
         }
         BAIDU_SEG_URLS.put(tokId, segUrls);
-        // Immediately warm first 4 segments in parallel before mpv even connects
-        for (int i = 0; i < Math.min(4, segUrls.size()); i++) {
-            getOrFetchBaiduSeg(tokId, i);
+        // Lightly warm only first 2 segments so seeking/resuming never competes with 4 initial downloads
+        for (int i = 0; i < Math.min(2, segUrls.size()); i++) {
+            getOrFetchBaiduSeg(tokId, i, false);
         }
         return sb.toString();
     }
@@ -2173,6 +2198,10 @@ private static String findSpiderClass(StackTraceElement[] st) {
     private static volatile boolean cachedUcIsVip = false;
     private static volatile long cachedUcMemberAtMs = 0L;
 
+    private static final String UC_PC_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/1.8.5 Chrome/100.0.4896.160 Electron/18.3.5.16-b62cf9c50d Safari/537.36 Channel/ucpan_other_ch";
+    private static volatile String cachedUcUt = "";
+    private static volatile long cachedUcUtAtMs = 0L;
+
     private static final String UCTV_API = "https://open-api-drive.uc.cn";
     private static final String UCTV_CLIENT_ID = "5acf882d27b74502b7040b0c65519aa7";
     private static final String UCTV_SIGN_KEY = "l3srvtd7p42l0d0x1u8d7yc8ye9kki4d";
@@ -2233,7 +2262,7 @@ private static String findSpiderClass(StackTraceElement[] st) {
                             hdr.addProperty("User-Agent", "Mozilla/5.0 (Linux; U; Android 11; zh-cn; M2004J7AC Build/RKQ1.200826.002) AppleWebKit/533.1 (KHTML, like Gecko) Mobile Safari/533.1");
                         } else {
                             hdr.addProperty("Cookie", mergedCookie);
-                            hdr.addProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch");
+                            hdr.addProperty("User-Agent", UC_PC_UA);
                             hdr.addProperty("Referer", "https://drive.uc.cn/");
                         }
                         out.add("header", hdr);
@@ -2322,7 +2351,7 @@ private static String findSpiderClass(StackTraceElement[] st) {
         conn.setRequestProperty("Cookie", formatCookieMap(cookieJar));
         conn.setRequestProperty("Referer", "https://drive.uc.cn/");
         conn.setRequestProperty("Origin", "https://drive.uc.cn");
-        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch");
+        conn.setRequestProperty("User-Agent", UC_PC_UA);
         if (jsonBody != null) {
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
@@ -2398,39 +2427,31 @@ private static String findSpiderClass(StackTraceElement[] st) {
             return null;
         }
 
-        boolean isUcVip = isUcAccountVip(cookie, cookieJar);
         String directUrl = "";
         String streamMode = "pc";
 
-        if (isUcVip) {
-            JsonObject dlReq = new JsonObject();
-            JsonArray fids = new JsonArray();
-            fids.add(savedFid);
-            dlReq.add("fids", fids);
-            String dlRaw = ucHttpJson(
-                    "POST",
-                    "https://pc-api.uc.cn/1/clouddrive/file/download?pr=UCBrowser&fr=pc&uc_param_str=",
-                    cookieJar,
-                    dlReq.toString()
-            );
-            if (dlRaw.contains("21001")) {
-                Thread.sleep(400);
-                dlRaw = ucHttpJson(
-                        "POST",
-                        "https://pc-api.uc.cn/1/clouddrive/file/download?pr=UCBrowser&fr=pc&uc_param_str=",
-                        cookieJar,
-                        dlReq.toString()
-                );
-            }
-            JsonObject dlObj = tryParseJsonObject(dlRaw);
-            if (dlObj != null && dlObj.has("data") && dlObj.get("data").isJsonArray()
-                    && dlObj.getAsJsonArray("data").size() > 0) {
-                JsonObject item = dlObj.getAsJsonArray("data").get(0).getAsJsonObject();
-                directUrl = getJsonStr(item, "download_url");
-            }
-        } else {
-            // Non-VIP UC: pc-api file/download returns a 15MB "请使用UC浏览器播放" VIP QR placeholder video.
-            // Use UC TV streaming API (highest quality available, e.g. high/super) first, then pc-api v2/play.
+        // WangErXiao 4K unlock: fetch `ut` (__sdid from sharepage/token Set-Cookie) and call
+        // file/download?pr=UCBrowser&fr=pc&sys=win32&ve=1.8.5&ut=<ut> with uc-cloud-drive/1.8.5 UA.
+        // This returns the real full-size 4K original stream even on non-VIP UC accounts!
+        String ucUt = fetchUcUtToken(cookieJar);
+        String dlEndpoint = "https://pc-api.uc.cn/1/clouddrive/file/download?pr=UCBrowser&fr=pc&sys=win32&ve=1.8.5&ut="
+                + java.net.URLEncoder.encode(ucUt, StandardCharsets.UTF_8);
+        JsonObject dlReq = new JsonObject();
+        JsonArray fids = new JsonArray();
+        fids.add(savedFid);
+        dlReq.add("fids", fids);
+        String dlRaw = ucHttpJson("POST", dlEndpoint, cookieJar, dlReq.toString());
+        if (dlRaw.contains("21001")) {
+            Thread.sleep(400);
+            dlRaw = ucHttpJson("POST", dlEndpoint, cookieJar, dlReq.toString());
+        }
+        JsonObject dlObj = tryParseJsonObject(dlRaw);
+        if (dlObj != null && dlObj.has("data") && dlObj.get("data").isJsonArray()
+                && dlObj.getAsJsonArray("data").size() > 0) {
+            JsonObject item = dlObj.getAsJsonArray("data").get(0).getAsJsonObject();
+            directUrl = getJsonStr(item, "download_url");
+        }
+        if (directUrl.isEmpty()) {
             directUrl = fetchUcTvStreamingUrl(savedFid);
             if (!directUrl.isEmpty()) {
                 streamMode = "uctv";
@@ -2441,25 +2462,17 @@ private static String findSpiderClass(StackTraceElement[] st) {
                 playReq.addProperty("supports", "fmp4,m3u8");
                 String pRaw = ucHttpJson(
                         "POST",
-                        "https://pc-api.uc.cn/1/clouddrive/file/v2/play?pr=UCBrowser&fr=pc",
+                        "https://pc-api.uc.cn/1/clouddrive/file/v2/play?pr=UCBrowser&fr=pc&sys=win32&ve=1.8.5&ut="
+                                + java.net.URLEncoder.encode(ucUt, StandardCharsets.UTF_8),
                         cookieJar,
                         playReq.toString()
                 );
-                if (pRaw.contains("21001")) {
-                    Thread.sleep(400);
-                    pRaw = ucHttpJson(
-                            "POST",
-                            "https://pc-api.uc.cn/1/clouddrive/file/v2/play?pr=UCBrowser&fr=pc",
-                            cookieJar,
-                            playReq.toString()
-                    );
-                }
                 directUrl = pickBestUcV2PlayUrl(pRaw);
                 streamMode = "pc";
             }
         }
         if (directUrl.isEmpty()) {
-            System.err.println("[UcDirect] failed to resolve stream url (vip=" + isUcVip + ")");
+            System.err.println("[UcDirect] failed to resolve stream url");
         }
         final String cleanupFid = savedFid;
         final Map<String, String> cleanupJar = new LinkedHashMap<>(cookieJar);
@@ -2483,6 +2496,62 @@ private static String findSpiderClass(StackTraceElement[] st) {
         }, "uc-tmp-cleanup").start();
 
         return directUrl.isEmpty() ? null : new String[]{directUrl, formatCookieMap(cookieJar), streamMode};
+    }
+
+    private static synchronized String fetchUcUtToken(Map<String, String> cookieJar) {
+        long now = System.currentTimeMillis();
+        if (!cachedUcUt.isEmpty() && (now - cachedUcUtAtMs) < 30 * 60_000L) {
+            return cachedUcUt;
+        }
+        try {
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
+                    new URL("https://pc-api.uc.cn/1/clouddrive/share/sharepage/token?pr=UCBrowser&fr=pc").openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Cookie", formatCookieMap(cookieJar));
+            conn.setRequestProperty("Referer", "https://drive.uc.cn/");
+            conn.setRequestProperty("Origin", "https://drive.uc.cn");
+            conn.setRequestProperty("User-Agent", UC_PC_UA);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write("{\"pwd_id\":\"1be63a79734b4\",\"passcode\":\"\"}".getBytes(StandardCharsets.UTF_8));
+            }
+            String found = "";
+            for (Map.Entry<String, List<String>> entry : conn.getHeaderFields().entrySet()) {
+                if (entry.getKey() == null || !"set-cookie".equalsIgnoreCase(entry.getKey()) || entry.getValue() == null) {
+                    continue;
+                }
+                for (String sc : entry.getValue()) {
+                    if (sc == null || sc.isEmpty()) continue;
+                    int semi = sc.indexOf(';');
+                    String pair = semi >= 0 ? sc.substring(0, semi) : sc;
+                    int eq = pair.indexOf('=');
+                    if (eq > 0) {
+                        String k = pair.substring(0, eq).trim();
+                        String v = pair.substring(eq + 1).trim();
+                        if ("__sdid".equalsIgnoreCase(k) && !v.isEmpty()) {
+                            found = v;
+                            break;
+                        }
+                        if (found.isEmpty() && !v.isEmpty()) {
+                            found = v;
+                        }
+                    }
+                }
+                if (!found.isEmpty()) break;
+            }
+            conn.disconnect();
+            if (!found.isEmpty()) {
+                cachedUcUt = found;
+                cachedUcUtAtMs = now;
+                System.err.println("[UcDirect] Obtained ut (__sdid) len=" + found.length());
+            }
+        } catch (Throwable t) {
+            System.err.println("[UcDirect] fetchUcUtToken error: " + t.getMessage());
+        }
+        return cachedUcUt;
     }
 
     private static boolean isUcAccountVip(String rawCookie, Map<String, String> cookieJar) {
