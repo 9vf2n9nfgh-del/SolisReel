@@ -2129,7 +2129,7 @@ private static String findSpiderClass(StackTraceElement[] st) {
                         out.addProperty("url", resolved[0]);
                         JsonObject hdr = new JsonObject();
                         if ("m3u8".equals(bdMode)) {
-                            hdr.addProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+                            hdr.addProperty("User-Agent", "netdisk;13.35.7;");
                         } else {
                             hdr.addProperty("Cookie", resolved[1]);
                             hdr.addProperty("User-Agent", "netdisk;P2SP;3.0.10.22");
@@ -2650,19 +2650,22 @@ private static String findSpiderClass(StackTraceElement[] st) {
             String bdMode = "pcs";
             if (cachedBaiduVipType < 2) {
                 // Non-VIP Baidu: locatedownload is severely throttled (~100KB/s).
-                // Use M3U8 streaming API (with adToken if errno=133) served via local /baidu_m3u8 for smooth playback.
-                String[] m3u8Types = {"M3U8_AUTO_1080", "M3U8_AUTO_720", "M3U8_AUTO_480"};
+                // Use WangErXiao's DLNA streaming channel (origin=dlna + devuid + netdisk UA)
+                // which unlocks M3U8_AUTO_4K on non-VIP accounts, falling back to 1080/720/480.
+                String devUid = java.util.UUID.randomUUID().toString().replace("-", "").toUpperCase();
+                String[] m3u8Types = {"M3U8_AUTO_4K", "M3U8_AUTO_1080", "M3U8_AUTO_720", "M3U8_AUTO_480"};
                 for (String mtype : m3u8Types) {
                     try {
-                        String mUrl = "https://pan.baidu.com/api/streaming?path="
-                                + java.net.URLEncoder.encode(savedPath, StandardCharsets.UTF_8)
-                                + "&app_id=250528&clienttype=0&type=" + mtype + "&vip=0&isplayer=1&check_blue=1";
-                        String mBody = baiduHttp("GET", mUrl, merged, "https://pan.baidu.com/", null, null);
+                        String mUrl = "https://pan.baidu.com/api/streaming?type=" + mtype
+                                + "&path=" + java.net.URLEncoder.encode(savedPath, StandardCharsets.UTF_8)
+                                + "&origin=dlna&check_blue=1&app_id=250528&devuid=" + devUid
+                                + "&vip=0&isplayer=1";
+                        String mBody = baiduHttp("GET", mUrl, merged, "https://pan.baidu.com/", "netdisk;13.35.7;", null);
                         if (mBody != null && !mBody.startsWith("#EXTM3U") && mBody.contains("adToken")) {
                             JsonObject adObj = tryParseJsonObject(mBody);
                             String adTok = getJsonStr(adObj, "adToken");
                             if (!adTok.isEmpty()) {
-                                mBody = baiduHttp("GET", mUrl + "&adToken=" + java.net.URLEncoder.encode(adTok, StandardCharsets.UTF_8), merged, "https://pan.baidu.com/", null, null);
+                                mBody = baiduHttp("GET", mUrl + "&adToken=" + java.net.URLEncoder.encode(adTok, StandardCharsets.UTF_8), merged, "https://pan.baidu.com/", "netdisk;13.35.7;", null);
                             }
                         }
                         if (mBody != null && mBody.startsWith("#EXTM3U")) {
@@ -2670,7 +2673,7 @@ private static String findSpiderClass(StackTraceElement[] st) {
                             BAIDU_M3U8_CACHE.put(tokId, mBody);
                             directUrl = "http://127.0.0.1:" + bridgeListenPort + "/baidu_m3u8?id=" + tokId;
                             bdMode = "m3u8";
-                            System.err.println("[BaiduDirect] Non-VIP M3U8 ready (" + mtype + ", len=" + mBody.length() + ")");
+                            System.err.println("[BaiduDirect] Non-VIP DLNA M3U8 ready (" + mtype + ", len=" + mBody.length() + ")");
                             break;
                         }
                     } catch (Throwable ignored) {
