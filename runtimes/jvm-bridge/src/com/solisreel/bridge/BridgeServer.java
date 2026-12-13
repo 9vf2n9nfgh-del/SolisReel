@@ -1423,6 +1423,10 @@ private static String findSpiderClass(StackTraceElement[] st) {
                 String flag = asString(params.get("flag"));
                 String id = asString(params.get("id"));
                 List<String> vipFlags = asStringList(params.get("vipFlags"));
+                String fastDirect = tryFastDirectCloudPlay(flag, id);
+                if (fastDirect != null && !fastDirect.isEmpty()) {
+                    return fastDirect;
+                }
                 skipDriveLoginGuard(spider, flag);
                 android.widget.Toast.beginCapture();
                 android.app.Dialog.beginCapture();
@@ -1748,6 +1752,8 @@ private static String findSpiderClass(StackTraceElement[] st) {
             String mergedCookie = (resolvedDirect[1] != null && !resolvedDirect[1].isEmpty()) ? resolvedDirect[1] : qCookie;
             lastQuarkCookie = mergedCookie;
             JsonObject out = playObj != null ? playObj.deepCopy() : new JsonObject();
+            out.remove("errMsg");
+            out.remove("msg");
             out.addProperty("parse", 0);
             out.addProperty("jx", 0);
             out.addProperty("url", directUrl);
@@ -1968,6 +1974,468 @@ private static String findSpiderClass(StackTraceElement[] st) {
         }, "quark-tmp-cleanup").start();
 
         return directUrl.isEmpty() ? null : new String[]{directUrl, formatCookieMap(cookieJar)};
+    }
+
+    private static volatile String cachedBaiduRawKey = "";
+    private static volatile String cachedBaiduMergedCookie = "";
+    private static volatile String cachedBaiduBdsToken = "";
+    private static volatile long cachedBaiduAtMs = 0L;
+
+    private static String getJsonStr(JsonObject obj, String key) {
+        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) {
+            return "";
+        }
+        try {
+            return obj.get(key).getAsString().trim();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /**
+     * Fast-path direct stream resolver for Fantaiying cloud episode JSONs (Quark / UC / Baidu).
+     * Avoids Fantaiying's Android-only native F/W proxy binary (`chmod` fails on Windows and hangs/errors)
+     * and supports all route variants (夸父原/智/无限, 优汐原/智/无限, 嘟嘟无限/原).
+     */
+    private static String tryFastDirectCloudPlay(String flag, String id) {
+        try {
+            if (id == null || !id.trim().startsWith("{")) {
+                return null;
+            }
+            JsonObject idObj = tryParseJsonObject(id);
+            if (idObj == null) {
+                return null;
+            }
+            String lowerFlag = flag == null ? "" : flag.toLowerCase();
+            String idFlag = getJsonStr(idObj, "flag").toLowerCase();
+            String combined = lowerFlag + " " + idFlag;
+
+            // 1) UC (优汐原 / 优汐智 / 优汐无限 / 优汐盘)
+            boolean isUc = combined.contains("优汐") || combined.contains("uc");
+            if (isUc) {
+                String ucCookie = lastUcCookie != null ? lastUcCookie : "";
+                if (ucCookie.isEmpty()) {
+                    ucCookie = new Application().getSharedPreferences("spUtils", 0).getString("uc_ck", "");
+                    if (ucCookie == null) ucCookie = "";
+                }
+                String sId = getJsonStr(idObj, "sId");
+                String sToken = getJsonStr(idObj, "sToken");
+                String fid = getJsonStr(idObj, "fid");
+                String shareFidToken = getJsonStr(idObj, "share_fid_token");
+                if (!ucCookie.isEmpty() && !sId.isEmpty() && !sToken.isEmpty() && !fid.isEmpty() && !shareFidToken.isEmpty()) {
+                    String[] resolved = resolveUcShareDirectUrl(sId, sToken, fid, shareFidToken, ucCookie);
+                    if (resolved != null && resolved.length >= 2 && resolved[0] != null && !resolved[0].isEmpty()) {
+                        String mergedCookie = (resolved[1] != null && !resolved[1].isEmpty()) ? resolved[1] : ucCookie;
+                        lastUcCookie = mergedCookie;
+                        JsonObject out = new JsonObject();
+                        out.addProperty("parse", 0);
+                        out.addProperty("jx", 0);
+                        out.addProperty("url", resolved[0]);
+                        JsonObject hdr = new JsonObject();
+                        hdr.addProperty("Cookie", mergedCookie);
+                        hdr.addProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch");
+                        hdr.addProperty("Referer", "https://drive.uc.cn/");
+                        out.add("header", hdr);
+                        System.err.println("[UcDirect] Resolved direct stream URL len=" + resolved[0].length() + " for flag=" + flag);
+                        return out.toString();
+                    }
+                }
+                return null;
+            }
+
+            // 2) Baidu (嘟嘟无限 / 嘟嘟原 / 嘟嘟盘 / 百度)
+            boolean isBaidu = combined.contains("嘟嘟") || combined.contains("百度") || combined.contains("baidu");
+            if (isBaidu) {
+                String bdCookie = lastBaiduCookie != null ? lastBaiduCookie : "";
+                String shareId = getJsonStr(idObj, "share_id");
+                String uk = getJsonStr(idObj, "uk");
+                String surl = getJsonStr(idObj, "surl");
+                String fsId = getJsonStr(idObj, "fs_id");
+                String seKey = getJsonStr(idObj, "seKey");
+                if (!bdCookie.isEmpty() && !shareId.isEmpty() && !uk.isEmpty() && !fsId.isEmpty()) {
+                    String[] resolved = resolveBaiduShareDirectUrl(shareId, uk, surl, fsId, seKey, bdCookie);
+                    if (resolved != null && resolved.length >= 2 && resolved[0] != null && !resolved[0].isEmpty()) {
+                        JsonObject out = new JsonObject();
+                        out.addProperty("parse", 0);
+                        out.addProperty("jx", 0);
+                        out.addProperty("url", resolved[0]);
+                        JsonObject hdr = new JsonObject();
+                        hdr.addProperty("Cookie", resolved[1]);
+                        hdr.addProperty("User-Agent", "netdisk;P2SP;3.0.10.22");
+                        hdr.addProperty("Referer", "https://pan.baidu.com/");
+                        out.add("header", hdr);
+                        System.err.println("[BaiduDirect] Resolved direct stream URL len=" + resolved[0].length() + " for flag=" + flag);
+                        return out.toString();
+                    }
+                }
+                return null;
+            }
+
+            // 3) Quark (夸父原 / 夸父智 / 夸父无限 / 夸父盘)
+            boolean isQuark = combined.contains("夸父") || combined.contains("夸克") || combined.contains("quark");
+            if (isQuark) {
+                String qCookie = lastQuarkCookie != null ? lastQuarkCookie : "";
+                if (qCookie.isEmpty()) {
+                    qCookie = new Application().getSharedPreferences("spUtils", 0).getString("quark_ck", "");
+                    if (qCookie == null) qCookie = "";
+                }
+                String sId = getJsonStr(idObj, "sId");
+                String sToken = getJsonStr(idObj, "sToken");
+                String fid = getJsonStr(idObj, "fid");
+                String shareFidToken = getJsonStr(idObj, "share_fid_token");
+                if (!qCookie.isEmpty() && !sId.isEmpty() && !sToken.isEmpty() && !fid.isEmpty() && !shareFidToken.isEmpty()) {
+                    String[] resolved = resolveQuarkShareDirectUrl(sId, sToken, fid, shareFidToken, qCookie);
+                    if (resolved != null && resolved.length >= 2 && resolved[0] != null && !resolved[0].isEmpty()) {
+                        String mergedCookie = (resolved[1] != null && !resolved[1].isEmpty()) ? resolved[1] : qCookie;
+                        lastQuarkCookie = mergedCookie;
+                        JsonObject out = new JsonObject();
+                        out.addProperty("parse", 0);
+                        out.addProperty("jx", 0);
+                        out.addProperty("url", resolved[0]);
+                        JsonObject hdr = new JsonObject();
+                        hdr.addProperty("Cookie", mergedCookie);
+                        hdr.addProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch");
+                        hdr.addProperty("Referer", "https://pan.quark.cn/");
+                        out.add("header", hdr);
+                        System.err.println("[QuarkDirect] Fast-path resolved direct stream URL len=" + resolved[0].length() + " for flag=" + flag);
+                        return out.toString();
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            System.err.println("[CloudDirect] fast-path error for flag=" + flag + ": " + t.getMessage());
+        }
+        return null;
+    }
+
+    private static String ucHttpJson(String method, String urlStr, Map<String, String> cookieJar, String jsonBody) throws IOException {
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setRequestMethod(method);
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(15000);
+        conn.setRequestProperty("Cookie", formatCookieMap(cookieJar));
+        conn.setRequestProperty("Referer", "https://drive.uc.cn/");
+        conn.setRequestProperty("Origin", "https://drive.uc.cn");
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch");
+        if (jsonBody != null) {
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(jsonBody.getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        InputStream is = conn.getResponseCode() < 400 ? conn.getInputStream() : conn.getErrorStream();
+        mergeSetCookies(cookieJar, conn);
+        return is != null ? readAll(is) : "";
+    }
+
+    private static String[] resolveUcShareDirectUrl(
+            String pwdId,
+            String stoken,
+            String fid,
+            String shareFidToken,
+            String cookie
+    ) throws Exception {
+        Map<String, String> cookieJar = parseCookieMap(cookie);
+        JsonObject saveReq = new JsonObject();
+        saveReq.addProperty("pwd_id", pwdId);
+        saveReq.addProperty("stoken", stoken);
+        JsonArray fidList = new JsonArray();
+        fidList.add(fid);
+        saveReq.add("fid_list", fidList);
+        JsonArray tokList = new JsonArray();
+        tokList.add(shareFidToken);
+        saveReq.add("fid_token_list", tokList);
+        saveReq.addProperty("to_pdir_fid", "0");
+
+        String saveRaw = ucHttpJson(
+                "POST",
+                "https://pc-api.uc.cn/1/clouddrive/share/sharepage/save?pr=UCBrowser&fr=pc&uc_param_str=",
+                cookieJar,
+                saveReq.toString()
+        );
+        JsonObject saveObj = tryParseJsonObject(saveRaw);
+        if (saveObj == null || !saveObj.has("data") || !saveObj.get("data").isJsonObject()) {
+            System.err.println("[UcDirect] save failed: " + (saveRaw.length() > 240 ? saveRaw.substring(0, 240) : saveRaw));
+            return null;
+        }
+        String taskId = getJsonStr(saveObj.getAsJsonObject("data"), "task_id");
+        if (taskId.isEmpty()) {
+            return null;
+        }
+
+        String savedFid = "";
+        for (int i = 0; i < 12; i++) {
+            String taskRaw = ucHttpJson(
+                    "GET",
+                    "https://pc-api.uc.cn/1/clouddrive/task?pr=UCBrowser&fr=pc&uc_param_str=&task_id=" + taskId + "&retry_index=" + i,
+                    cookieJar,
+                    null
+            );
+            JsonObject taskObj = tryParseJsonObject(taskRaw);
+            if (taskObj != null && taskObj.has("data") && taskObj.get("data").isJsonObject()) {
+                JsonObject td = taskObj.getAsJsonObject("data");
+                int st = td.has("status") && !td.get("status").isJsonNull() ? td.get("status").getAsInt() : 0;
+                if (st == 2 && td.has("save_as") && td.get("save_as").isJsonObject()) {
+                    JsonObject sa = td.getAsJsonObject("save_as");
+                    if (sa.has("save_as_top_fids") && sa.get("save_as_top_fids").isJsonArray()
+                            && sa.getAsJsonArray("save_as_top_fids").size() > 0) {
+                        savedFid = sa.getAsJsonArray("save_as_top_fids").get(0).getAsString();
+                        break;
+                    }
+                }
+            }
+            Thread.sleep(250);
+        }
+        if (savedFid.isEmpty()) {
+            System.err.println("[UcDirect] poll task timed out for taskId=" + taskId);
+            return null;
+        }
+
+        JsonObject dlReq = new JsonObject();
+        JsonArray fids = new JsonArray();
+        fids.add(savedFid);
+        dlReq.add("fids", fids);
+        String dlRaw = ucHttpJson(
+                "POST",
+                "https://pc-api.uc.cn/1/clouddrive/file/download?pr=UCBrowser&fr=pc&uc_param_str=",
+                cookieJar,
+                dlReq.toString()
+        );
+        if (dlRaw.contains("21001")) {
+            Thread.sleep(400);
+            dlRaw = ucHttpJson(
+                    "POST",
+                    "https://pc-api.uc.cn/1/clouddrive/file/download?pr=UCBrowser&fr=pc&uc_param_str=",
+                    cookieJar,
+                    dlReq.toString()
+            );
+        }
+        JsonObject dlObj = tryParseJsonObject(dlRaw);
+        String directUrl = "";
+        if (dlObj != null && dlObj.has("data") && dlObj.get("data").isJsonArray()
+                && dlObj.getAsJsonArray("data").size() > 0) {
+            JsonObject item = dlObj.getAsJsonArray("data").get(0).getAsJsonObject();
+            directUrl = getJsonStr(item, "download_url");
+        }
+        if (directUrl.isEmpty()) {
+            System.err.println("[UcDirect] download failed: " + (dlRaw.length() > 240 ? dlRaw.substring(0, 240) : dlRaw));
+        }
+        final String cleanupFid = savedFid;
+        final Map<String, String> cleanupJar = new LinkedHashMap<>(cookieJar);
+        new Thread(() -> {
+            try {
+                Thread.sleep(120000);
+                JsonObject delReq = new JsonObject();
+                delReq.addProperty("action_type", 2);
+                JsonArray fl = new JsonArray();
+                fl.add(cleanupFid);
+                delReq.add("filelist", fl);
+                delReq.add("exclude_fids", new JsonArray());
+                ucHttpJson(
+                        "POST",
+                        "https://pc-api.uc.cn/1/clouddrive/file/delete?pr=UCBrowser&fr=pc&uc_param_str=",
+                        cleanupJar,
+                        delReq.toString()
+                );
+            } catch (Throwable ignored) {
+            }
+        }, "uc-tmp-cleanup").start();
+
+        return directUrl.isEmpty() ? null : new String[]{directUrl, formatCookieMap(cookieJar)};
+    }
+
+    private static String baiduHttp(String method, String urlStr, String cookie, String referer, String userAgent, String formBody) throws IOException {
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setRequestMethod(method);
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(15000);
+        conn.setRequestProperty("Cookie", cookie);
+        conn.setRequestProperty("Referer", referer != null && !referer.isEmpty() ? referer : "https://pan.baidu.com/");
+        conn.setRequestProperty("User-Agent", userAgent != null && !userAgent.isEmpty()
+                ? userAgent
+                : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+        if (formBody != null) {
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(formBody.getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        InputStream is = conn.getResponseCode() < 400 ? conn.getInputStream() : conn.getErrorStream();
+        return is != null ? readAll(is) : "";
+    }
+
+    private static synchronized String[] refreshBaiduPanCookieAndToken(String rawCookie, boolean forceRefresh) throws Exception {
+        long now = System.currentTimeMillis();
+        if (!forceRefresh
+                && rawCookie.equals(cachedBaiduRawKey)
+                && !cachedBaiduMergedCookie.isEmpty()
+                && !cachedBaiduBdsToken.isEmpty()
+                && (now - cachedBaiduAtMs) < 30 * 60_000L) {
+            return new String[]{cachedBaiduMergedCookie, cachedBaiduBdsToken};
+        }
+        Map<String, String> jar = parseCookieMap(rawCookie);
+        String curUrl = "https://pan.baidu.com/disk/main";
+        for (int hop = 0; hop < 5; hop++) {
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new URL(curUrl).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(15000);
+            conn.setRequestProperty("Cookie", formatCookieMap(jar));
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+            int code = conn.getResponseCode();
+            mergeSetCookies(jar, conn);
+            String loc = conn.getHeaderField("Location");
+            conn.disconnect();
+            if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && loc != null && !loc.isEmpty()) {
+                curUrl = new URL(new URL(curUrl), loc).toString();
+            } else {
+                break;
+            }
+        }
+        String merged = formatCookieMap(jar);
+        String lsRaw = baiduHttp(
+                "GET",
+                "https://pan.baidu.com/api/loginStatus?clienttype=0&app_id=250528&web=1",
+                merged,
+                "https://pan.baidu.com/",
+                null,
+                null
+        );
+        JsonObject lsObj = tryParseJsonObject(lsRaw);
+        String bdsToken = "";
+        if (lsObj != null && lsObj.has("login_info") && lsObj.get("login_info").isJsonObject()) {
+            bdsToken = getJsonStr(lsObj.getAsJsonObject("login_info"), "bdstoken");
+        }
+        if (bdsToken.isEmpty()) {
+            System.err.println("[BaiduDirect] loginStatus missing bdstoken: " + (lsRaw.length() > 200 ? lsRaw.substring(0, 200) : lsRaw));
+            return null;
+        }
+        cachedBaiduRawKey = rawCookie;
+        cachedBaiduMergedCookie = merged;
+        cachedBaiduBdsToken = bdsToken;
+        cachedBaiduAtMs = now;
+        return new String[]{merged, bdsToken};
+    }
+
+    private static String[] resolveBaiduShareDirectUrl(
+            String shareId,
+            String uk,
+            String surl,
+            String fsId,
+            String seKey,
+            String rawCookie
+    ) throws Exception {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            String[] auth = refreshBaiduPanCookieAndToken(rawCookie, attempt > 0);
+            if (auth == null) {
+                return null;
+            }
+            String merged = auth[0];
+            String bdsToken = auth[1];
+
+            // Ensure /SolisReel_tmp exists (errno 0 or -8 already exists are both fine)
+            baiduHttp(
+                    "POST",
+                    "https://pan.baidu.com/api/create?a=commit&channel=chunlei&web=1&app_id=250528&bdstoken="
+                            + java.net.URLEncoder.encode(bdsToken, StandardCharsets.UTF_8) + "&clienttype=0",
+                    merged,
+                    "https://pan.baidu.com/",
+                    null,
+                    "path=%2FSolisReel_tmp&isdir=1&block_list=%5B%5D"
+            );
+
+            String transferCookie = merged;
+            if (seKey != null && !seKey.isEmpty()) {
+                String decodedSeKey = seKey;
+                try {
+                    decodedSeKey = java.net.URLDecoder.decode(seKey, StandardCharsets.UTF_8);
+                } catch (Throwable ignored) {
+                }
+                String encodedSeKey = java.net.URLEncoder.encode(decodedSeKey, StandardCharsets.UTF_8);
+                transferCookie = merged + "; BDCLND=" + encodedSeKey;
+            }
+            String referer = (surl != null && !surl.isEmpty())
+                    ? ("https://pan.baidu.com/s/" + surl)
+                    : "https://pan.baidu.com/";
+            String transferUrl = "https://pan.baidu.com/share/transfer?shareid="
+                    + java.net.URLEncoder.encode(shareId, StandardCharsets.UTF_8)
+                    + "&from=" + java.net.URLEncoder.encode(uk, StandardCharsets.UTF_8)
+                    + "&ondup=newcopy&async=1&channel=chunlei&web=1&app_id=250528&bdstoken="
+                    + java.net.URLEncoder.encode(bdsToken, StandardCharsets.UTF_8)
+                    + "&clienttype=0";
+            String transferBody = "fsidlist=" + java.net.URLEncoder.encode("[" + fsId + "]", StandardCharsets.UTF_8)
+                    + "&path=%2FSolisReel_tmp";
+            String transferRaw = baiduHttp("POST", transferUrl, transferCookie, referer, null, transferBody);
+            JsonObject tObj = tryParseJsonObject(transferRaw);
+            int errno = (tObj != null && tObj.has("errno") && !tObj.get("errno").isJsonNull())
+                    ? tObj.get("errno").getAsInt() : -1;
+            if (errno == -6 && attempt == 0) {
+                continue;
+            }
+            String savedPath = "";
+            if (tObj != null && tObj.has("extra") && tObj.get("extra").isJsonObject()) {
+                JsonObject extra = tObj.getAsJsonObject("extra");
+                if (extra.has("list") && extra.get("list").isJsonArray() && extra.getAsJsonArray("list").size() > 0) {
+                    JsonObject first = extra.getAsJsonArray("list").get(0).getAsJsonObject();
+                    savedPath = getJsonStr(first, "to");
+                }
+            }
+            if (savedPath.isEmpty()) {
+                System.err.println("[BaiduDirect] transfer failed errno=" + errno + " raw="
+                        + (transferRaw.length() > 220 ? transferRaw.substring(0, 220) : transferRaw));
+                return null;
+            }
+
+            String locUrl = "https://d.pcs.baidu.com/rest/2.0/pcs/file?method=locatedownload&app_id=250528&ver=4.0&vip=2&path="
+                    + java.net.URLEncoder.encode(savedPath, StandardCharsets.UTF_8);
+            String locRaw = baiduHttp("GET", locUrl, merged, "https://pan.baidu.com/", "netdisk;P2SP;3.0.10.22", null);
+            JsonObject locObj = tryParseJsonObject(locRaw);
+            String directUrl = "";
+            if (locObj != null && locObj.has("urls") && locObj.get("urls").isJsonArray()) {
+                JsonArray urls = locObj.getAsJsonArray("urls");
+                for (JsonElement el : urls) {
+                    if (el != null && el.isJsonObject()) {
+                        String u = getJsonStr(el.getAsJsonObject(), "url");
+                        if (u.startsWith("https://")) {
+                            directUrl = u;
+                            break;
+                        }
+                        if (directUrl.isEmpty() && u.startsWith("http://")) {
+                            directUrl = u;
+                        }
+                    }
+                }
+            }
+            if (directUrl.isEmpty()) {
+                System.err.println("[BaiduDirect] locatedownload failed: "
+                        + (locRaw.length() > 240 ? locRaw.substring(0, 240) : locRaw));
+            }
+            final String cleanupPath = savedPath;
+            final String cleanupCookie = merged;
+            final String cleanupBds = bdsToken;
+            new Thread(() -> {
+                try {
+                    Thread.sleep(120000);
+                    JsonArray fl = new JsonArray();
+                    fl.add(cleanupPath);
+                    baiduHttp(
+                            "POST",
+                            "https://pan.baidu.com/api/filemanager?opera=delete&async=2&onnest=fail&channel=chunlei&web=1&app_id=250528&bdstoken="
+                                    + java.net.URLEncoder.encode(cleanupBds, StandardCharsets.UTF_8) + "&clienttype=0",
+                            cleanupCookie,
+                            "https://pan.baidu.com/",
+                            null,
+                            "filelist=" + java.net.URLEncoder.encode(fl.toString(), StandardCharsets.UTF_8)
+                    );
+                } catch (Throwable ignored) {
+                }
+            }, "baidu-tmp-cleanup").start();
+
+            return directUrl.isEmpty() ? null : new String[]{directUrl, merged};
+        }
+        return null;
     }
 
     private static void skipDriveLoginGuard(Spider spider, String flag) {
