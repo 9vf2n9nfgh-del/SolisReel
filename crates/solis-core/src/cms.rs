@@ -978,6 +978,9 @@ pub async fn import_subscription_bundle(
     let sub_prefix = (!trimmed.is_empty()).then(|| stable_id("sub", trimmed));
     let url_no_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed).to_ascii_lowercase();
     let is_catvod_url = url_no_query.ends_with(".js.md5") || url_no_query.ends_with(".js");
+    let has_custom_name = custom_name.map(str::trim).is_some_and(|s| !s.is_empty());
+    let all_py_sources = !bundle.sources.is_empty()
+            && bundle.sources.iter().all(|s| s.source_type == "spider_py");
     let all_js_sources = !bundle.sources.is_empty()
         && bundle
             .sources
@@ -985,18 +988,24 @@ pub async fn import_subscription_bundle(
             .all(|s| s.source_type == "spider_js" || s.source_type == "spider_catvod");
     let type_prefix = if is_catvod_url || all_js_sources {
         "[猫影视] "
+        } else if all_py_sources {
+        "[PY源] "
     } else if !bundle.sub_repo_urls.is_empty() {
         "[多仓] "
     } else {
         "[单仓] "
     };
-    let resolved_group = resolved_group.map(|g| {
+    let resolved_group = if all_py_sources && bundle.sources.len() == 1 && !has_custom_name {
+        Some("Python 源".to_string())
+            } else {
+        resolved_group.map(|g| {
         if g.starts_with('[') {
             g
         } else {
             format!("{}{}", type_prefix, g)
         }
-    });
+    })
+    };
     for src in &mut bundle.sources {
         if let Some(ref group) = resolved_group {
             src.group_name = Some(group.clone());
