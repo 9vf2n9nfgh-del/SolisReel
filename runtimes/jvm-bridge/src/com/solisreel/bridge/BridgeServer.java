@@ -44,6 +44,23 @@ public class BridgeServer {
                 }
             }
     );
+    private static final Map<String, List<String>> BAIDU_SEG_URLS = java.util.Collections.synchronizedMap(
+            new LinkedHashMap<String, List<String>>(32, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, List<String>> eldest) {
+                    return size() > 32;
+                }
+            }
+    );
+    private static final Map<String, java.util.concurrent.CompletableFuture<byte[]>> BAIDU_SEG_DATA = java.util.Collections.synchronizedMap(
+            new LinkedHashMap<String, java.util.concurrent.CompletableFuture<byte[]>>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, java.util.concurrent.CompletableFuture<byte[]>> eldest) {
+                    return size() > 14;
+                }
+            }
+    );
+    private static final java.util.concurrent.ExecutorService BAIDU_PREFETCH_POOL = Executors.newFixedThreadPool(4);
     private static volatile String lastUcTvRaw = "";
     private static volatile String lastUcTvDeviceId = "";
     private static final Map<String, Spider> SPIDER_CACHE = new ConcurrentHashMap<>();
@@ -92,6 +109,7 @@ public class BridgeServer {
         server.createContext("/spider/invoke", BridgeServer::handleInvoke);
         server.createContext("/proxy", BridgeServer::handleTvBoxProxy);
         server.createContext("/baidu_m3u8", BridgeServer::handleBaiduM3u8);
+        server.createContext("/baidu_seg", BridgeServer::handleBaiduSeg);
         server.setExecutor(Executors.newCachedThreadPool());
         server.start();
         startTvBoxProxyListener();
@@ -109,6 +127,122 @@ public class BridgeServer {
         } catch (Throwable t) {
             System.err.println("[BridgeServer] TVBox /proxy port " + TVBOX_PROXY_PORT + " busy or unavailable: " + t.getMessage());
         }
+    }
+
+    private static java.util.concurrent.CompletableFuture<byte[]> getOrFetchBaiduSeg(String tokId, int idx) {
+        List<String> urls = BAIDU_SEG_URLS.get(tokId);
+        if (urls == null || idx < 0 || idx >= urls.size()) {
+            return null;
+        }
+        final String key = tokId + ":" + idx;
+        final String segUrl = urls.get(idx);
+        synchronized (BAIDU_SEG_DATA) {
+            java.util.concurrent.CompletableFuture<byte[]> existing = BAIDU_SEG_DATA.get(key);
+            if (existing != null && !existing.isCompletedExceptionally()) {
+                return existing;
+            }
+            java.util.concurrent.CompletableFuture<byte[]> fut = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    try {
+                        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new URL(segUrl).openConnection();
+                        conn.setRequestMethod("GET");
+                        conn.setInstanceFollowRedirects(true);
+                        conn.setConnectTimeout(10000);
+                        conn.setReadTimeout(25000);
+                        conn.setRequestProperty("User-Agent", "netdisk;13.35.7;");
+                        int code = conn.getResponseCode();
+                        if (code >= 200 && code < 300) {
+                            try (InputStream is = conn.getInputStream(); ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                                byte[] buf = new byte[32768];
+                                int n;
+                                while ((n = is.read(buf)) != -1) {
+                                    bos.write(buf, 0, n);
+                                }
+                                byte[] out = bos.toByteArray();
+                                if (out.length > 0) {
+                                    return out;
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                return null;
+            }, BAIDU_PREFETCH_POOL);
+            BAIDU_SEG_DATA.put(key, fut);
+            return fut;
+        }
+    }
+
+    private static void handleBaiduSeg(HttpExchange exchange) throws IOException {
+        try {
+            String rawQuery = exchange.getRequestURI().getRawQuery();
+            String id = "";
+            int idx = -1;
+            if (rawQuery != null) {
+                for (String pair : rawQuery.split("&")) {
+                    int eq = pair.indexOf('=');
+                    if (eq <= 0) continue;
+                    String k = pair.substring(0, eq);
+                    String v = java.net.URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+                    if ("id".equals(k)) id = v;
+                    else if ("i".equals(k)) {
+                        try { idx = Integer.parseInt(v); } catch (NumberFormatException ignored) {}
+                    }
+                }
+            }
+            java.util.concurrent.CompletableFuture<byte[]> curFut = getOrFetchBaiduSeg(id, idx);
+            if (curFut == null) {
+                exchange.sendResponseHeaders(404, -1);
+                exchange.close();
+                return;
+            }
+            // Prefetch next 4 segments in parallel so mpv never stalls on 350KB/s single-thread cap
+            for (int ahead = 1; ahead <= 4; ahead++) {
+                getOrFetchBaiduSeg(id, idx + ahead);
+            }
+            byte[] data = curFut.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            if (data == null || data.length == 0) {
+                BAIDU_SEG_DATA.remove(id + ":" + idx);
+                exchange.sendResponseHeaders(502, -1);
+                exchange.close();
+                return;
+            }
+            exchange.getResponseHeaders().set("Content-Type", "video/mp2t");
+            exchange.sendResponseHeaders(200, data.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(data);
+            }
+        } catch (Throwable t) {
+            try {
+                exchange.sendResponseHeaders(502, -1);
+                exchange.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static String rewriteBaiduM3u8ForPrefetch(String tokId, String rawM3u8) {
+        List<String> segUrls = new ArrayList<>();
+        StringBuilder sb = new StringBuilder(rawM3u8.length());
+        for (String line : rawM3u8.split("\r?\n")) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                int segIdx = segUrls.size();
+                segUrls.add(trimmed);
+                sb.append("http://127.0.0.1:").append(bridgeListenPort)
+                        .append("/baidu_seg?id=").append(tokId)
+                        .append("&i=").append(segIdx).append('\n');
+            } else {
+                sb.append(line).append('\n');
+            }
+        }
+        BAIDU_SEG_URLS.put(tokId, segUrls);
+        // Immediately warm first 4 segments in parallel before mpv even connects
+        for (int i = 0; i < Math.min(4, segUrls.size()); i++) {
+            getOrFetchBaiduSeg(tokId, i);
+        }
+        return sb.toString();
     }
 
     private static void handleBaiduM3u8(HttpExchange exchange) throws IOException {
@@ -2670,10 +2804,11 @@ private static String findSpiderClass(StackTraceElement[] st) {
                         }
                         if (mBody != null && mBody.startsWith("#EXTM3U")) {
                             String tokId = java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 16);
-                            BAIDU_M3U8_CACHE.put(tokId, mBody);
+                            String rewritten = rewriteBaiduM3u8ForPrefetch(tokId, mBody);
+                            BAIDU_M3U8_CACHE.put(tokId, rewritten);
                             directUrl = "http://127.0.0.1:" + bridgeListenPort + "/baidu_m3u8?id=" + tokId;
                             bdMode = "m3u8";
-                            System.err.println("[BaiduDirect] Non-VIP DLNA M3U8 ready (" + mtype + ", len=" + mBody.length() + ")");
+                            System.err.println("[BaiduDirect] Non-VIP DLNA M3U8 ready with 4-thread prefetch (" + mtype + ", segs=" + BAIDU_SEG_URLS.get(tokId).size() + ")");
                             break;
                         }
                     } catch (Throwable ignored) {
