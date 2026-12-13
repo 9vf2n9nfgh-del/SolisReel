@@ -56,11 +56,13 @@ const state = {
   drawerOpen: false,
   hudHideTimer: null,
   hudLastMoveAt: 0,
+  pickerType: 'all',
   pickerGroup: localStorage.getItem('solisreel.lastPickerGroup') || '全部',
   pickerSearch: '',
   pickerOnlyOk: false,
   pickerKbIndex: -1,
   pickerFiltered: [],
+  settingsType: 'all',
   settingsGroup: '全部',
   settingsSearch: '',
   settingsHealthFilter: 'all',
@@ -719,6 +721,49 @@ function getSourceTypeMeta(sourceType) {
   }
 }
 
+const SOURCE_TYPE_TABS = [
+  { key: 'all', label: '全部类型' },
+  { key: 'jar', label: 'JAR 蜘蛛' },
+  { key: 'js', label: 'JS / 猫爪' },
+  { key: 'py', label: 'Python 源' },
+  { key: 'cms', label: '采集 / T4' },
+];
+
+function getSourceTypeBucket(sourceType) {
+  switch ((sourceType || '').trim()) {
+    case 'spider_jar':
+      return 'jar';
+    case 'spider_js':
+    case 'spider_catvod':
+    case 'spider_catpaw':
+      return 'js';
+    case 'spider_py':
+      return 'py';
+    default:
+      return 'cms';
+  }
+}
+
+function renderSourceTypeTabs(container, sources, activeType, onSelect) {
+  if (!container) return;
+  container.innerHTML = '';
+  const counts = { all: sources.length, jar: 0, js: 0, py: 0, cms: 0 };
+  sources.forEach((s) => {
+    const bucket = getSourceTypeBucket(s.source_type);
+    counts[bucket] = (counts[bucket] || 0) + 1;
+  });
+  SOURCE_TYPE_TABS.forEach((tab) => {
+    const cnt = counts[tab.key] || 0;
+    if (tab.key !== 'all' && cnt === 0) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `source-type-tab ${activeType === tab.key ? 'active' : ''}`;
+    btn.innerHTML = `<span>${tab.label}</span><span class="source-type-tab-count">${cnt}</span>`;
+    btn.addEventListener('click', () => onSelect(tab.key));
+    container.appendChild(btn);
+  });
+}
+
 function getSourceGroupName(source) {
   const custom = (source?.group_name || '').trim();
   if (custom) return custom;
@@ -750,76 +795,99 @@ function buildSourceGroupCounts(sources) {
   return ['全部', ...Array.from(map.keys())];
 }
 
-function renderGroupPills(container, groups, activeGroup, onSelect) {
+function renderGroupPills(container, groups, activeGroup, onSelect, allGroupsForReorder = null) {
   if (!container) return;
   container.innerHTML = '';
-  const realGroups = groups.filter((g) => g !== '全部');
+  const pillsWrap = document.createElement('div');
+  pillsWrap.className = 'site-group-pills-row';
+  const visibleRealGroups = groups.filter((g) => g !== '全部');
+  const orderGroups = Array.isArray(allGroupsForReorder) && allGroupsForReorder.length > 0
+    ? allGroupsForReorder.filter((g) => g !== '全部')
+    : visibleRealGroups;
   let draggedGroup = null;
   async function applyGroupOrder(nextOrder) {
     state.sources = await invoke('reorder_source_groups', { groups: nextOrder });
-    if (typeof renderSitePickerModal === 'function') renderSitePickerModal();
-    if (typeof renderSettingsSourcesList === 'function') renderSettingsSourcesList();
-    updateHomeSiteTrigger(state.sources.filter((s) => s.enabled));
+    renderSitePickerModal();
+    renderSettingsSourcesList();
   }
   groups.forEach((g) => {
-    const isActive = g === activeGroup;
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `site-group-pill ${isActive ? 'active' : ''}`;
-    btn.textContent = isActive ? `✓ ${g}` : g;
+    btn.className = `site-group-pill ${activeGroup === g ? 'active' : ''}`;
+    btn.textContent = g;
     btn.addEventListener('click', () => onSelect(g));
     if (g !== '全部') {
       btn.draggable = true;
+      btn.title = '拖动可调整分组顺序';
       btn.addEventListener('dragstart', (e) => {
         draggedGroup = g;
         if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', g); }
-        });
+      });
       btn.addEventListener('dragover', (e) => {
         e.preventDefault();
         if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-        });
+      });
       btn.addEventListener('drop', (e) => {
         e.preventDefault();
         const fromGroup = draggedGroup || (e.dataTransfer ? e.dataTransfer.getData('text/plain') : '');
         draggedGroup = null;
         if (!fromGroup || fromGroup === g) return;
-        const fromIdx = realGroups.indexOf(fromGroup);
-        const toIdx = realGroups.indexOf(g);
+        const fromIdx = orderGroups.indexOf(fromGroup);
+        const toIdx = orderGroups.indexOf(g);
         if (fromIdx === -1 || toIdx === -1) return;
-        const nextOrder = [...realGroups];
+        const nextOrder = [...orderGroups];
         nextOrder.splice(fromIdx, 1);
         nextOrder.splice(toIdx, 0, fromGroup);
         applyGroupOrder(nextOrder);
-        });
+      });
     }
-    container.appendChild(btn);
+    pillsWrap.appendChild(btn);
   });
-  if (activeGroup && activeGroup !== '全部' && realGroups.length > 1) {
-    const idx = realGroups.indexOf(activeGroup);
+  container.appendChild(pillsWrap);
+
+  if (activeGroup && activeGroup !== '全部' && orderGroups.length > 1) {
+    const idx = orderGroups.indexOf(activeGroup);
     if (idx !== -1) {
+      const reorderBar = document.createElement('div');
+      reorderBar.className = 'group-reorder-bar';
+      const labelEl = document.createElement('span');
+      labelEl.className = 'group-reorder-label';
+      labelEl.textContent = `分组排序 · ${activeGroup}`;
+      reorderBar.appendChild(labelEl);
+
+      const btnsWrap = document.createElement('div');
+      btnsWrap.className = 'group-reorder-actions';
       const addActionBtn = (label, disabled, onClick) => {
         const actionBtn = document.createElement('button');
-        actionBtn.type = 'button'; actionBtn.className = 'site-group-pill';
-        actionBtn.textContent = label; actionBtn.disabled = disabled;
+        actionBtn.type = 'button';
+        actionBtn.className = 'group-reorder-btn';
+        actionBtn.textContent = label;
+        actionBtn.disabled = disabled;
         if (!disabled) actionBtn.addEventListener('click', onClick);
-        container.appendChild(actionBtn);
-        };
+        btnsWrap.appendChild(actionBtn);
+      };
       addActionBtn('← 前移', idx === 0, () => {
-        const nextOrder = [...realGroups];
+        const nextOrder = [...orderGroups];
         [nextOrder[idx - 1], nextOrder[idx]] = [nextOrder[idx], nextOrder[idx - 1]];
         applyGroupOrder(nextOrder);
-        });
-      addActionBtn('后移 →', idx === realGroups.length - 1, () => {
-        const nextOrder = [...realGroups];
+      });
+      addActionBtn('后移 →', idx === orderGroups.length - 1, () => {
+        const nextOrder = [...orderGroups];
         [nextOrder[idx], nextOrder[idx + 1]] = [nextOrder[idx + 1], nextOrder[idx]];
         applyGroupOrder(nextOrder);
-        });
+      });
       addActionBtn('置顶', idx === 0, () => {
-        const nextOrder = [...realGroups]; nextOrder.splice(idx, 1); nextOrder.unshift(activeGroup); applyGroupOrder(nextOrder);
-        });
+        const nextOrder = [...orderGroups];
+        nextOrder.splice(idx, 1);
+        nextOrder.unshift(activeGroup);
+        applyGroupOrder(nextOrder);
+      });
+      reorderBar.appendChild(btnsWrap);
+      container.appendChild(reorderBar);
     }
   }
 }
+
 
 function updateHomeSiteTrigger(sources) {
   const select = $('home-source-select');
@@ -887,7 +955,18 @@ function renderSitePickerModal() {
       : `${enabledSources.length} 个可用 / ${totalCount} 已导入`;
   }
 
-  const groups = buildSourceGroupCounts(enabledSources);
+  const pickerTypeEl = $('site-picker-type-tabs');
+  renderSourceTypeTabs(pickerTypeEl, enabledSources, state.pickerType, (t) => {
+    state.pickerType = t;
+    state.pickerGroup = '全部';
+    state.pickerKbIndex = -1;
+    renderSitePickerModal();
+  });
+  const typeScopedEnabled = state.pickerType === 'all'
+    ? enabledSources
+    : enabledSources.filter((s) => getSourceTypeBucket(s.source_type) === state.pickerType);
+  const allGroupsOrder = buildSourceGroupCounts(state.sources);
+  const groups = buildSourceGroupCounts(typeScopedEnabled);
   if (!groups.includes(state.pickerGroup)) {
     state.pickerGroup = '全部';
   }
@@ -895,10 +974,10 @@ function renderSitePickerModal() {
     state.pickerGroup = g;
     state.pickerKbIndex = -1;
     renderSitePickerModal();
-  });
+  }, allGroupsOrder);
 
   const kw = (state.pickerSearch || '').trim().toLowerCase();
-  const filtered = enabledSources.filter((s) => {
+  const filtered = typeScopedEnabled.filter((s) => {
     if (state.pickerGroup !== '全部' && getSourceGroupName(s) !== state.pickerGroup) {
       return false;
     }
@@ -1158,21 +1237,31 @@ function renderSettingsSourcesList() {
     countEl.textContent = `${enabledCount} 个可用 / ${state.sources.length} 已导入`;
   }
 
-  const groups = buildSourceGroupCounts(state.sources);
+  const settingsTypeEl = $('settings-source-type-tabs');
+  renderSourceTypeTabs(settingsTypeEl, state.sources, state.settingsType, (t) => {
+    state.settingsType = t;
+    state.settingsGroup = '全部';
+    renderSettingsSourcesList();
+  });
+  const typeScopedSources = state.settingsType === 'all'
+    ? state.sources
+    : state.sources.filter((s) => getSourceTypeBucket(s.source_type) === state.settingsType);
+  const allGroupsOrder = buildSourceGroupCounts(state.sources);
+  const groups = buildSourceGroupCounts(typeScopedSources);
   if (!groups.includes(state.settingsGroup)) {
     state.settingsGroup = '全部';
   }
   renderGroupPills(groupsEl, groups, state.settingsGroup, (g) => {
     state.settingsGroup = g;
     renderSettingsSourcesList();
-  });
+  }, allGroupsOrder);
 
   document.querySelectorAll('#settings-health-pills [data-health-filter]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.healthFilter === state.settingsHealthFilter);
   });
 
   const kw = (state.settingsSearch || '').trim().toLowerCase();
-  const filtered = state.sources.filter((s) => {
+  const filtered = typeScopedSources.filter((s) => {
     if (state.settingsGroup !== '全部' && getSourceGroupName(s) !== state.settingsGroup) {
       return false;
     }
