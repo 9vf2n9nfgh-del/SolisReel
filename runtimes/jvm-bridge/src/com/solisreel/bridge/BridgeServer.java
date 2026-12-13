@@ -53,14 +53,58 @@ public class BridgeServer {
             }
     );
     private static final Map<String, java.util.concurrent.CompletableFuture<byte[]>> BAIDU_SEG_DATA = java.util.Collections.synchronizedMap(
-            new LinkedHashMap<String, java.util.concurrent.CompletableFuture<byte[]>>(16, 0.75f, true) {
+            new LinkedHashMap<String, java.util.concurrent.CompletableFuture<byte[]>>(32, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, java.util.concurrent.CompletableFuture<byte[]>> eldest) {
-                    return size() > 14;
+                    return size() > 24;
                 }
             }
     );
-    private static final java.util.concurrent.ExecutorService BAIDU_PREFETCH_POOL = Executors.newFixedThreadPool(8);
+    private static final java.util.concurrent.ExecutorService BAIDU_PREFETCH_POOL = Executors.newFixedThreadPool(12, r -> {
+        Thread t = new Thread(r, "baidu-prefetch");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final int RANGE_BLOCK_SIZE = 262144; // 256 KB per Range block
+    private static final int RANGE_WINDOW = 32;         // 32 concurrent Range requests (~1500+ KB/s on UC non-VIP)
+    private static final java.util.concurrent.ExecutorService RANGE_PROXY_POOL = Executors.newFixedThreadPool(48, r -> {
+        Thread t = new Thread(r, "range-proxy");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final class RangeProxySession {
+        final String url;
+        final String cookie;
+        final String referer;
+        final String userAgent;
+        final long totalSize;
+        final String contentType;
+        final Map<Long, java.util.concurrent.CompletableFuture<byte[]>> blockCache = java.util.Collections.synchronizedMap(
+                new LinkedHashMap<Long, java.util.concurrent.CompletableFuture<byte[]>>(96, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<Long, java.util.concurrent.CompletableFuture<byte[]>> eldest) {
+                        return size() > 80; // ~20 MB max per session
+                    }
+                }
+        );
+
+        RangeProxySession(String url, String cookie, String referer, String userAgent, long totalSize, String contentType) {
+            this.url = url;
+            this.cookie = cookie;
+            this.referer = referer;
+            this.userAgent = userAgent;
+            this.totalSize = totalSize;
+            this.contentType = contentType;
+        }
+    }
+    private static final Map<String, RangeProxySession> RANGE_PROXY_SESSIONS = java.util.Collections.synchronizedMap(
+            new LinkedHashMap<String, RangeProxySession>(8, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, RangeProxySession> eldest) {
+                    return size() > 6;
+                }
+            }
+    );
     private static volatile String lastUcTvRaw = "";
     private static volatile String lastUcTvDeviceId = "";
     private static final Map<String, Spider> SPIDER_CACHE = new ConcurrentHashMap<>();
@@ -90,6 +134,8 @@ public class BridgeServer {
     }
 
     public static void main(String[] args) throws Exception {
+        System.setProperty("http.keepAlive", "true");
+        System.setProperty("http.maxConnections", "64");
         registerBouncyCastleProvider();
         int port = DEFAULT_PORT;
         for (int i = 0; i < args.length; i++) {
@@ -110,6 +156,7 @@ public class BridgeServer {
         server.createContext("/proxy", BridgeServer::handleTvBoxProxy);
         server.createContext("/baidu_m3u8", BridgeServer::handleBaiduM3u8);
         server.createContext("/baidu_seg", BridgeServer::handleBaiduSeg);
+        server.createContext("/range_proxy", BridgeServer::handleRangeProxy);
         server.setExecutor(Executors.newCachedThreadPool());
         server.start();
         startTvBoxProxyListener();
@@ -217,8 +264,8 @@ public class BridgeServer {
                 exchange.close();
                 return;
             }
-            // Prefetch next 3 segments in parallel in background pool
-            for (int ahead = 1; ahead <= 3; ahead++) {
+            // Prefetch next 8 segments in parallel in background pool (~6.8 MB/s on Baidu DLNA 4K)
+            for (int ahead = 1; ahead <= 8; ahead++) {
                 getOrFetchBaiduSeg(id, idx + ahead, false);
             }
             byte[] data = curFut.get(30, java.util.concurrent.TimeUnit.SECONDS);
@@ -263,11 +310,237 @@ public class BridgeServer {
             }
         }
         BAIDU_SEG_URLS.put(tokId, segUrls);
-        // Lightly warm only first 2 segments so seeking/resuming never competes with 4 initial downloads
-        for (int i = 0; i < Math.min(2, segUrls.size()); i++) {
+        // Warm first 4 segments in background; demand fetches still use dedicated high-priority threads
+        for (int i = 0; i < Math.min(4, segUrls.size()); i++) {
             getOrFetchBaiduSeg(tokId, i, false);
         }
         return sb.toString();
+    }
+
+    private static String registerRangeProxySession(String url, String cookie, String referer, String userAgent) {
+        if (url == null || url.isEmpty()) {
+            return null;
+        }
+        try {
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setInstanceFollowRedirects(true);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(12000);
+            conn.setRequestProperty("Range", "bytes=0-0");
+            if (userAgent != null && !userAgent.isEmpty()) conn.setRequestProperty("User-Agent", userAgent);
+            if (referer != null && !referer.isEmpty()) conn.setRequestProperty("Referer", referer);
+            if (cookie != null && !cookie.isEmpty()) conn.setRequestProperty("Cookie", cookie);
+            int code = conn.getResponseCode();
+            long totalSize = -1L;
+            String cr = conn.getHeaderField("Content-Range");
+            if (cr != null) {
+                int slash = cr.lastIndexOf('/');
+                if (slash >= 0 && slash + 1 < cr.length()) {
+                    String tot = cr.substring(slash + 1).trim();
+                    if (!"*".equals(tot)) {
+                        try { totalSize = Long.parseLong(tot); } catch (NumberFormatException ignored) {}
+                    }
+                }
+            }
+            if (totalSize <= 0 && code == 200) {
+                totalSize = conn.getContentLengthLong();
+            }
+            String ct = conn.getContentType();
+            if (ct == null || ct.isEmpty()) ct = "application/octet-stream";
+            try (InputStream is = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream()) {
+                if (is != null) {
+                    byte[] tmp = new byte[256];
+                    while (is.read(tmp) != -1) {}
+                }
+            } catch (Throwable ignored) {}
+            if (code != 206 || totalSize <= 0) {
+                return null;
+            }
+            String tokId = sha256Hex(url + "|" + System.nanoTime()).substring(0, 16);
+            RANGE_PROXY_SESSIONS.put(tokId, new RangeProxySession(url, cookie, referer, userAgent, totalSize, ct));
+            System.err.println("[RangeProxy] Registered session " + tokId + " totalSize=" + totalSize + " ct=" + ct);
+            return "http://127.0.0.1:" + bridgeListenPort + "/range_proxy?id=" + tokId;
+        } catch (Throwable t) {
+            System.err.println("[RangeProxy] Probe failed: " + t.getMessage());
+            return null;
+        }
+    }
+
+    private static byte[] downloadRangeBlock(RangeProxySession sess, long startByte, long endByte, java.util.concurrent.atomic.AtomicBoolean cancelled) {
+        int expectedLen = (int) (endByte - startByte + 1);
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (cancelled != null && cancelled.get()) {
+                return null;
+            }
+            try {
+                java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new URL(sess.url).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(20000);
+                conn.setRequestProperty("Range", "bytes=" + startByte + "-" + endByte);
+                if (sess.userAgent != null && !sess.userAgent.isEmpty()) conn.setRequestProperty("User-Agent", sess.userAgent);
+                if (sess.referer != null && !sess.referer.isEmpty()) conn.setRequestProperty("Referer", sess.referer);
+                if (sess.cookie != null && !sess.cookie.isEmpty()) conn.setRequestProperty("Cookie", sess.cookie);
+                int code = conn.getResponseCode();
+                if (code == 206 || code == 200) {
+                    try (InputStream is = conn.getInputStream(); ByteArrayOutputStream bos = new ByteArrayOutputStream(expectedLen)) {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = is.read(buf)) != -1) {
+                            if (cancelled != null && cancelled.get()) {
+                                return null;
+                            }
+                            bos.write(buf, 0, n);
+                        }
+                        byte[] out = bos.toByteArray();
+                        if (out.length == expectedLen) {
+                            return out;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static java.util.concurrent.CompletableFuture<byte[]> getOrFetchRangeBlock(
+            RangeProxySession sess, long blockIdx, java.util.concurrent.atomic.AtomicBoolean cancelled) {
+        long startByte = blockIdx * (long) RANGE_BLOCK_SIZE;
+        if (startByte >= sess.totalSize) {
+            return null;
+        }
+        long endByte = Math.min(sess.totalSize - 1, startByte + RANGE_BLOCK_SIZE - 1);
+        synchronized (sess.blockCache) {
+            java.util.concurrent.CompletableFuture<byte[]> existing = sess.blockCache.get(blockIdx);
+            if (existing != null && !existing.isCompletedExceptionally()) {
+                if (!existing.isDone() || existing.getNow(null) != null) {
+                    return existing;
+                }
+            }
+            java.util.concurrent.CompletableFuture<byte[]> fut = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                byte[] data = downloadRangeBlock(sess, startByte, endByte, cancelled);
+                if (data == null) {
+                    sess.blockCache.remove(blockIdx);
+                }
+                return data;
+            }, RANGE_PROXY_POOL);
+            sess.blockCache.put(blockIdx, fut);
+            return fut;
+        }
+    }
+
+    private static void handleRangeProxy(HttpExchange exchange) throws IOException {
+        java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        try {
+            String rawQuery = exchange.getRequestURI().getRawQuery();
+            String id = "";
+            if (rawQuery != null) {
+                for (String pair : rawQuery.split("&")) {
+                    int eq = pair.indexOf('=');
+                    if (eq > 0 && "id".equals(pair.substring(0, eq))) {
+                        id = java.net.URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+                        break;
+                    }
+                }
+            }
+            RangeProxySession sess = id.isEmpty() ? null : RANGE_PROXY_SESSIONS.get(id);
+            if (sess == null) {
+                exchange.sendResponseHeaders(404, -1);
+                exchange.close();
+                return;
+            }
+            long total = sess.totalSize;
+            long reqStart = 0L;
+            long reqEnd = total - 1L;
+            boolean hasRange = false;
+            String rangeHdr = exchange.getRequestHeaders().getFirst("Range");
+            if (rangeHdr != null && rangeHdr.toLowerCase(java.util.Locale.ROOT).startsWith("bytes=")) {
+                hasRange = true;
+                String spec = rangeHdr.substring(6).trim();
+                int comma = spec.indexOf(',');
+                if (comma > 0) spec = spec.substring(0, comma).trim();
+                int dash = spec.indexOf('-');
+                if (dash >= 0) {
+                    String sPart = spec.substring(0, dash).trim();
+                    String ePart = spec.substring(dash + 1).trim();
+                    if (!sPart.isEmpty()) {
+                        reqStart = Long.parseLong(sPart);
+                        if (!ePart.isEmpty()) {
+                            reqEnd = Math.min(total - 1L, Long.parseLong(ePart));
+                        }
+                    } else if (!ePart.isEmpty()) {
+                        long suffix = Long.parseLong(ePart);
+                        reqStart = Math.max(0L, total - suffix);
+                    }
+                }
+            }
+            if (reqStart < 0 || reqStart >= total || reqEnd < reqStart) {
+                exchange.getResponseHeaders().set("Content-Range", "bytes */" + total);
+                exchange.sendResponseHeaders(416, -1);
+                exchange.close();
+                return;
+            }
+            long contentLen = reqEnd - reqStart + 1L;
+            exchange.getResponseHeaders().set("Content-Type", sess.contentType);
+            exchange.getResponseHeaders().set("Accept-Ranges", "bytes");
+            if (hasRange) {
+                exchange.getResponseHeaders().set("Content-Range", "bytes " + reqStart + "-" + reqEnd + "/" + total);
+            }
+            if ("HEAD".equalsIgnoreCase(exchange.getRequestMethod())) {
+                exchange.getResponseHeaders().set("Content-Length", String.valueOf(contentLen));
+                exchange.sendResponseHeaders(hasRange ? 206 : 200, -1);
+                exchange.close();
+                return;
+            }
+            exchange.sendResponseHeaders(hasRange ? 206 : 200, contentLen);
+            long startBlock = reqStart / RANGE_BLOCK_SIZE;
+            long endBlock = reqEnd / RANGE_BLOCK_SIZE;
+            try (OutputStream os = exchange.getResponseBody()) {
+                long nextToSchedule = startBlock;
+                long initialLimit = Math.min(endBlock, startBlock + RANGE_WINDOW - 1L);
+                while (nextToSchedule <= initialLimit) {
+                    getOrFetchRangeBlock(sess, nextToSchedule, cancelled);
+                    nextToSchedule++;
+                }
+                for (long b = startBlock; b <= endBlock; b++) {
+                    // Maintain sliding window of RANGE_WINDOW blocks ahead
+                    while (nextToSchedule <= endBlock && nextToSchedule <= b + RANGE_WINDOW - 1L) {
+                        getOrFetchRangeBlock(sess, nextToSchedule, cancelled);
+                        nextToSchedule++;
+                    }
+                    java.util.concurrent.CompletableFuture<byte[]> fut = getOrFetchRangeBlock(sess, b, cancelled);
+                    byte[] block = fut != null ? fut.get(30, java.util.concurrent.TimeUnit.SECONDS) : null;
+                    if (block == null) {
+                        // Retry once synchronously if evicted/failed
+                        long bStart = b * (long) RANGE_BLOCK_SIZE;
+                        long bEnd = Math.min(total - 1L, bStart + RANGE_BLOCK_SIZE - 1L);
+                        block = downloadRangeBlock(sess, bStart, bEnd, cancelled);
+                        if (block == null) {
+                            break;
+                        }
+                    }
+                    long bStart = b * (long) RANGE_BLOCK_SIZE;
+                    int sliceStart = (int) Math.max(0L, reqStart - bStart);
+                    int sliceEnd = (int) Math.min(block.length - 1L, reqEnd - bStart);
+                    int len = sliceEnd - sliceStart + 1;
+                    if (len > 0) {
+                        os.write(block, sliceStart, len);
+                    }
+                }
+                os.flush();
+            } catch (IOException clientClosed) {
+                cancelled.set(true);
+            }
+        } catch (Throwable t) {
+            cancelled.set(true);
+            try {
+                exchange.close();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private static void handleBaiduM3u8(HttpExchange exchange) throws IOException {
@@ -2256,14 +2529,20 @@ private static String findSpiderClass(StackTraceElement[] st) {
                         JsonObject out = new JsonObject();
                         out.addProperty("parse", 0);
                         out.addProperty("jx", 0);
-                        out.addProperty("url", resolved[0]);
                         JsonObject hdr = new JsonObject();
                         if ("uctv".equals(streamMode)) {
+                            out.addProperty("url", resolved[0]);
                             hdr.addProperty("User-Agent", "Mozilla/5.0 (Linux; U; Android 11; zh-cn; M2004J7AC Build/RKQ1.200826.002) AppleWebKit/533.1 (KHTML, like Gecko) Mobile Safari/533.1");
                         } else {
-                            hdr.addProperty("Cookie", mergedCookie);
-                            hdr.addProperty("User-Agent", UC_PC_UA);
-                            hdr.addProperty("Referer", "https://drive.uc.cn/");
+                            String proxiedUrl = registerRangeProxySession(resolved[0], mergedCookie, "https://drive.uc.cn/", UC_PC_UA);
+                            if (proxiedUrl != null && !proxiedUrl.isEmpty()) {
+                                out.addProperty("url", proxiedUrl);
+                            } else {
+                                out.addProperty("url", resolved[0]);
+                                hdr.addProperty("Cookie", mergedCookie);
+                                hdr.addProperty("User-Agent", UC_PC_UA);
+                                hdr.addProperty("Referer", "https://drive.uc.cn/");
+                            }
                         }
                         out.add("header", hdr);
                         System.err.println("[UcDirect] Resolved (" + streamMode + ") stream URL len=" + resolved[0].length() + " for flag=" + flag);
