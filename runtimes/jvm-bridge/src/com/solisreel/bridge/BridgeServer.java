@@ -368,6 +368,8 @@ private static String findSpiderClass(StackTraceElement[] st) {
 
     private static volatile String lastQuarkCookie = "";
     private static volatile String lastUcCookie = "";
+    private static volatile String lastBaiduCookie = "";
+    private static volatile String lastAliyunToken = "";
     private static volatile String lastSyncedCookieSignature = null;
     private static final Map<String, String> lastAppDriveCookies = new ConcurrentHashMap<>();
     private static final class DriveSpec {
@@ -397,7 +399,7 @@ private static String findSpiderClass(StackTraceElement[] st) {
             new DriveSpec(
                     "uc",
                     new String[]{"uc"},
-                    new String[]{"uc_cookie.txt", ".uc", "uc.txt", ".ucpancookie"},
+                    new String[]{"uc_cookie.txt", ".uc", "uc.txt", ".ucpancookie", "ucdrive_cookie"},
                     new String[]{"uc_cookie", "uc"},
                     new String[]{"uc_cookie", "uc", "Wex_ucpan_cookie", "Wex_uc_cookie"}
             ),
@@ -418,7 +420,7 @@ private static String findSpiderClass(StackTraceElement[] st) {
             new DriveSpec(
                     "baidu",
                     new String[]{"baidu"},
-                    new String[]{"baidu_cookie.txt", "bd_cookie.txt", ".baidu", "baidu.txt", "pan_baidu_cookie.txt", ".baiducookie"},
+                    new String[]{"baidu_cookie.txt", "bd_cookie.txt", ".baidu", "baidu.txt", "pan_baidu_cookie.txt", ".baiducookie", "mybd_cookie"},
                     new String[]{"baidu_cookie", "baidu", "bd_cookie", "pan_baidu_cookie"},
                     new String[]{"baidu_cookie", "baidu", "bd_cookie", "baidu_token", "pan_baidu_cookie", "Wex_baidu_cookie"}
             ),
@@ -552,6 +554,8 @@ private static String findSpiderClass(StackTraceElement[] st) {
             }
             lastQuarkCookie = resolved.getOrDefault("quark", "");
             lastUcCookie = resolved.getOrDefault("uc", "");
+            lastBaiduCookie = resolved.getOrDefault("baidu", "");
+            lastAliyunToken = resolved.getOrDefault("aliyun", "");
 
             String sig = sigBuilder.toString();
             if (sig.equals(lastSyncedCookieSignature)) {
@@ -766,11 +770,158 @@ private static String findSpiderClass(StackTraceElement[] st) {
             defEd.apply();
             wexEd.apply();
             tvbEd.apply();
+
+            // 5) 饭太硬专属通道（spUtils + myDrive_useState + files/uc_user + files/ali_user）
+            android.content.SharedPreferences spUtils = app.getSharedPreferences("spUtils", 0);
+            android.content.SharedPreferences.Editor spUtilsEd = spUtils.edit();
+            android.content.SharedPreferences useStatePrefs = app.getSharedPreferences("myDrive_useState", 0);
+            android.content.SharedPreferences.Editor useStateEd = useStatePrefs.edit();
+
+            if (!quark.isEmpty()) {
+                spUtilsEd.putString("quark_ck", quark);
+                if (!useStatePrefs.contains("quark_useState")) {
+                    useStateEd.putBoolean("quark_useState", true);
+                }
+            } else if (explicitlyCleared.contains("quark")) {
+                spUtilsEd.remove("quark_ck");
+            }
+
+            if (!uc.isEmpty()) {
+                spUtilsEd.putString("uc_ck", uc);
+                if (!useStatePrefs.contains("uc_useState")) {
+                    useStateEd.putBoolean("uc_useState", true);
+                }
+            } else if (explicitlyCleared.contains("uc")) {
+                spUtilsEd.remove("uc_ck");
+            }
+
+            String ucTvRaw = rawCookies != null ? asString(rawCookies.get("uc_tv")) : "";
+            if (ucTvRaw.isEmpty() && rawCookies != null) {
+                ucTvRaw = asString(rawCookies.get("uctv"));
+            }
+            if (ucTvRaw.isEmpty() && rawCookies != null) {
+                ucTvRaw = asString(rawCookies.get("uc_token"));
+            }
+            if (!ucTvRaw.trim().isEmpty()) {
+                writeUtf8Quietly(new File(filesDir, "uc_user"), buildFtyUcUserJson(ucTvRaw.trim()));
+                if (!useStatePrefs.contains("uc_useState")) {
+                    useStateEd.putBoolean("uc_useState", true);
+                }
+            } else if (explicitlyCleared.contains("uc_tv")) {
+                deleteQuietly(new File(filesDir, "uc_user"));
+            }
+
+            if (!baidu.isEmpty() && !useStatePrefs.contains("bd_useState")) {
+                useStateEd.putBoolean("bd_useState", true);
+            }
+
+            String aliyunRaw = rawCookies != null ? asString(rawCookies.get("aliyun")) : "";
+            if (aliyunRaw.isEmpty() && rawCookies != null) {
+                aliyunRaw = asString(rawCookies.get("ali"));
+            }
+            if (aliyunRaw.isEmpty() && rawCookies != null) {
+                aliyunRaw = asString(rawCookies.get("ali_token"));
+            }
+            if (aliyunRaw.isEmpty()) {
+                aliyunRaw = aliyun;
+            }
+            if (!aliyunRaw.trim().isEmpty()) {
+                lastAliyunToken = extractRawCredential(aliyunRaw.trim());
+                writeUtf8Quietly(new File(filesDir, "ali_user"), buildFtyAliUserJson(aliyunRaw.trim()));
+                if (!useStatePrefs.contains("ali_useState")) {
+                    useStateEd.putBoolean("ali_useState", true);
+                }
+            } else if (explicitlyCleared.contains("aliyun")) {
+                deleteQuietly(new File(filesDir, "ali_user"));
+            }
+
+            spUtilsEd.apply();
+            useStateEd.apply();
                 if (sigChanged) {
                     SPIDER_CACHE.clear();
                 }
         } catch (Throwable ignored) {
         }
+    }
+
+    private static String buildFtyUcUserJson(String ucTvRaw) {
+        String accessToken = "";
+        String refreshToken = "";
+        JsonObject parsed = tryParseJsonObject(ucTvRaw);
+        if (parsed != null) {
+            JsonObject dataObj = (parsed.has("data") && parsed.get("data").isJsonObject())
+                    ? parsed.getAsJsonObject("data")
+                    : null;
+            if (dataObj != null) {
+                if (dataObj.has("access_token") && !dataObj.get("access_token").isJsonNull()) {
+                    accessToken = dataObj.get("access_token").getAsString().trim();
+                } else if (dataObj.has("accessToken") && !dataObj.get("accessToken").isJsonNull()) {
+                    accessToken = dataObj.get("accessToken").getAsString().trim();
+                }
+                if (dataObj.has("refresh_token") && !dataObj.get("refresh_token").isJsonNull()) {
+                    refreshToken = dataObj.get("refresh_token").getAsString().trim();
+                } else if (dataObj.has("refreshToken") && !dataObj.get("refreshToken").isJsonNull()) {
+                    refreshToken = dataObj.get("refreshToken").getAsString().trim();
+                }
+            }
+            if (accessToken.isEmpty()) {
+                if (parsed.has("access_token") && !parsed.get("access_token").isJsonNull()) {
+                    accessToken = parsed.get("access_token").getAsString().trim();
+                } else if (parsed.has("accessToken") && !parsed.get("accessToken").isJsonNull()) {
+                    accessToken = parsed.get("accessToken").getAsString().trim();
+                }
+            }
+            if (refreshToken.isEmpty()) {
+                if (parsed.has("refresh_token") && !parsed.get("refresh_token").isJsonNull()) {
+                    refreshToken = parsed.get("refresh_token").getAsString().trim();
+                } else if (parsed.has("refreshToken") && !parsed.get("refreshToken").isJsonNull()) {
+                    refreshToken = parsed.get("refreshToken").getAsString().trim();
+                }
+            }
+        }
+        if (refreshToken.isEmpty()) {
+            refreshToken = extractRawCredential(ucTvRaw);
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("N", "");
+        out.addProperty("refresh_token", refreshToken);
+        out.addProperty("i", "");
+        out.addProperty("tF", "");
+        out.addProperty("access_token", accessToken);
+        out.addProperty("zH", "");
+        return out.toString();
+    }
+
+    private static String buildFtyAliUserJson(String aliyunRaw) {
+        JsonObject parsed = tryParseJsonObject(aliyunRaw);
+        if (parsed != null) {
+            JsonObject out = parsed.deepCopy();
+            String rt = "";
+            if (out.has("refresh_token") && !out.get("refresh_token").isJsonNull()) {
+                rt = out.get("refresh_token").getAsString().trim();
+            } else if (out.has("refreshToken") && !out.get("refreshToken").isJsonNull()) {
+                rt = out.get("refreshToken").getAsString().trim();
+            } else if (out.has("token") && !out.get("token").isJsonNull()) {
+                rt = out.get("token").getAsString().trim();
+            }
+            if (!rt.isEmpty()) {
+                if (!out.has("refresh_token")) out.addProperty("refresh_token", rt);
+                if (!out.has("refreshToken")) out.addProperty("refreshToken", rt);
+            }
+            if (!out.has("access_token")) {
+                String at = (out.has("accessToken") && !out.get("accessToken").isJsonNull())
+                        ? out.get("accessToken").getAsString().trim()
+                        : "";
+                out.addProperty("access_token", at);
+            }
+            return out.toString();
+        }
+        String raw = extractRawCredential(aliyunRaw);
+        JsonObject out = new JsonObject();
+        out.addProperty("refresh_token", raw);
+        out.addProperty("refreshToken", raw);
+        out.addProperty("access_token", "");
+        return out.toString();
     }
 
     private static void deleteQuietly(File file) {
@@ -840,6 +991,7 @@ private static String findSpiderClass(StackTraceElement[] st) {
             Spider spider = (Spider) clazz.getDeclaredConstructor().newInstance();
             spider.siteKey = siteId;
             spider.init(appCtx, ext);
+            injectFantaiyingDriveSingletons(loader);
             SPIDER_CACHE.put(cacheKey, spider);
             return spider;
         }
@@ -1272,12 +1424,38 @@ private static String findSpiderClass(StackTraceElement[] st) {
                 String id = asString(params.get("id"));
                 List<String> vipFlags = asStringList(params.get("vipFlags"));
                 skipDriveLoginGuard(spider, flag);
+                android.widget.Toast.beginCapture();
+                android.app.Dialog.beginCapture();
                 String rawPlay = spider.playerContent(flag, id, vipFlags);
                 String afterQuark = maybeFallbackQuarkDirectPlay(rawPlay, flag, id);
-                return unwrapDeadLocalProxyPlay(afterQuark);
+                String finalPlay = unwrapDeadLocalProxyPlay(afterQuark);
+                JsonObject playObj = tryParseJsonObject(finalPlay);
+                String resolvedUrl = (playObj != null && playObj.has("url") && !playObj.get("url").isJsonNull())
+                        ? playObj.get("url").getAsString().trim()
+                        : "";
+                if (resolvedUrl.isEmpty()) {
+                    for (int waitMs = 0; waitMs < 1200; waitMs += 30) {
+                        if (android.app.Dialog.peekLatestCaptured() != null) break;
+                        try { Thread.sleep(30); } catch (InterruptedException ignored) { break; }
+                    }
+                }
+                android.app.Dialog dlg = android.app.Dialog.drainLatestCaptured();
+                String toasts = android.widget.Toast.drainCapturedToasts();
+                if (resolvedUrl.isEmpty() && ((dlg != null && dlg.isShowing()) || (toasts != null && !toasts.isEmpty()))) {
+                    JsonObject out = playObj != null ? playObj.deepCopy() : new JsonObject();
+                    if (dlg != null && dlg.isShowing()) {
+                        out.add("dialog", dlg.toJsonObject());
+                    }
+                    if (toasts != null && !toasts.isEmpty()) {
+                        out.addProperty("toast", toasts);
+                    }
+                    return out.toString();
+                }
+                return finalPlay;
             }
             case "action": {
                 String act = asString(params.get("action"));
+                injectFantaiyingDriveSingletons(spider.getClass().getClassLoader());
                 android.widget.Toast.beginCapture();
                 android.app.Dialog.beginCapture();
                 String actRes = "";
@@ -1316,7 +1494,7 @@ private static String findSpiderClass(StackTraceElement[] st) {
                     return out.toString();
                 }
                 if ("poll".equals(eventType)) {
-                    android.app.Dialog nextDlg = android.app.Dialog.drainLatestCaptured();
+                    android.app.Dialog nextDlg = android.app.Dialog.drainLatestCaptured(true);
                     String toasts = android.widget.Toast.drainCapturedToasts();
                     android.app.Dialog activeDlg = (nextDlg != null && nextDlg.isShowing())
                             ? nextDlg
@@ -1347,11 +1525,11 @@ private static String findSpiderClass(StackTraceElement[] st) {
                     dlg.handleReply(eventType, which, checked, viewId);
                 } finally {
                 }
-                for (int waitMs = 0; waitMs < 200; waitMs += 25) {
+                for (int waitMs = 0; waitMs < 600; waitMs += 25) {
                     if (android.app.Dialog.peekLatestCaptured() != null) break;
                     try { Thread.sleep(25); } catch (InterruptedException ignored) { break; }
                 }
-                android.app.Dialog nextDlg = android.app.Dialog.drainLatestCaptured();
+                android.app.Dialog nextDlg = android.app.Dialog.drainLatestCaptured(!"cancel".equals(eventType));
                 String toasts = android.widget.Toast.drainCapturedToasts();
                 JsonObject out = new JsonObject();
                 out.addProperty("ok", true);
@@ -1466,7 +1644,12 @@ private static String findSpiderClass(StackTraceElement[] st) {
 
     private static String maybeFallbackQuarkDirectPlay(String rawPlay, String flag, String id) {
         try {
-            if (lastQuarkCookie == null || lastQuarkCookie.isEmpty()) {
+            String qCookie = lastQuarkCookie != null ? lastQuarkCookie : "";
+            if (qCookie.isEmpty()) {
+                qCookie = new Application().getSharedPreferences("spUtils", 0).getString("quark_ck", "");
+                if (qCookie == null) qCookie = "";
+            }
+            if (qCookie.isEmpty()) {
                 return rawPlay;
             }
             JsonObject playObj = tryParseJsonObject(rawPlay);
@@ -1482,6 +1665,18 @@ private static String findSpiderClass(StackTraceElement[] st) {
             if (idObj == null) {
                 return rawPlay;
             }
+            String lowerFlag = flag == null ? "" : flag.toLowerCase();
+            String idFlag = idObj.has("flag") && !idObj.get("flag").isJsonNull()
+                    ? idObj.get("flag").getAsString().toLowerCase()
+                    : "";
+            String combinedFlag = lowerFlag + " " + idFlag;
+            if (combinedFlag.contains("优汐") || combinedFlag.contains("uc")
+                    || combinedFlag.contains("阿里") || combinedFlag.contains("阿狸") || combinedFlag.contains("ali")
+                    || combinedFlag.contains("百度") || combinedFlag.contains("嘟嘟") || combinedFlag.contains("baidu")
+                    || combinedFlag.contains("115") || combinedFlag.contains("123")
+                    || combinedFlag.contains("迅雷") || combinedFlag.contains("天翼") || combinedFlag.contains("移动")) {
+                return rawPlay;
+            }
             String sId = idObj.has("sId") ? idObj.get("sId").getAsString() : "";
             String sToken = idObj.has("sToken") ? idObj.get("sToken").getAsString() : "";
             String fid = idObj.has("fid") ? idObj.get("fid").getAsString() : "";
@@ -1489,16 +1684,19 @@ private static String findSpiderClass(StackTraceElement[] st) {
             if (sId.isEmpty() || sToken.isEmpty() || fid.isEmpty() || shareFidToken.isEmpty()) {
                 return rawPlay;
             }
-            String directUrl = resolveQuarkShareDirectUrl(sId, sToken, fid, shareFidToken, lastQuarkCookie);
-            if (directUrl == null || directUrl.isEmpty()) {
+            String[] resolvedDirect = resolveQuarkShareDirectUrl(sId, sToken, fid, shareFidToken, qCookie);
+            if (resolvedDirect == null || resolvedDirect.length < 2 || resolvedDirect[0] == null || resolvedDirect[0].isEmpty()) {
                 return rawPlay;
             }
+            String directUrl = resolvedDirect[0];
+            String mergedCookie = (resolvedDirect[1] != null && !resolvedDirect[1].isEmpty()) ? resolvedDirect[1] : qCookie;
+            lastQuarkCookie = mergedCookie;
             JsonObject out = playObj != null ? playObj.deepCopy() : new JsonObject();
             out.addProperty("parse", 0);
             out.addProperty("jx", 0);
             out.addProperty("url", directUrl);
             JsonObject hdr = new JsonObject();
-            hdr.addProperty("Cookie", lastQuarkCookie);
+            hdr.addProperty("Cookie", mergedCookie);
             hdr.addProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch");
             hdr.addProperty("Referer", "https://pan.quark.cn/");
             out.add("header", hdr);
@@ -1510,12 +1708,73 @@ private static String findSpiderClass(StackTraceElement[] st) {
         }
     }
 
-    private static String quarkHttpJson(String method, String urlStr, String cookie, String jsonBody) throws IOException {
+    private static Map<String, String> parseCookieMap(String cookie) {
+        Map<String, String> jar = new LinkedHashMap<>();
+        if (cookie == null || cookie.isEmpty()) {
+            return jar;
+        }
+        for (String part : cookie.split(";")) {
+            int eq = part.indexOf('=');
+            if (eq > 0) {
+                String k = part.substring(0, eq).trim();
+                String v = part.substring(eq + 1).trim();
+                if (!k.isEmpty()) {
+                    jar.put(k, v);
+                }
+            }
+        }
+        return jar;
+    }
+
+    private static String formatCookieMap(Map<String, String> jar) {
+        if (jar == null || jar.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : jar.entrySet()) {
+            if (e.getKey() == null || e.getKey().isEmpty()) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append("; ");
+            }
+            sb.append(e.getKey()).append('=').append(e.getValue() == null ? "" : e.getValue());
+        }
+        return sb.toString();
+    }
+
+    private static void mergeSetCookies(Map<String, String> jar, java.net.HttpURLConnection conn) {
+        if (jar == null || conn == null) {
+            return;
+        }
+        for (Map.Entry<String, List<String>> entry : conn.getHeaderFields().entrySet()) {
+            if (entry.getKey() == null || !"set-cookie".equalsIgnoreCase(entry.getKey()) || entry.getValue() == null) {
+                continue;
+            }
+            for (String sc : entry.getValue()) {
+                if (sc == null || sc.isEmpty()) {
+                    continue;
+                }
+                int semi = sc.indexOf(';');
+                String pair = semi >= 0 ? sc.substring(0, semi) : sc;
+                int eq = pair.indexOf('=');
+                if (eq > 0) {
+                    String k = pair.substring(0, eq).trim();
+                    String v = pair.substring(eq + 1).trim();
+                    if (!k.isEmpty()) {
+                        jar.put(k, v);
+                    }
+                }
+            }
+        }
+    }
+
+    private static String quarkHttpJson(String method, String urlStr, Map<String, String> cookieJar, String jsonBody) throws IOException {
         java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod(method);
         conn.setConnectTimeout(10000);
         conn.setReadTimeout(15000);
-        conn.setRequestProperty("Cookie", cookie);
+        conn.setRequestProperty("Cookie", formatCookieMap(cookieJar));
         conn.setRequestProperty("Referer", "https://pan.quark.cn/");
         conn.setRequestProperty("Origin", "https://pan.quark.cn");
         conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch");
@@ -1527,16 +1786,18 @@ private static String findSpiderClass(StackTraceElement[] st) {
             }
         }
         InputStream is = conn.getResponseCode() < 400 ? conn.getInputStream() : conn.getErrorStream();
+        mergeSetCookies(cookieJar, conn);
         return is != null ? readAll(is) : "";
     }
 
-    private static String resolveQuarkShareDirectUrl(
+    private static String[] resolveQuarkShareDirectUrl(
             String pwdId,
             String stoken,
             String fid,
             String shareFidToken,
             String cookie
     ) throws Exception {
+        Map<String, String> cookieJar = parseCookieMap(cookie);
         // 1) Save shared file to root (pdir_fid = "0")
         JsonObject saveReq = new JsonObject();
         saveReq.addProperty("pwd_id", pwdId);
@@ -1552,7 +1813,7 @@ private static String findSpiderClass(StackTraceElement[] st) {
         String saveRaw = quarkHttpJson(
                 "POST",
                 "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/save?pr=ucpro&fr=pc&uc_param_str=",
-                cookie,
+                cookieJar,
                 saveReq.toString()
         );
         JsonObject saveObj = tryParseJsonObject(saveRaw);
@@ -1573,7 +1834,7 @@ private static String findSpiderClass(StackTraceElement[] st) {
             String taskRaw = quarkHttpJson(
                     "GET",
                     "https://drive-pc.quark.cn/1/clouddrive/task?pr=ucpro&fr=pc&uc_param_str=&task_id=" + taskId + "&retry_index=" + i,
-                    cookie,
+                    cookieJar,
                     null
             );
             JsonObject taskObj = tryParseJsonObject(taskRaw);
@@ -1596,7 +1857,7 @@ private static String findSpiderClass(StackTraceElement[] st) {
             return null;
         }
 
-        // 3) Request direct download URL for savedFid
+        // 3) Request direct download URL for savedFid (retry once on 21001 index propagation lag)
         JsonObject dlReq = new JsonObject();
         JsonArray fids = new JsonArray();
         fids.add(savedFid);
@@ -1604,9 +1865,18 @@ private static String findSpiderClass(StackTraceElement[] st) {
         String dlRaw = quarkHttpJson(
                 "POST",
                 "https://drive-pc.quark.cn/1/clouddrive/file/download?pr=ucpro&fr=pc&uc_param_str=",
-                cookie,
+                cookieJar,
                 dlReq.toString()
         );
+        if (dlRaw.contains("21001")) {
+            Thread.sleep(400);
+            dlRaw = quarkHttpJson(
+                    "POST",
+                    "https://drive-pc.quark.cn/1/clouddrive/file/download?pr=ucpro&fr=pc&uc_param_str=",
+                    cookieJar,
+                    dlReq.toString()
+            );
+        }
         JsonObject dlObj = tryParseJsonObject(dlRaw);
         String directUrl = "";
         if (dlObj != null && dlObj.has("data") && dlObj.get("data").isJsonArray()
@@ -1621,10 +1891,10 @@ private static String findSpiderClass(StackTraceElement[] st) {
             System.err.println("[QuarkDirect] download failed: " + (dlRaw.length() > 240 ? dlRaw.substring(0, 240) : dlRaw));
         }
         final String cleanupFid = savedFid;
-        final String cleanupCookie = cookie;
+        final Map<String, String> cleanupJar = new LinkedHashMap<>(cookieJar);
         new Thread(() -> {
             try {
-                Thread.sleep(15000);
+                Thread.sleep(120000);
                 JsonObject delReq = new JsonObject();
                 delReq.addProperty("action_type", 2);
                 JsonArray fl = new JsonArray();
@@ -1634,14 +1904,14 @@ private static String findSpiderClass(StackTraceElement[] st) {
                 quarkHttpJson(
                         "POST",
                         "https://drive-pc.quark.cn/1/clouddrive/file/delete?pr=ucpro&fr=pc&uc_param_str=",
-                        cleanupCookie,
+                        cleanupJar,
                         delReq.toString()
                 );
             } catch (Throwable ignored) {
             }
         }, "quark-tmp-cleanup").start();
 
-        return directUrl;
+        return directUrl.isEmpty() ? null : new String[]{directUrl, formatCookieMap(cookieJar)};
     }
 
     private static void skipDriveLoginGuard(Spider spider, String flag) {
@@ -1679,35 +1949,8 @@ private static String findSpiderClass(StackTraceElement[] st) {
                     }
                 }
             }
-            if (!lastQuarkCookie.isEmpty()) {
-                for (ClassLoader cl : loaders) {
-                    try {
-                        Class<?> jCls = Class.forName("com.github.catvod.spider.merge.J", true, cl);
-                        Method g1 = jCls.getDeclaredMethod("g1");
-                        g1.setAccessible(true);
-                        Object inst = g1.invoke(null);
-                        if (inst != null) {
-                            java.lang.reflect.Field wf = jCls.getDeclaredField("W");
-                            wf.setAccessible(true);
-                            Object cur = wf.get(inst);
-                            if (cur == null || !String.valueOf(cur).contains("__uid")) {
-                                wf.set(inst, lastQuarkCookie);
-                                System.err.println("[LoginGuard] Injected J.g1().W quark cookie len=" + lastQuarkCookie.length());
-                            }
-                            try {
-                                java.lang.reflect.Field eef = jCls.getDeclaredField("ee");
-                                eef.setAccessible(true);
-                                Object curEe = eef.get(inst);
-                                if (curEe == null || String.valueOf(curEe).trim().isEmpty()) {
-                                    eef.set(inst, lastQuarkCookie);
-                                }
-                            } catch (Throwable ignored2) {
-                            }
-                            break;
-                        }
-                    } catch (Throwable ignored) {
-                    }
-                }
+            for (ClassLoader cl : loaders) {
+                injectFantaiyingDriveSingletons(cl);
             }
             if (flag == null || flag.isEmpty()) {
                 return;
@@ -1736,6 +1979,124 @@ private static String findSpiderClass(StackTraceElement[] st) {
                 }
             }
         } catch (Throwable ignored) {
+        }
+    }
+
+    private static void injectFantaiyingDriveSingletons(ClassLoader cl) {
+        if (cl == null) {
+            return;
+        }
+        String qCookie = lastQuarkCookie != null ? lastQuarkCookie : "";
+        if (!qCookie.isEmpty()) {
+            try {
+                Class<?> jCls = Class.forName("com.github.catvod.spider.merge.J", true, cl);
+                Method g1 = jCls.getDeclaredMethod("g1");
+                g1.setAccessible(true);
+                Object inst = g1.invoke(null);
+                if (inst != null) {
+                    java.lang.reflect.Field wf = jCls.getDeclaredField("W");
+                    wf.setAccessible(true);
+                    Object cur = wf.get(inst);
+                    if (cur == null || !String.valueOf(cur).contains("__uid")) {
+                        wf.set(inst, qCookie);
+                        System.err.println("[LoginGuard] Injected J.g1().W quark cookie len=" + qCookie.length());
+                    }
+                    try {
+                        java.lang.reflect.Field eef = jCls.getDeclaredField("ee");
+                        eef.setAccessible(true);
+                        Object curEe = eef.get(inst);
+                        if (curEe == null || String.valueOf(curEe).trim().isEmpty()) {
+                            eef.set(inst, qCookie);
+                        }
+                    } catch (Throwable ignored2) {
+                    }
+                    try {
+                        java.lang.reflect.Field v3f = jCls.getDeclaredField("v3");
+                        v3f.setAccessible(true);
+                        Object oi = v3f.get(inst);
+                        if (oi != null) {
+                            java.lang.reflect.Field yqf = oi.getClass().getDeclaredField("yq");
+                            yqf.setAccessible(true);
+                            if (yqf.get(oi) == null) {
+                                yqf.set(oi, "");
+                            }
+                            java.lang.reflect.Field tff = oi.getClass().getDeclaredField("tF");
+                            tff.setAccessible(true);
+                            if (tff.get(oi) == null) {
+                                tff.set(oi, "");
+                            }
+                        }
+                    } catch (Throwable ignored2) {
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        String ucCookie = lastUcCookie != null ? lastUcCookie : "";
+        if (!ucCookie.isEmpty()) {
+            try {
+                Class<?> lCls = Class.forName("com.github.catvod.spider.merge.lF", true, cl);
+                Method zm = lCls.getDeclaredMethod("Zm");
+                zm.setAccessible(true);
+                Object inst = zm.invoke(null);
+                if (inst != null) {
+                    java.lang.reflect.Field gcf = lCls.getDeclaredField("Gc");
+                    gcf.setAccessible(true);
+                    Object cur = gcf.get(inst);
+                    if (cur == null || String.valueOf(cur).trim().isEmpty()) {
+                        gcf.set(inst, ucCookie);
+                        System.err.println("[LoginGuard] Injected lF.Zm().Gc uc cookie len=" + ucCookie.length());
+                    }
+                    try {
+                        java.lang.reflect.Field mf = lCls.getDeclaredField("M");
+                        mf.setAccessible(true);
+                        Object curM = mf.get(inst);
+                        if (curM == null || String.valueOf(curM).trim().isEmpty()) {
+                            mf.set(inst, ucCookie);
+                        }
+                    } catch (Throwable ignored2) {
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        String bdCookie = lastBaiduCookie != null ? lastBaiduCookie : "";
+        if (!bdCookie.isEmpty()) {
+            try {
+                Class<?> nCls = Class.forName("com.github.catvod.spider.merge.N0", true, cl);
+                Method nl = nCls.getDeclaredMethod("Nl");
+                nl.setAccessible(true);
+                Object inst = nl.invoke(null);
+                if (inst != null) {
+                    java.lang.reflect.Field f5 = nCls.getDeclaredField("F5");
+                    f5.setAccessible(true);
+                    Object cur = f5.get(inst);
+                    if (cur == null || String.valueOf(cur).trim().isEmpty()) {
+                        f5.set(inst, bdCookie);
+                        System.err.println("[LoginGuard] Injected N0.Nl().F5 baidu cookie len=" + bdCookie.length());
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        String aliToken = lastAliyunToken != null ? lastAliyunToken : "";
+        if (!aliToken.isEmpty()) {
+            try {
+                Class<?> iCls = Class.forName("com.github.catvod.spider.merge.i3", true, cl);
+                Method v = iCls.getDeclaredMethod("v");
+                v.setAccessible(true);
+                Object inst = v.invoke(null);
+                if (inst != null) {
+                    java.lang.reflect.Field zhf = iCls.getDeclaredField("zH");
+                    zhf.setAccessible(true);
+                    Object cur = zhf.get(inst);
+                    if (cur == null || String.valueOf(cur).trim().isEmpty()) {
+                        zhf.set(inst, aliToken);
+                        System.err.println("[LoginGuard] Injected i3.v().zH ali token len=" + aliToken.length());
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
         }
     }
 

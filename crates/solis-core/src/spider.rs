@@ -641,6 +641,17 @@ let detail = VodDetail {
             }
             let preview = serde_json::to_string(&body).unwrap_or_default();
             let lower = preview.to_ascii_lowercase();
+            let has_dialog = body.get("dialog").is_some_and(|v| !v.is_null());
+            let toast_str = body
+                .get("toast")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let is_auth_toast = toast_str.contains("扫码")
+                || toast_str.contains("登录")
+                || toast_str.contains("授权")
+                || toast_str.to_ascii_lowercase().contains("token")
+                || toast_str.to_ascii_lowercase().contains("cookie");
             let is_transient = lower.contains("404")
                 || lower.contains("429")
                 || lower.contains("500")
@@ -651,7 +662,7 @@ let detail = VodDetail {
                 || lower.contains("eof")
                 || preview.contains("接口异常");
             last_body = body;
-            if attempt == 0 && is_transient {
+            if attempt == 0 && is_transient && !has_dialog && !is_auth_toast {
                 tokio::time::sleep(Duration::from_millis(600)).await;
                 continue;
             }
@@ -669,6 +680,30 @@ let detail = VodDetail {
                     .chars()
                     .take(360)
                     .collect();
+                let toast_msg = body
+                    .get("toast")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let dlg_msg = body
+                    .get("dialog")
+                    .and_then(|d| {
+                        d.get("title")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| {
+                                d.get("message")
+                                    .and_then(Value::as_str)
+                                    .filter(|s| !s.trim().is_empty())
+                            })
+                    })
+                    .map(str::trim);
+                if let Some(msg) = toast_msg.or(dlg_msg) {
+                    return Err(anyhow!("{msg} (raw={preview})"));
+                }
+                if body.get("dialog").is_some_and(|v| !v.is_null()) {
+                    return Err(anyhow!("线路需要扫码或确认授权 (raw={preview})"));
+                }
                 return Err(anyhow!("spider returned empty play url; raw={preview}"));
             }
         };

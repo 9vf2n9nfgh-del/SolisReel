@@ -210,6 +210,43 @@ pub async fn list_dir(
     parse_dir_response(pdir, &val)
 }
 
+fn merge_set_cookies(base_cookie: &str, headers: &reqwest::header::HeaderMap) -> String {
+    let mut jar: Vec<(String, String)> = Vec::new();
+    for part in base_cookie.split(';') {
+        if let Some((k, v)) = part.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            if !key.is_empty() {
+                if let Some(existing) = jar.iter_mut().find(|(ek, _)| ek == key) {
+                    existing.1 = val.to_string();
+                } else {
+                    jar.push((key.to_string(), val.to_string()));
+                }
+            }
+        }
+    }
+    for val in headers.get_all(reqwest::header::SET_COOKIE).iter() {
+        if let Ok(raw) = val.to_str() {
+            let pair = raw.split(';').next().unwrap_or("");
+            if let Some((k, v)) = pair.split_once('=') {
+                let key = k.trim();
+                let val_str = v.trim();
+                if !key.is_empty() {
+                    if let Some(existing) = jar.iter_mut().find(|(ek, _)| ek == key) {
+                        existing.1 = val_str.to_string();
+                    } else {
+                        jar.push((key.to_string(), val_str.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    jar.into_iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// 获取夸克文件免转存直链及播放请求头（UA / Referer / Cookie）
 pub async fn get_direct_link(
     client: &Client,
@@ -222,7 +259,7 @@ pub async fn get_direct_link(
         return Err(anyhow!("缺少夸克文件 fid"));
     }
 
-    let val: Value = client
+    let resp = client
         .post("https://drive-pc.quark.cn/1/clouddrive/file/download?pr=ucpro&fr=pc&uc_param_str=")
         .header("User-Agent", QUARK_USER_AGENT)
         .header("Referer", QUARK_REFERER)
@@ -231,9 +268,9 @@ pub async fn get_direct_link(
         .json(&json!({ "fids": [fid] }))
         .timeout(Duration::from_secs(10))
         .send()
-        .await?
-        .json()
         .await?;
+    let merged_cookie = merge_set_cookies(cookie, resp.headers());
+    let val: Value = resp.json().await?;
 
     let entry = val
         .get("data")
@@ -269,7 +306,7 @@ pub async fn get_direct_link(
         file_name: resolved_name,
         url: download_url,
         size,
-        headers: build_playback_headers(cookie),
+        headers: build_playback_headers(&merged_cookie),
     })
 }
 

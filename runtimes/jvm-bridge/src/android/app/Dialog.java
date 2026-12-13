@@ -71,6 +71,10 @@ public class Dialog implements DialogInterface {
     }
 
     public static Dialog drainLatestCaptured() {
+        return drainLatestCaptured(false);
+    }
+
+    public static Dialog drainLatestCaptured(boolean keepCapturing) {
         synchronized (CAPTURE_LOCK) {
             Dialog latest = null;
             for (int i = CAPTURED.size() - 1; i >= 0; i--) {
@@ -80,7 +84,7 @@ public class Dialog implements DialogInterface {
                     break;
                 }
             }
-            capturing = false;
+            capturing = keepCapturing;
             CAPTURED.clear();
             return latest;
         }

@@ -32,6 +32,24 @@ public class Toast {
         }
     }
 
+    public void setGravity(int gravity, int xOffset, int yOffset) {}
+
+    public void setMargin(float horizontalMargin, float verticalMargin) {}
+
+    public void setDuration(int duration) {}
+
+    public int getDuration() {
+        return LENGTH_SHORT;
+    }
+
+    public void setView(android.view.View view) {}
+
+    public android.view.View getView() {
+        return null;
+    }
+
+    public void cancel() {}
+
     public void show() {
         if (!text.isEmpty()) {
             System.out.println("[SpiderToast] " + text);

@@ -45,7 +45,40 @@ public class Context {
     }
 
     public SharedPreferences getSharedPreferences(String name, int mode) {
-        return PREFS.computeIfAbsent(name == null ? "default" : name, k -> new SharedPreferences.InMemory());
+        String raw = (name == null || name.trim().isEmpty()) ? "default" : name.trim();
+        String safeName = raw.replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (safeName.isEmpty() || ".".equals(safeName) || "..".equals(safeName)) {
+            safeName = "default";
+        }
+        String finalName = safeName;
+        return PREFS.computeIfAbsent(finalName, k -> new SharedPreferences.DiskBacked(
+                new File(ensureDir(new File(getFilesDir(), "shared_prefs")), finalName + ".json")
+        ));
+    }
+
+    public File getDatabasePath(String name) {
+        File dbDir = ensureDir(new File(getFilesDir(), "databases"));
+        String dbName = (name == null || name.trim().isEmpty()) ? "default.db" : name.trim();
+        dbName = dbName.replace('\\', '/');
+        int slash = dbName.lastIndexOf('/');
+        if (slash >= 0) {
+            dbName = dbName.substring(slash + 1);
+        }
+        if (dbName.isEmpty()) {
+            dbName = "default.db";
+        }
+        return new File(dbDir, dbName);
+    }
+
+    public String[] databaseList() {
+        File dbDir = ensureDir(new File(getFilesDir(), "databases"));
+        String[] list = dbDir.list();
+        return list != null ? list : new String[0];
+    }
+
+    public boolean deleteDatabase(String name) {
+        File f = getDatabasePath(name);
+        return f.exists() && f.delete();
     }
 
     public ClassLoader getClassLoader() {

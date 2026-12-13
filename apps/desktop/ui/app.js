@@ -3989,7 +3989,7 @@ function initStep3SettingsTools() {
       return null;
     },
     isAuthError(errMsg = '') {
-      return /未扫码|未登录|扫码登录|stoken|41016|cookie|token|未授权|授权已|登录失效|401|403/i.test(String(errMsg || ''));
+      return /未扫码|未登录|扫码登录|二次扫码|智能线路|uc_tv|tv授权|token.*失效|重新扫码|stoken|41016|cookie|token|未授权|授权已|登录失效|401|403/i.test(String(errMsg || ''));
     },
     hasCredential(providerId) {
       if (!providerId) return true;
@@ -4030,8 +4030,19 @@ function initStep3SettingsTools() {
       const providerId = this.detectProvider(req, errText);
       if (!providerId) return false;
       const authErr = this.isAuthError(errText);
-      if (!authErr && this.hasCredential(providerId)) return false;
+      const routeText = `${req?.route_name || ''} ${errText || ''}`;
+      const needsUcTv =
+        providerId === 'uc' &&
+        (/智能|二次扫码|\btv\b|token|uc_tv/i.test(routeText) ||
+          (getSavedDriveValue('uc').length > 0 && getSavedDriveValue('uc_tv').length === 0));
+      if (!authErr && !needsUcTv && this.hasCredential(providerId)) return false;
       const meta = DRIVE_PROVIDERS.find((it) => it.id === providerId);
+      if (needsUcTv && meta?.tvKey) {
+        if (typeof hidePlayerLoadingOverlay === 'function') hidePlayerLoadingOverlay();
+        showToast('检测到 UC 智能线路需要 TV 二次扫码授权，请扫码确认（成功后自动续播）', 4500);
+        openDriveQrModal(meta.tvKey, meta, () => startPlayback(req, episodeList));
+        return true;
+      }
       return this.promptLogin(
         providerId,
         `检测到 ${meta ? meta.name : providerId} 未登录或授权已失效，请扫码登录（成功后自动续播）`,
