@@ -232,7 +232,7 @@ impl RawMpvInstance {
             set_opt("osc", "no");
             set_opt("osd-level", "0");
 set_opt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5");
-set_opt("network-timeout", "12");
+set_opt("network-timeout", "30");
 set_opt("cache-pause-initial", "no");
 set_opt("cache-pause-wait", "0.5");
 

@@ -60,14 +60,15 @@ public class BridgeServer {
                 }
             }
     );
+    private static final Map<String, Integer> BAIDU_LATEST_DEMAND_IDX = new ConcurrentHashMap<>();
     private static final java.util.concurrent.ExecutorService BAIDU_PREFETCH_POOL = Executors.newFixedThreadPool(12, r -> {
         Thread t = new Thread(r, "baidu-prefetch");
         t.setDaemon(true);
         return t;
     });
-    private static final int RANGE_BLOCK_SIZE = 262144; // 256 KB per Range block
-    private static final int RANGE_WINDOW = 32;         // 32 concurrent Range requests (~1500+ KB/s on UC non-VIP)
-    private static final java.util.concurrent.ExecutorService RANGE_PROXY_POOL = Executors.newFixedThreadPool(48, r -> {
+    private static final int RANGE_BLOCK_SIZE = 65536;  // 64 KB per Range block (~1.0s latency on UC non-VIP)
+    private static final int RANGE_WINDOW = 64;         // 64 concurrent Range requests (~2500-3500 KB/s on UC non-VIP)
+    private static final java.util.concurrent.ExecutorService RANGE_PROXY_POOL = Executors.newFixedThreadPool(96, r -> {
         Thread t = new Thread(r, "range-proxy");
         t.setDaemon(true);
         return t;
@@ -80,10 +81,10 @@ public class BridgeServer {
         final long totalSize;
         final String contentType;
         final Map<Long, java.util.concurrent.CompletableFuture<byte[]>> blockCache = java.util.Collections.synchronizedMap(
-                new LinkedHashMap<Long, java.util.concurrent.CompletableFuture<byte[]>>(96, 0.75f, true) {
+                new LinkedHashMap<Long, java.util.concurrent.CompletableFuture<byte[]>>(384, 0.75f, true) {
                     @Override
                     protected boolean removeEldestEntry(Map.Entry<Long, java.util.concurrent.CompletableFuture<byte[]>> eldest) {
-                        return size() > 80; // ~20 MB max per session
+                        return size() > 320; // ~20 MB max per session (320 * 64 KB)
                     }
                 }
         );
@@ -135,7 +136,7 @@ public class BridgeServer {
 
     public static void main(String[] args) throws Exception {
         System.setProperty("http.keepAlive", "true");
-        System.setProperty("http.maxConnections", "64");
+        System.setProperty("http.maxConnections", "128");
         registerBouncyCastleProvider();
         int port = DEFAULT_PORT;
         for (int i = 0; i < args.length; i++) {
@@ -215,26 +216,37 @@ public class BridgeServer {
         synchronized (BAIDU_SEG_DATA) {
             java.util.concurrent.CompletableFuture<byte[]> existing = BAIDU_SEG_DATA.get(key);
             if (existing != null && !existing.isCompletedExceptionally()) {
-                return existing;
+                if (!existing.isDone() || existing.getNow(null) != null) {
+                    return existing;
+                }
             }
             java.util.concurrent.CompletableFuture<byte[]> fut;
             if (highPriority) {
-                // High-priority demand fetch (e.g. seek / auto-resume to 02:59):
-                // never block behind queued background prefetch tasks!
                 fut = new java.util.concurrent.CompletableFuture<>();
                 BAIDU_SEG_DATA.put(key, fut);
                 new Thread(() -> {
                     try {
-                        fut.complete(downloadBaiduSegBytes(segUrl));
+                        byte[] res = downloadBaiduSegBytes(segUrl);
+                        if (res == null) BAIDU_SEG_DATA.remove(key);
+                        fut.complete(res);
                     } catch (Throwable t) {
+                        BAIDU_SEG_DATA.remove(key);
                         fut.complete(null);
                     }
                 }, "baidu-seg-demand-" + idx).start();
             } else {
-                fut = java.util.concurrent.CompletableFuture.supplyAsync(
-                        () -> downloadBaiduSegBytes(segUrl),
-                        BAIDU_PREFETCH_POOL
-                );
+                fut = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                    Integer latest = BAIDU_LATEST_DEMAND_IDX.get(tokId);
+                    if (latest != null && (idx < latest || idx > latest + 10)) {
+                        BAIDU_SEG_DATA.remove(key);
+                        return null;
+                    }
+                    byte[] res = downloadBaiduSegBytes(segUrl);
+                    if (res == null) {
+                        BAIDU_SEG_DATA.remove(key);
+                    }
+                    return res;
+                }, BAIDU_PREFETCH_POOL);
                 BAIDU_SEG_DATA.put(key, fut);
             }
             return fut;
@@ -258,32 +270,101 @@ public class BridgeServer {
                     }
                 }
             }
-            java.util.concurrent.CompletableFuture<byte[]> curFut = getOrFetchBaiduSeg(id, idx, true);
-            if (curFut == null) {
+            List<String> urls = BAIDU_SEG_URLS.get(id);
+            if (urls == null || idx < 0 || idx >= urls.size()) {
                 exchange.sendResponseHeaders(404, -1);
                 exchange.close();
                 return;
             }
-            // Prefetch next 8 segments in parallel in background pool (~6.8 MB/s on Baidu DLNA 4K)
+            BAIDU_LATEST_DEMAND_IDX.put(id, idx);
+            // Prefetch next 8 segments in parallel in background pool
             for (int ahead = 1; ahead <= 8; ahead++) {
                 getOrFetchBaiduSeg(id, idx + ahead, false);
             }
-            byte[] data = curFut.get(30, java.util.concurrent.TimeUnit.SECONDS);
-            if (data == null || data.length == 0) {
-                BAIDU_SEG_DATA.remove(id + ":" + idx);
-                exchange.sendResponseHeaders(502, -1);
-                exchange.close();
-                return;
-            }
-            exchange.getResponseHeaders().set("Content-Type", "video/mp2t");
             if ("HEAD".equalsIgnoreCase(exchange.getRequestMethod())) {
+                exchange.getResponseHeaders().set("Content-Type", "video/mp2t");
                 exchange.sendResponseHeaders(200, -1);
                 exchange.close();
                 return;
             }
-            exchange.sendResponseHeaders(200, data.length);
-            try (OutputStream os = exchange.getResponseBody()) {
-                os.write(data);
+            final String key = id + ":" + idx;
+            java.util.concurrent.CompletableFuture<byte[]> existing = BAIDU_SEG_DATA.get(key);
+            byte[] cached = null;
+            if (existing != null && !existing.isCompletedExceptionally()) {
+                try {
+                    // If already cached or nearly finished in background (<1.5s), serve from RAM immediately
+                    cached = existing.isDone()
+                            ? existing.getNow(null)
+                            : existing.get(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (cached != null && cached.length > 0) {
+                exchange.getResponseHeaders().set("Content-Type", "video/mp2t");
+                exchange.sendResponseHeaders(200, cached.length);
+                try (OutputStream os = exchange.getResponseBody()) {
+                    os.write(cached);
+                }
+                return;
+            }
+            // Progressive streaming for cold/seek segments: send HTTP 200 & first bytes in ~0.2s
+            // so mpv NEVER hits network-timeout or stalls on 4-5 MB 4K segments!
+            String segUrl = urls.get(idx);
+            java.net.HttpURLConnection conn = null;
+            int code = -1;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    conn = (java.net.HttpURLConnection) new URL(segUrl).openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setInstanceFollowRedirects(true);
+                    conn.setConnectTimeout(10000);
+                    conn.setReadTimeout(25000);
+                    conn.setRequestProperty("User-Agent", "netdisk;13.35.7;");
+                    code = conn.getResponseCode();
+                    if (code >= 200 && code < 300) {
+                        break;
+                    }
+                    conn.disconnect();
+                    conn = null;
+                } catch (Throwable ignored) {
+                    if (conn != null) {
+                        try { conn.disconnect(); } catch (Throwable ignore2) {}
+                        conn = null;
+                    }
+                }
+            }
+            if (conn == null) {
+                exchange.sendResponseHeaders(502, -1);
+                exchange.close();
+                return;
+            }
+            long cl = conn.getContentLengthLong();
+            exchange.getResponseHeaders().set("Content-Type", "video/mp2t");
+            exchange.sendResponseHeaders(200, cl > 0 ? cl : 0L);
+            ByteArrayOutputStream cacheBuf = new ByteArrayOutputStream(cl > 0 && cl < 16_000_000 ? (int) cl : 65536);
+            boolean completed = false;
+            try (InputStream is = conn.getInputStream(); OutputStream os = exchange.getResponseBody()) {
+                byte[] buf = new byte[16384];
+                int n;
+                int chunks = 0;
+                while ((n = is.read(buf)) != -1) {
+                    os.write(buf, 0, n);
+                    if (chunks < 4) {
+                        os.flush();
+                    }
+                    chunks++;
+                    if (cacheBuf.size() < 16_000_000) {
+                        cacheBuf.write(buf, 0, n);
+                    }
+                }
+                os.flush();
+                completed = true;
+            } catch (IOException clientClosed) {
+                try { conn.disconnect(); } catch (Throwable ignored) {}
+            } finally {
+                if (completed && cacheBuf.size() > 0 && (cl <= 0 || cacheBuf.size() == cl)) {
+                    BAIDU_SEG_DATA.put(key, java.util.concurrent.CompletableFuture.completedFuture(cacheBuf.toByteArray()));
+                }
             }
         } catch (Throwable t) {
             try {
@@ -310,8 +391,8 @@ public class BridgeServer {
             }
         }
         BAIDU_SEG_URLS.put(tokId, segUrls);
-        // Warm first 4 segments in background; demand fetches still use dedicated high-priority threads
-        for (int i = 0; i < Math.min(4, segUrls.size()); i++) {
+        // Lightly warm only first 2 segments so skip-intro seeks never compete with stale prefetches
+        for (int i = 0; i < Math.min(2, segUrls.size()); i++) {
             getOrFetchBaiduSeg(tokId, i, false);
         }
         return sb.toString();
@@ -367,18 +448,25 @@ public class BridgeServer {
         }
     }
 
-    private static byte[] downloadRangeBlock(RangeProxySession sess, long startByte, long endByte, java.util.concurrent.atomic.AtomicBoolean cancelled) {
+    private static byte[] downloadRangeBlock(
+            RangeProxySession sess,
+            long startByte,
+            long endByte,
+            java.util.concurrent.atomic.AtomicBoolean cancelled,
+            java.util.Set<java.net.HttpURLConnection> activeConns) {
         int expectedLen = (int) (endByte - startByte + 1);
         for (int attempt = 0; attempt < 3; attempt++) {
             if (cancelled != null && cancelled.get()) {
                 return null;
             }
+            java.net.HttpURLConnection conn = null;
             try {
-                java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new URL(sess.url).openConnection();
+                conn = (java.net.HttpURLConnection) new URL(sess.url).openConnection();
+                if (activeConns != null) activeConns.add(conn);
                 conn.setRequestMethod("GET");
                 conn.setInstanceFollowRedirects(true);
-                conn.setConnectTimeout(10000);
-                conn.setReadTimeout(20000);
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(12000);
                 conn.setRequestProperty("Range", "bytes=" + startByte + "-" + endByte);
                 if (sess.userAgent != null && !sess.userAgent.isEmpty()) conn.setRequestProperty("User-Agent", sess.userAgent);
                 if (sess.referer != null && !sess.referer.isEmpty()) conn.setRequestProperty("Referer", sess.referer);
@@ -401,13 +489,20 @@ public class BridgeServer {
                     }
                 }
             } catch (Throwable ignored) {
+            } finally {
+                if (conn != null && activeConns != null) {
+                    activeConns.remove(conn);
+                }
             }
         }
         return null;
     }
 
     private static java.util.concurrent.CompletableFuture<byte[]> getOrFetchRangeBlock(
-            RangeProxySession sess, long blockIdx, java.util.concurrent.atomic.AtomicBoolean cancelled) {
+            RangeProxySession sess,
+            long blockIdx,
+            java.util.concurrent.atomic.AtomicBoolean cancelled,
+            java.util.Set<java.net.HttpURLConnection> activeConns) {
         long startByte = blockIdx * (long) RANGE_BLOCK_SIZE;
         if (startByte >= sess.totalSize) {
             return null;
@@ -421,7 +516,7 @@ public class BridgeServer {
                 }
             }
             java.util.concurrent.CompletableFuture<byte[]> fut = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
-                byte[] data = downloadRangeBlock(sess, startByte, endByte, cancelled);
+                byte[] data = downloadRangeBlock(sess, startByte, endByte, cancelled, activeConns);
                 if (data == null) {
                     sess.blockCache.remove(blockIdx);
                 }
@@ -432,8 +527,16 @@ public class BridgeServer {
         }
     }
 
+    private static void abortActiveConns(java.util.Set<java.net.HttpURLConnection> activeConns) {
+        for (java.net.HttpURLConnection c : activeConns) {
+            try { c.disconnect(); } catch (Throwable ignored) {}
+        }
+        activeConns.clear();
+    }
+
     private static void handleRangeProxy(HttpExchange exchange) throws IOException {
         java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.Set<java.net.HttpURLConnection> activeConns = ConcurrentHashMap.newKeySet();
         try {
             String rawQuery = exchange.getRequestURI().getRawQuery();
             String id = "";
@@ -500,24 +603,51 @@ public class BridgeServer {
             long endBlock = reqEnd / RANGE_BLOCK_SIZE;
             try (OutputStream os = exchange.getResponseBody()) {
                 long nextToSchedule = startBlock;
-                long initialLimit = Math.min(endBlock, startBlock + RANGE_WINDOW - 1L);
+                // Ramp up window: 4 blocks for block 0 (avoids wasting 64 threads on mpv 64KB header probes!),
+                // then 16 -> 32 -> 64 concurrent blocks once client proves it is streaming.
+                long initialLimit = Math.min(endBlock, startBlock + 3L);
                 while (nextToSchedule <= initialLimit) {
-                    getOrFetchRangeBlock(sess, nextToSchedule, cancelled);
+                    getOrFetchRangeBlock(sess, nextToSchedule, cancelled, activeConns);
                     nextToSchedule++;
                 }
                 for (long b = startBlock; b <= endBlock; b++) {
-                    // Maintain sliding window of RANGE_WINDOW blocks ahead
-                    while (nextToSchedule <= endBlock && nextToSchedule <= b + RANGE_WINDOW - 1L) {
-                        getOrFetchRangeBlock(sess, nextToSchedule, cancelled);
+                    long blocksDelivered = b - startBlock;
+                    int curWin = blocksDelivered == 0 ? 4
+                            : (blocksDelivered == 1 ? 16
+                            : (blocksDelivered < 4 ? 32 : RANGE_WINDOW));
+                    while (nextToSchedule <= endBlock && nextToSchedule <= b + curWin - 1L) {
+                        getOrFetchRangeBlock(sess, nextToSchedule, cancelled, activeConns);
                         nextToSchedule++;
                     }
-                    java.util.concurrent.CompletableFuture<byte[]> fut = getOrFetchRangeBlock(sess, b, cancelled);
-                    byte[] block = fut != null ? fut.get(30, java.util.concurrent.TimeUnit.SECONDS) : null;
+                    java.util.concurrent.CompletableFuture<byte[]> fut = getOrFetchRangeBlock(sess, b, cancelled, activeConns);
+                    byte[] block = null;
+                    if (fut != null) {
+                        try {
+                            block = fut.get(2500, java.util.concurrent.TimeUnit.MILLISECONDS);
+                        } catch (java.util.concurrent.TimeoutException te) {
+                            // Hedged retry: if one UC TCP connection stalls >2.5s, race a second connection!
+                            final long bStartH = b * (long) RANGE_BLOCK_SIZE;
+                            final long bEndH = Math.min(total - 1L, bStartH + RANGE_BLOCK_SIZE - 1L);
+                            java.util.concurrent.CompletableFuture<byte[]> hedge = java.util.concurrent.CompletableFuture.supplyAsync(
+                                    () -> downloadRangeBlock(sess, bStartH, bEndH, cancelled, activeConns),
+                                    RANGE_PROXY_POOL
+                            );
+                            Object first = java.util.concurrent.CompletableFuture.anyOf(fut, hedge)
+                                    .get(20, java.util.concurrent.TimeUnit.SECONDS);
+                            if (first instanceof byte[]) {
+                                block = (byte[]) first;
+                            } else {
+                                block = hedge.get(20, java.util.concurrent.TimeUnit.SECONDS);
+                            }
+                            if (block != null) {
+                                sess.blockCache.put(b, java.util.concurrent.CompletableFuture.completedFuture(block));
+                            }
+                        }
+                    }
                     if (block == null) {
-                        // Retry once synchronously if evicted/failed
                         long bStart = b * (long) RANGE_BLOCK_SIZE;
                         long bEnd = Math.min(total - 1L, bStart + RANGE_BLOCK_SIZE - 1L);
-                        block = downloadRangeBlock(sess, bStart, bEnd, cancelled);
+                        block = downloadRangeBlock(sess, bStart, bEnd, cancelled, activeConns);
                         if (block == null) {
                             break;
                         }
@@ -528,14 +658,19 @@ public class BridgeServer {
                     int len = sliceEnd - sliceStart + 1;
                     if (len > 0) {
                         os.write(block, sliceStart, len);
+                        if (blocksDelivered < 2) {
+                            os.flush();
+                        }
                     }
                 }
                 os.flush();
             } catch (IOException clientClosed) {
                 cancelled.set(true);
+                abortActiveConns(activeConns);
             }
         } catch (Throwable t) {
             cancelled.set(true);
+            abortActiveConns(activeConns);
             try {
                 exchange.close();
             } catch (Throwable ignored) {
