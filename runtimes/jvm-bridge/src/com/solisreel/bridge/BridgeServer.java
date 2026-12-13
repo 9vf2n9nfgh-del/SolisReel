@@ -1069,7 +1069,7 @@ private static String findSpiderClass(StackTraceElement[] st) {
         boolean guarded = hasGuardEntries(jarFile);
         boolean preferDex2Jar = hasFtyGuardEntries(jarFile);
         String hash = sha256Hex(jarFile.getAbsolutePath() + ":" + jarFile.length() + ":" + jarFile.lastModified());
-        String suffix = preferDex2Jar ? "_fty_d2j_v5.jar" : (guarded ? "_unpacked_v5.jar" : "_v4.jar");
+        String suffix = preferDex2Jar ? "_fty_d2j_v6.jar" : (guarded ? "_unpacked_v6.jar" : "_v6.jar");
         File cachedJar = new File(cacheDir, hash + suffix);
         File unpackedDex = new File(cacheDir, hash + "_unpacked_v5.dex");
         File assetsDir = new File(cacheDir, hash + "_unpacked_v5.dex.assets");
@@ -1430,9 +1430,7 @@ private static String findSpiderClass(StackTraceElement[] st) {
                 String afterQuark = maybeFallbackQuarkDirectPlay(rawPlay, flag, id);
                 String finalPlay = unwrapDeadLocalProxyPlay(afterQuark);
                 JsonObject playObj = tryParseJsonObject(finalPlay);
-                String resolvedUrl = (playObj != null && playObj.has("url") && !playObj.get("url").isJsonNull())
-                        ? playObj.get("url").getAsString().trim()
-                        : "";
+                String resolvedUrl = extractPlayUrlString(playObj);
                 if (resolvedUrl.isEmpty()) {
                     for (int waitMs = 0; waitMs < 1200; waitMs += 30) {
                         if (android.app.Dialog.peekLatestCaptured() != null) break;
@@ -1559,82 +1557,142 @@ private static String findSpiderClass(StackTraceElement[] st) {
         }
     }
 
+    private static String extractPlayUrlString(JsonObject playObj) {
+        if (playObj == null || !playObj.has("url") || playObj.get("url").isJsonNull()) {
+            return "";
+        }
+        JsonElement urlEl = playObj.get("url");
+        if (urlEl.isJsonPrimitive()) {
+            return urlEl.getAsString().trim();
+        }
+        if (urlEl.isJsonArray()) {
+            String firstNonEmpty = "";
+            for (JsonElement item : urlEl.getAsJsonArray()) {
+                if (item != null && item.isJsonPrimitive()) {
+                    String s = item.getAsString().trim();
+                    if (s.isEmpty()) continue;
+                    if (s.contains("://") || s.startsWith("/")) {
+                        return s;
+                    }
+                    if (firstNonEmpty.isEmpty()) {
+                        firstNonEmpty = s;
+                    }
+                }
+            }
+            return firstNonEmpty;
+        }
+        return "";
+    }
+
+    private static String unwrapSingleLocalProxyUrl(String curUrl, JsonObject outHeaderTarget) {
+        if (curUrl == null) {
+            return null;
+        }
+        String trimmed = curUrl.trim();
+        if (!trimmed.startsWith("http://127.0.0.1:") && !trimmed.startsWith("http://localhost:")) {
+            return null;
+        }
+        if (trimmed.contains(":-1/")) {
+            String fixed = trimmed.replace(":-1/", ":" + TVBOX_PROXY_PORT + "/");
+            System.err.println("[LocalProxyRewrite] Rewrote invalid port -1 -> " + TVBOX_PROXY_PORT);
+            return fixed;
+        }
+        String safeUriStr = trimmed.replace(" ", "%20").replace("[", "%5B").replace("]", "%5D").replace("|", "%7C");
+        java.net.URI uri = java.net.URI.create(safeUriStr);
+        int port = uri.getPort();
+        String path = uri.getPath() != null ? uri.getPath() : "";
+        String query = uri.getRawQuery();
+        if (query == null || query.isEmpty()) {
+            return null;
+        }
+        // 将潇洒/Easy/肥猫等未探测到9978而回落到255等死端口的 /proxy?... 重定向到 BridgeServer 的 9978 端口
+        if ("/proxy".equals(path) && port > 0 && port != TVBOX_PROXY_PORT && !isLocalPortOpen(port)) {
+            String fixedUrl = "http://127.0.0.1:" + TVBOX_PROXY_PORT + "/proxy?" + query;
+            System.err.println("[LocalProxyRewrite] Redirected dead /proxy port " + port + " -> " + TVBOX_PROXY_PORT);
+            return fixedUrl;
+        }
+        // 如果是王二小/潇洒等 GoProxy 本地代理（如 /kaiser?url=...）或本地端口不可达，直接解包真实直链
+        boolean shouldUnwrap = path.contains("kaiser") || (port > 0 && port != TVBOX_PROXY_PORT && !isLocalPortOpen(port));
+        if (!shouldUnwrap) {
+            return null;
+        }
+        String innerUrl = "";
+        String extraUa = "";
+        String extraCookie = "";
+        String extraReferer = "";
+        for (String pair : query.split("&")) {
+            int idx = pair.indexOf('=');
+            if (idx <= 0) continue;
+            String k = java.net.URLDecoder.decode(pair.substring(0, idx), StandardCharsets.UTF_8);
+            String v = java.net.URLDecoder.decode(pair.substring(idx + 1), StandardCharsets.UTF_8);
+            if ("url".equalsIgnoreCase(k) && (v.startsWith("http://") || v.startsWith("https://"))) {
+                innerUrl = v;
+            } else if ("ua".equalsIgnoreCase(k) || "user-agent".equalsIgnoreCase(k)) {
+                extraUa = v;
+            } else if ("cookie".equalsIgnoreCase(k)) {
+                extraCookie = v;
+            } else if ("referer".equalsIgnoreCase(k)) {
+                extraReferer = v;
+            }
+        }
+        if (innerUrl.isEmpty()) {
+            return null;
+        }
+        if (outHeaderTarget != null && (!extraUa.isEmpty() || !extraCookie.isEmpty() || !extraReferer.isEmpty())) {
+            JsonObject hdr = new JsonObject();
+            if (outHeaderTarget.has("header") && outHeaderTarget.get("header").isJsonObject()) {
+                hdr = outHeaderTarget.getAsJsonObject("header").deepCopy();
+            } else if (outHeaderTarget.has("header") && outHeaderTarget.get("header").isJsonPrimitive()) {
+                JsonObject parsedHdr = tryParseJsonObject(outHeaderTarget.get("header").getAsString());
+                if (parsedHdr != null) hdr = parsedHdr;
+            }
+            if (!extraUa.isEmpty() && !hdr.has("User-Agent")) hdr.addProperty("User-Agent", extraUa);
+            if (!extraCookie.isEmpty() && !hdr.has("Cookie")) hdr.addProperty("Cookie", extraCookie);
+            if (!extraReferer.isEmpty() && !hdr.has("Referer")) hdr.addProperty("Referer", extraReferer);
+            outHeaderTarget.add("header", hdr);
+        }
+        System.err.println("[LocalProxyUnwrap] Unwrapped 127.0.0.1:" + port + path + " -> " + innerUrl.substring(0, Math.min(80, innerUrl.length())));
+        return innerUrl;
+    }
+
     private static String unwrapDeadLocalProxyPlay(String rawPlay) {
         try {
             JsonObject playObj = tryParseJsonObject(rawPlay);
             if (playObj == null || !playObj.has("url") || playObj.get("url").isJsonNull()) {
                 return rawPlay;
             }
-            String curUrl = playObj.get("url").getAsString().trim();
-            if (!curUrl.startsWith("http://127.0.0.1:") && !curUrl.startsWith("http://localhost:")) {
-                return rawPlay;
-            }
-            if (curUrl.contains(":-1/")) {
+            JsonElement urlEl = playObj.get("url");
+            if (urlEl.isJsonArray()) {
+                JsonArray arr = urlEl.getAsJsonArray();
                 JsonObject out = playObj.deepCopy();
-                String fixed = curUrl.replace(":-1/", ":" + TVBOX_PROXY_PORT + "/");
-                out.addProperty("url", fixed);
-                System.err.println("[LocalProxyRewrite] Rewrote invalid port -1 -> " + TVBOX_PROXY_PORT);
-                return out.toString();
-            }
-            String safeUriStr = curUrl.replace(" ", "%20").replace("[", "%5B").replace("]", "%5D").replace("|", "%7C");
-            java.net.URI uri = java.net.URI.create(safeUriStr);
-            int port = uri.getPort();
-            String path = uri.getPath() != null ? uri.getPath() : "";
-            String query = uri.getRawQuery();
-            if (query == null || query.isEmpty()) {
-                return rawPlay;
-            }
-            // 将潇洒/Easy/肥猫等未探测到9978而回落到255等死端口的 /proxy?... 重定向到 BridgeServer 的 9978 端口
-            if ("/proxy".equals(path) && port > 0 && port != TVBOX_PROXY_PORT && !isLocalPortOpen(port)) {
-                JsonObject out = playObj.deepCopy();
-                String fixedUrl = "http://127.0.0.1:" + TVBOX_PROXY_PORT + "/proxy?" + query;
-                out.addProperty("url", fixedUrl);
-                System.err.println("[LocalProxyRewrite] Redirected dead /proxy port " + port + " -> " + TVBOX_PROXY_PORT);
-                return out.toString();
-            }
-            // 如果是王二小/潇洒等 GoProxy 本地代理（如 /kaiser?url=...）或本地端口不可达，直接解包真实直链
-            boolean shouldUnwrap = path.contains("kaiser") || (port > 0 && port != TVBOX_PROXY_PORT && !isLocalPortOpen(port));
-            if (!shouldUnwrap) {
-                return rawPlay;
-            }
-            String innerUrl = "";
-            String extraUa = "";
-            String extraCookie = "";
-            String extraReferer = "";
-            for (String pair : query.split("&")) {
-                int idx = pair.indexOf('=');
-                if (idx <= 0) continue;
-                String k = java.net.URLDecoder.decode(pair.substring(0, idx), StandardCharsets.UTF_8);
-                String v = java.net.URLDecoder.decode(pair.substring(idx + 1), StandardCharsets.UTF_8);
-                if ("url".equalsIgnoreCase(k) && (v.startsWith("http://") || v.startsWith("https://"))) {
-                    innerUrl = v;
-                } else if ("ua".equalsIgnoreCase(k) || "user-agent".equalsIgnoreCase(k)) {
-                    extraUa = v;
-                } else if ("cookie".equalsIgnoreCase(k)) {
-                    extraCookie = v;
-                } else if ("referer".equalsIgnoreCase(k)) {
-                    extraReferer = v;
+                JsonArray outArr = new JsonArray();
+                boolean changed = false;
+                for (JsonElement item : arr) {
+                    if (item != null && item.isJsonPrimitive()) {
+                        String rew = unwrapSingleLocalProxyUrl(item.getAsString(), out);
+                        if (rew != null) {
+                            outArr.add(rew);
+                            changed = true;
+                            continue;
+                        }
+                    }
+                    outArr.add(item);
                 }
+                if (!changed) {
+                    return rawPlay;
+                }
+                out.add("url", outArr);
+                return out.toString();
             }
-            if (innerUrl.isEmpty()) {
+            if (!urlEl.isJsonPrimitive()) {
                 return rawPlay;
             }
             JsonObject out = playObj.deepCopy();
-            out.addProperty("url", innerUrl);
-            if (!extraUa.isEmpty() || !extraCookie.isEmpty() || !extraReferer.isEmpty()) {
-                JsonObject hdr = new JsonObject();
-                if (out.has("header") && out.get("header").isJsonObject()) {
-                    hdr = out.getAsJsonObject("header").deepCopy();
-                } else if (out.has("header") && out.get("header").isJsonPrimitive()) {
-                    JsonObject parsedHdr = tryParseJsonObject(out.get("header").getAsString());
-                    if (parsedHdr != null) hdr = parsedHdr;
-                }
-                if (!extraUa.isEmpty() && !hdr.has("User-Agent")) hdr.addProperty("User-Agent", extraUa);
-                if (!extraCookie.isEmpty() && !hdr.has("Cookie")) hdr.addProperty("Cookie", extraCookie);
-                if (!extraReferer.isEmpty() && !hdr.has("Referer")) hdr.addProperty("Referer", extraReferer);
-                out.add("header", hdr);
+            String rew = unwrapSingleLocalProxyUrl(urlEl.getAsString(), out);
+            if (rew == null) {
+                return rawPlay;
             }
-            System.err.println("[LocalProxyUnwrap] Unwrapped 127.0.0.1:" + port + path + " -> " + innerUrl.substring(0, Math.min(80, innerUrl.length())));
+            out.addProperty("url", rew);
             return out.toString();
         } catch (Throwable t) {
             System.err.println("[LocalProxyUnwrap] error: " + t.getMessage());
@@ -1653,9 +1711,7 @@ private static String findSpiderClass(StackTraceElement[] st) {
                 return rawPlay;
             }
             JsonObject playObj = tryParseJsonObject(rawPlay);
-            String curUrl = playObj != null && playObj.has("url") && !playObj.get("url").isJsonNull()
-                    ? playObj.get("url").getAsString().trim()
-                    : "";
+            String curUrl = extractPlayUrlString(playObj);
             boolean dead6677 = curUrl.startsWith("http://127.0.0.1:6677/");
             boolean emptyUrl = curUrl.isEmpty();
             if (!dead6677 && !emptyUrl) {

@@ -5,24 +5,55 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import vm from 'node:vm';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 
-// CatVodOpen global host polyfills
+// CatVodOpen + DrPy2 global host polyfills
 const localStore = new Map();
 globalThis.local = {
   get(k, v = '') {
+    if (arguments.length >= 2) {
+      const scopedKey = `${String(k ?? '')}\0${String(v ?? '')}`;
+      if (localStore.has(scopedKey)) {
+        return localStore.get(scopedKey);
+      }
+      if (String(k ?? '').startsWith('drpy')) {
+        return '';
+      }
+    }
     return localStore.has(k) ? localStore.get(k) : v;
   },
-  set(k, v) {
-    localStore.set(k, v);
+  set(k, v, third) {
+    if (arguments.length >= 3) {
+      localStore.set(`${String(k ?? '')}\0${String(v ?? '')}`, third);
+    } else {
+      localStore.set(k, v);
+    }
   },
-  delete(k) {
+  delete(k, v) {
+    if (arguments.length >= 2) {
+      localStore.delete(`${String(k ?? '')}\0${String(v ?? '')}`);
+    }
     localStore.delete(k);
   },
+};
+
+globalThis.print = (...a) => console.log(...a);
+globalThis.log = (...a) => console.log(...a);
+
+globalThis.joinUrl = (fromPath, nowPath) => {
+  const fromStr = String(fromPath ?? '').trim();
+  const nowStr = String(nowPath ?? '').trim();
+  if (!nowStr) return fromStr;
+  if (!fromStr) return nowStr;
+  try {
+    return new URL(nowStr, fromStr).toString();
+  } catch {
+    return nowStr;
+  }
 };
 
 globalThis.md5X = (s) =>
@@ -47,11 +78,91 @@ function safeUrl(raw) {
   return s;
 }
 
-globalThis.req = async (url, opt = {}) => {
-  const targetUrl = safeUrl(url);
+function mirrorUrls(rawUrl) {
+  const s = safeUrl(rawUrl);
+  const out = [s];
+  const ghMatch = s.match(/^https?:\/\/(?:ghproxy\.net|mirror\.ghproxy\.com|gh-proxy\.com)\/https?:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/(?:refs\/heads\/)?([^/]+)\/(.+)$/i);
+  if (ghMatch) {
+    const [, owner, repo, branch, rest] = ghMatch;
+    out.push(`https://cdn.jsdelivr.net/gh/${owner}/${repo}@${branch}/${rest}`);
+  }
+  return out;
+}
+
+async function fetchWithFallback(rawUrl, opt = {}, timeoutMs = 15000) {
+  const candidates = mirrorUrls(rawUrl);
+  if (candidates.length <= 1) {
+    return fetch(candidates[0], { ...opt, signal: AbortSignal.timeout(timeoutMs) });
+  }
+  const tryUrl = async (u, perMs) => {
+    const r = await fetch(u, { ...opt, signal: AbortSignal.timeout(perMs) });
+    if (!r.ok && r.status >= 500) throw new Error(`HTTP ${r.status}`);
+    return r;
+  };
+  return Promise.any(candidates.map((u, idx) => tryUrl(u, idx === 0 ? Math.min(timeoutMs, 3000) : timeoutMs)));
+}
+
+const SYNC_REQ_WORKER = `
+const chunks = [];
+process.stdin.on('data', (c) => chunks.push(c));
+process.stdin.on('end', async () => {
+  try {
+    const reqPayload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const urls = reqPayload.urls || [];
+    const opt = reqPayload.opt || {};
+    const timeoutMs = Number(opt.timeout || 15000);
+    let lastErr = null;
+    for (let i = 0; i < urls.length; i++) {
+      const u = urls[i];
+      const perTimeout = i === 0 && urls.length > 1 ? Math.min(timeoutMs, 2500) : timeoutMs;
+      try {
+        const fetchOpt = {
+          method: opt.method || 'GET',
+          headers: opt.headers || {},
+          redirect: opt.redirect || 'follow',
+          signal: AbortSignal.timeout(perTimeout),
+        };
+        if (opt.body !== undefined) fetchOpt.body = opt.body;
+        const resp = await fetch(u, fetchOpt);
+        if (!resp.ok && resp.status >= 500 && i < urls.length - 1) {
+          lastErr = new Error('HTTP ' + resp.status);
+          continue;
+        }
+        const buf = Buffer.from(await resp.arrayBuffer());
+        const content = (opt.toBase64 || Number(opt.buffer) === 2)
+          ? buf.toString('base64')
+          : buf.toString('utf8');
+        process.stdout.write(JSON.stringify({
+          ok: true,
+          code: resp.status,
+          headers: Object.fromEntries(resp.headers),
+          content,
+        }));
+        return;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    process.stdout.write(JSON.stringify({ ok: false, error: String(lastErr?.message || lastErr || 'fetch failed') }));
+  } catch (e) {
+    process.stdout.write(JSON.stringify({ ok: false, error: String(e?.message || e) }));
+  }
+});
+`;
+
+// Synchronous HTTP req() compatible with both DrPy2 sync calls (let r = req(...)) and CatVodOpen async (await req(...))
+globalThis.req = (url, opt = {}) => {
+  const urls = mirrorUrls(url);
   const headers = { 'User-Agent': 'okhttp/3.15', ...(opt.headers || {}) };
   const method = String(opt.method || 'GET').toUpperCase();
-  const fetchOpt = { method, headers };
+  const workerOpt = {
+    method,
+    headers,
+    redirect: opt.redirect === 0 || opt.redirect === false || opt.redirect === 'manual' ? 'manual' : 'follow',
+    timeout: Number(opt.timeout || 15000),
+    toBase64: Boolean(opt.toBase64),
+    buffer: opt.buffer,
+  };
   const rawBody = opt.body !== undefined ? opt.body : opt.data;
   if (rawBody !== undefined && method !== 'GET' && method !== 'HEAD') {
     if (
@@ -62,22 +173,25 @@ globalThis.req = async (url, opt = {}) => {
     ) {
       const ct =
         Object.entries(headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1] || '';
-      fetchOpt.body = ct.includes('application/x-www-form-urlencoded')
+      workerOpt.body = ct.includes('application/x-www-form-urlencoded')
         ? new URLSearchParams(rawBody).toString()
         : JSON.stringify(rawBody);
     } else {
-      fetchOpt.body = rawBody;
+      workerOpt.body = String(rawBody);
     }
   }
-  if (opt.timeout) {
-    fetchOpt.signal = AbortSignal.timeout(Number(opt.timeout));
+  const stdout = execFileSync(process.execPath, ['-e', SYNC_REQ_WORKER], {
+    input: JSON.stringify({ urls, opt: workerOpt }),
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+    windowsHide: true,
+    timeout: workerOpt.timeout + 15000,
+  });
+  const res = JSON.parse(stdout || '{}');
+  if (!res.ok) {
+    return { code: 0, headers: {}, content: '' };
   }
-  const resp = await fetch(targetUrl, fetchOpt);
-  return {
-    code: resp.status,
-    headers: Object.fromEntries(resp.headers),
-    content: await resp.text(),
-  };
+  return { code: res.code, headers: res.headers, content: res.content };
 };
 
 const args = process.argv.slice(2);
@@ -111,20 +225,164 @@ function hasExportValue(v) {
   return true;
 }
 
+let assetsLibPromise = null;
+async function ensureAssetsLibDir() {
+  if (!assetsLibPromise) {
+    assetsLibPromise = (async () => {
+      const libDir = path.join(os.tmpdir(), 'solisreel-js-cache', 'assets_lib');
+      await fs.mkdir(libDir, { recursive: true });
+      const cheerioPath = path.join(libDir, 'cheerio.min.mjs');
+      const cryptoCjsPath = path.join(libDir, 'crypto-js.cjs');
+      const cryptoMjsPath = path.join(libDir, 'crypto-js.mjs');
+
+      const ensureDownloaded = async (filePath, candidates, minSize) => {
+        try {
+          const st = await fs.stat(filePath);
+          if (st.size >= minSize) return;
+        } catch {}
+        let lastErr = null;
+        for (const u of candidates) {
+          try {
+            const resp = await fetch(u, { signal: AbortSignal.timeout(15000) });
+            if (resp.ok) {
+              const txt = await resp.text();
+              if (txt.length >= minSize) {
+                await fs.writeFile(filePath, txt, 'utf8');
+                return;
+              }
+            }
+          } catch (e) {
+            lastErr = e;
+          }
+        }
+        throw lastErr || new Error(`Failed to fetch ${path.basename(filePath)}`);
+      };
+
+      await Promise.all([
+        ensureDownloaded(cheerioPath, [
+          'https://cdn.jsdelivr.net/gh/hjdhnx/dr_py@main/libs/cheerio.min.js',
+          'https://ghproxy.net/https://raw.githubusercontent.com/hjdhnx/dr_py/main/libs/cheerio.min.js',
+        ], 10000),
+        ensureDownloaded(cryptoCjsPath, [
+          'https://cdn.jsdelivr.net/npm/crypto-js@4.2.0/crypto-js.js',
+          'https://cdn.jsdelivr.net/gh/hjdhnx/dr_py@main/libs/crypto-js.js',
+        ], 10000),
+      ]);
+
+      await fs.writeFile(
+        cryptoMjsPath,
+        [
+          "import { createRequire } from 'node:module';",
+          'const require = createRequire(import.meta.url);',
+          "const CryptoJS = require('./crypto-js.cjs');",
+          'globalThis.CryptoJS = CryptoJS;',
+          'export default CryptoJS;',
+        ].join('\n'),
+        'utf8'
+      );
+      return libDir;
+    })().catch((e) => {
+      assetsLibPromise = null;
+      throw e;
+    });
+  }
+  return assetsLibPromise;
+}
+
+function looksLikeEsModule(code) {
+  return /(?:^|[;\r\n])\s*(?:import|export)\b/.test(code);
+}
+
+async function stageRemoteEsmTree(remoteUrl, code, cacheRoot, visiting = new Map()) {
+  const normUrl = new URL(remoteUrl).toString();
+  if (visiting.has(normUrl)) {
+    return visiting.get(normUrl);
+  }
+  const hasImportOrExport = looksLikeEsModule(code);
+  const rawName = decodeURIComponent(path.basename(new URL(normUrl).pathname) || 'index.js').replace(/[<>:"/\\|?*]/g, '_');
+  const stem = rawName.replace(/\.(mjs|cjs|js)$/i, '') || 'module';
+  const fileName = hasImportOrExport ? `${stem}.mjs` : `${stem}.cjs`;
+  const targetPath = path.join(cacheRoot, fileName);
+  visiting.set(normUrl, targetPath);
+
+  if (!hasImportOrExport) {
+    await fs.writeFile(targetPath, code, 'utf8');
+    return targetPath;
+  }
+
+  let assetsDir = null;
+  if (/assets:\/\/js\/lib\//i.test(code)) {
+    assetsDir = await ensureAssetsLibDir();
+  }
+
+  const depSpecRe = /(import\s*(?:[^;"']+?(?:\s|\}|[*])\s*from\s*)?|export\s+(?:[^;"']+?(?:\s|\}|[*])\s*from\s*))(["'])([^"']+)\2/g;
+  const matches = [...code.matchAll(depSpecRe)];
+  const replacements = new Map();
+  const tasks = [];
+
+  for (const m of matches) {
+    const spec = m[3];
+    if (!spec || replacements.has(spec)) continue;
+    if (/^assets:\/\/js\/lib\/cheerio(?:\.min)?\.js$/i.test(spec)) {
+      replacements.set(spec, pathToFileURL(path.join(assetsDir, 'cheerio.min.mjs')).href);
+    } else if (/^assets:\/\/js\/lib\/crypto-js\.js$/i.test(spec)) {
+      replacements.set(spec, pathToFileURL(path.join(assetsDir, 'crypto-js.mjs')).href);
+    } else if (spec.startsWith('./') || spec.startsWith('../')) {
+      replacements.set(spec, '__pending__');
+      tasks.push((async () => {
+        const childUrl = new URL(spec, normUrl).toString();
+        const resp = await fetchWithFallback(childUrl, { headers: { 'User-Agent': 'okhttp/3.15' } }, 15000);
+        if (resp.ok) {
+          const childCode = await resp.text();
+          const childLocal = await stageRemoteEsmTree(childUrl, childCode, cacheRoot, visiting);
+          replacements.set(spec, pathToFileURL(childLocal).href);
+        } else {
+          replacements.delete(spec);
+        }
+      })());
+    }
+  }
+  if (tasks.length > 0) {
+    await Promise.all(tasks);
+  }
+
+  let rewritten = code;
+  if (replacements.size > 0) {
+    rewritten = code.replace(depSpecRe, (full, pfx, q, s) => {
+      const mapped = replacements.get(s);
+      if (!mapped) return full;
+      return `${pfx}${q}${mapped}${q}`;
+    });
+  }
+
+  await fs.writeFile(targetPath, rewritten, 'utf8');
+  return targetPath;
+}
+
+const resolvedRemoteCache = new Map();
 async function resolveSpiderPath(api) {
   if (/^https?:\/\//i.test(api)) {
-    const hash = crypto.createHash('sha1').update(api).digest('hex');
-    const dir = path.join(os.tmpdir(), 'solisreel-js-cache');
-    await fs.mkdir(dir, { recursive: true });
-    const target = path.join(dir, `${hash}.mjs`);
-    const resp = await fetch(safeUrl(api), {
-      headers: { 'User-Agent': 'okhttp/3.15' },
-      signal: AbortSignal.timeout(20000),
-    });
-    if (!resp.ok) throw new Error(`Download spider failed: ${resp.status}`);
-    const code = await resp.text();
-    await fs.writeFile(target, code, 'utf8');
-    return { localPath: target, code };
+    const existing = resolvedRemoteCache.get(api);
+    if (existing) {
+      return existing;
+    }
+    const p = (async () => {
+      const hash = crypto.createHash('sha1').update(api).digest('hex');
+      const dir = path.join(os.tmpdir(), 'solisreel-js-cache', hash);
+      await fs.mkdir(dir, { recursive: true });
+      const resp = await fetchWithFallback(api, { headers: { 'User-Agent': 'okhttp/3.15' } }, 20000);
+      if (!resp.ok) throw new Error(`Download spider failed: ${resp.status}`);
+      const code = await resp.text();
+      const localPath = await stageRemoteEsmTree(api, code, dir);
+      return { localPath, code };
+    })();
+    resolvedRemoteCache.set(api, p);
+    try {
+      return await p;
+    } catch (e) {
+      resolvedRemoteCache.delete(api);
+      throw e;
+    }
   }
   const localPath = path.resolve(api);
   const code = await fs.readFile(localPath, 'utf8');
@@ -307,10 +565,218 @@ function maybeAdaptSpider(instance) {
 }
 
 
+function createTvboxHtmlHelpers(cheerioLib, joinUrlFn) {
+  const loadDom = typeof cheerioLib?.load === 'function' ? cheerioLib.load : cheerioLib;
+
+  const evalSingleSelector = ($, rootEls, rawSeg) => {
+    let seg = String(rawSeg || '').trim();
+    if (!seg) return rootEls;
+    let excludes = [];
+    if (seg.includes('--')) {
+      const parts = seg.split('--');
+      seg = parts[0].trim();
+      excludes = parts.slice(1).map((s) => s.trim()).filter(Boolean);
+    }
+
+    // Parse pseudo-slice modifiers like :eq(0), :gt(1), :lt(5), :first, :last inside/end of selector steps
+    const steps = seg.split(/\s+/).filter(Boolean);
+    let current = rootEls;
+    for (const step of steps) {
+      let sel = step;
+      const ops = [];
+      sel = sel.replace(/:(eq|gt|lt)\((-?\d+)\)|:(first|last)\b/gi, (_, fn, num, fl) => {
+        if (fl) ops.push([fl.toLowerCase(), 0]);
+        else ops.push([fn.toLowerCase(), Number(num)]);
+        return '';
+      });
+      if (sel) {
+        current = current.find(sel);
+        if (current.length === 0) {
+          // Handle case where current element itself matches sel
+          current = rootEls.filter(sel);
+        }
+      }
+      for (const [op, n] of ops) {
+        if (op === 'eq') {
+          const idx = n < 0 ? current.length + n : n;
+          current = idx >= 0 && idx < current.length ? current.eq(idx) : $();
+        } else if (op === 'gt') {
+          current = current.slice(n + 1);
+        } else if (op === 'lt') {
+          current = current.slice(0, Math.max(0, n));
+        } else if (op === 'first') {
+          current = current.first();
+        } else if (op === 'last') {
+          current = current.last();
+        }
+      }
+    }
+    if (excludes.length > 0 && current.length > 0) {
+      current = current.clone();
+      for (const ex of excludes) {
+        current.find(ex).remove();
+      }
+    }
+    return current;
+  };
+
+  const pdfa = (html, parse) => {
+    if (!html || !parse || !String(parse).trim()) return [];
+    try {
+      const $ = loadDom(String(html));
+      const parts = String(parse).trim().split('&&').map((s) => s.trim()).filter(Boolean);
+      let current = $.root();
+      for (const part of parts) {
+        current = evalSingleSelector($, current, part);
+        if (!current || current.length === 0) return [];
+      }
+      const out = [];
+      current.each((_, el) => {
+        out.push($.html(el));
+      });
+      return out;
+    } catch {
+      return [];
+    }
+  };
+
+  const pdfhSingle = (html, parse) => {
+    if (!html || !parse || !String(parse).trim()) return '';
+    try {
+      const $ = loadDom(String(html));
+      const parts = String(parse).trim().split('&&').map((s) => s.trim()).filter(Boolean);
+      if (parts.length === 0) return '';
+      const attrOrMode = parts.length > 1 ? parts.pop() : 'Text';
+      let current = $.root();
+      for (const part of parts) {
+        current = evalSingleSelector($, current, part);
+        if (!current || current.length === 0) return '';
+      }
+      const target = current.first();
+      if (/^Text$/i.test(attrOrMode)) {
+        return target.text().replace(/\s+/g, ' ').trim();
+      }
+      if (/^Html$/i.test(attrOrMode)) {
+        return (target.html() || '').trim();
+      }
+      if (/^AllText$/i.test(attrOrMode)) {
+        return target.text().trim();
+      }
+      return String(target.attr(attrOrMode) || '').trim();
+    } catch {
+      return '';
+    }
+  };
+
+  const pdfh = (html, parse) => {
+    const raw = String(parse || '').trim();
+    if (!raw || !html) return '';
+    for (const branch of raw.split('||')) {
+      const res = pdfhSingle(html, branch.trim());
+      if (res) return res;
+    }
+    return '';
+  };
+
+  const pd = (html, parse, baseUrl) => {
+    const val = pdfh(html, parse);
+    if (!val) return '';
+    return baseUrl ? joinUrlFn(baseUrl, val) : val;
+  };
+
+  return { pdfh, pdfa, pd };
+}
+
+let moduleLoadSeq = 0;
+async function tryLoadIsolatedDrpyVm(localPath, rawCode) {
+  const diskCode = await fs.readFile(localPath, 'utf8').catch(() => rawCode);
+  if (!looksLikeEsModule(diskCode)) return null;
+  if (!rawCode.includes('assets://js/lib/') && !diskCode.includes('DRPY')) return null;
+
+  const sandbox = {
+    console,
+    Buffer,
+    URL,
+    URLSearchParams,
+    TextDecoder,
+    TextEncoder,
+    atob: globalThis.atob,
+    btoa: globalThis.btoa,
+    crypto: globalThis.crypto,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    fetch: globalThis.fetch,
+    req: globalThis.req,
+    local: globalThis.local,
+    md5X: globalThis.md5X,
+    base64Encode: globalThis.base64Encode,
+    base64Decode: globalThis.base64Decode,
+    joinUrl: globalThis.joinUrl,
+    log: globalThis.log,
+    print: globalThis.print,
+  };
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext('var self = this, window = this, global = this;', ctx);
+
+  const stmtRe = /import\s*(?:([^;"']+?)\s*from\s*)?(["'])(file:\/\/\/[^"']+)\2\s*;?/g;
+  const sideEffectsAndBindings = [...diskCode.matchAll(stmtRe)];
+  for (const m of sideEffectsAndBindings) {
+    const clause = (m[1] || '').trim();
+    const depFileUrl = m[3];
+    const depFsPath = fileURLToPath(depFileUrl);
+    if (depFsPath.endsWith('crypto-js.mjs')) {
+      const cjsPath = path.join(path.dirname(depFsPath), 'crypto-js.cjs');
+      const cjsCode = await fs.readFile(cjsPath, 'utf8');
+      vm.runInContext(cjsCode, ctx, { filename: cjsPath });
+      continue;
+    }
+    if (depFsPath.endsWith('.cjs')) {
+      const depCode = await fs.readFile(depFsPath, 'utf8');
+      vm.runInContext(depCode, ctx, { filename: depFsPath });
+      continue;
+    }
+    const mod = await import(depFileUrl);
+    if (!clause) continue;
+    if (clause.startsWith('{') && clause.endsWith('}')) {
+      const names = clause.slice(1, -1).split(',').map((s) => s.trim()).filter(Boolean);
+      for (const n of names) {
+        const asParts = n.split(/\s+as\s+/i).map((x) => x.trim());
+        const impName = asParts[0];
+        const bindName = asParts[1] || impName;
+        ctx[bindName] = mod[impName];
+      }
+    } else if (clause.startsWith('* as ')) {
+      ctx[clause.slice(5).trim()] = mod;
+    } else {
+      const dVal = mod.default;
+      ctx[clause] = typeof dVal === 'function' ? Object.assign((...a) => dVal(...a), dVal) : dVal;
+      if (clause === 'cheerio' && dVal) {
+        const helpers = createTvboxHtmlHelpers(mod.load ? mod : dVal, globalThis.joinUrl);
+        ctx.pdfh = helpers.pdfh;
+        ctx.pdfa = helpers.pdfa;
+        ctx.pd = helpers.pd;
+      }
+    }
+  }
+
+  let body = diskCode.replace(stmtRe, '');
+  body = body.replace(/\bexport\s+default\b\s*/, 'this.__defaultExport = ');
+  vm.runInContext(body, ctx, { filename: localPath });
+  const raw = ctx.__defaultExport;
+  const instance = typeof raw === 'function' ? new raw() : raw;
+  return maybeAdaptSpider(instance);
+}
+
 async function loadSpiderModule(api) {
   const { localPath, code } = await resolveSpiderPath(api);
+  const isolated = await tryLoadIsolatedDrpyVm(localPath, code);
+  if (isolated) {
+    return isolated;
+  }
   try {
-    const mod = await import(`${pathToFileURL(localPath).href}?t=${Date.now()}`);
+    const mod = await import(`${pathToFileURL(localPath).href}?t=${Date.now()}_${++moduleLoadSeq}`);
     if (typeof mod.__jsEvalReturn === 'function') {
       const evaluated = await mod.__jsEvalReturn();
       return maybeAdaptSpider(typeof evaluated === 'function' ? new evaluated() : evaluated);
@@ -327,7 +793,10 @@ if (
   return maybeAdaptSpider(instance);
 }
 throw new Error('Fallback to VM sandbox');
-  } catch {
+  } catch (esmErr) {
+    if (looksLikeEsModule(code)) {
+      throw esmErr;
+    }
     const moduleObj = { exports: {} };
     const sandbox = {
       module: moduleObj,
@@ -872,8 +1341,19 @@ async function invokeCatpawSpider(srv, apiPath, action, ext, params) {
   };
 
   if (action === 'home' || action === 'homeContent') {
-    let result = await postJson('home', { filter: true });
-    if (result && typeof result === 'object' && (!Array.isArray(result.list) || result.list.length === 0)) {
+    let result;
+    try {
+      result = await postJson('home', { filter: true });
+    } catch (e) {
+      if (String(e?.message || e).includes('HTTP 404')) {
+        return { class: [], list: [] };
+      }
+      throw e;
+    }
+    if (!result || typeof result !== 'object') {
+      return { class: [], list: [] };
+    }
+    if (!Array.isArray(result.list) || result.list.length === 0) {
       try {
         const vodRes = await postJson('homeVod', {}, 8000);
         if (vodRes && typeof vodRes === 'object' && Array.isArray(vodRes.list) && vodRes.list.length > 0) {
@@ -906,12 +1386,13 @@ async function invokeCatpawSpider(srv, apiPath, action, ext, params) {
     return result;
   }
   if (action === 'category' || action === 'categoryContent') {
-    return postJson('category', {
+    const out = await postJson('category', {
       id: String(p.tid || p.t || ''),
       page: String(p.pg || '1'),
       filter: true,
       filters: p.extend || {},
     });
+    return out && typeof out === 'object' ? out : { list: [] };
   }
   if (action === 'detail' || action === 'detailContent') {
     const rawIds = p.ids ?? p.vod_id ?? p.id ?? '';
@@ -927,7 +1408,7 @@ async function invokeCatpawSpider(srv, apiPath, action, ext, params) {
         }
       } catch {}
     }
-    return det;
+    return det && typeof det === 'object' ? det : { list: [] };
   }
   if (action === 'play' || action === 'playerContent') {
     const out = await postJson('play', {
@@ -940,7 +1421,7 @@ async function invokeCatpawSpider(srv, apiPath, action, ext, params) {
   if (action === 'search' || action === 'searchContent') {
     const wd = String(p.wd || p.keyword || p.key || '');
     const page = String(p.pg || p.page || '1');
-    return postJson('search', {
+    const out = await postJson('search', {
       wd,
       key: wd,
       keyword: wd,
@@ -948,8 +1429,10 @@ async function invokeCatpawSpider(srv, apiPath, action, ext, params) {
       page,
       pg: page,
     });
+    return out && typeof out === 'object' ? out : { list: [] };
   }
-  return postJson(action, p);
+  const out = await postJson(action, p);
+  return out && typeof out === 'object' ? out : { list: [] };
 }
 
 const server = http.createServer(async (req, res) => {
@@ -982,14 +1465,17 @@ const server = http.createServer(async (req, res) => {
       }
       const entry = await loadSpider(site_id, api, ext);
       const { spider } = entry;
+      const isDrpyEngine = typeof spider?.getRule === 'function' || typeof spider?.DRPY === 'function';
 
       if (action === 'home' || action === 'homeContent') {
         const homeFn = ['homeContent', 'home'].find((n) => typeof spider?.[n] === 'function');
         const vodFn = ['homeVod', 'homeVideoContent'].find((n) => typeof spider?.[n] === 'function');
         if (!homeFn && !vodFn) throw new Error(`Unsupported action: ${action}`);
-        let result = homeFn ? normalize(await spider[homeFn](params ?? {}, ext)) : {};
+        let result = homeFn
+          ? normalize(await spider[homeFn](isDrpyEngine ? true : (params ?? {}), ext))
+          : {};
         if (result && typeof result === 'object' && (!Array.isArray(result.list) || result.list.length === 0) && vodFn) {
-          const vodResult = normalize(await spider[vodFn]());
+          const vodResult = normalize(await spider[vodFn](isDrpyEngine ? {} : undefined));
           if (vodResult && typeof vodResult === 'object' && Array.isArray(vodResult.list)) {
             result = { ...result, list: vodResult.list };
           }
@@ -1014,6 +1500,28 @@ const server = http.createServer(async (req, res) => {
           ? rawIds.map((x) => String(x))
           : (String(rawIds) ? [String(rawIds)] : []);
         const out = await detailFn.call(spider, detailFn.name === 'detail' && idList.length === 1 ? idList[0] : idList);
+        return sendJson(res, 200, normalize(out));
+      }
+
+      if (isDrpyEngine && (action === 'search' || action === 'searchContent')) {
+        const searchFn = spider?.search || spider?.searchContent;
+        if (typeof searchFn !== 'function') throw new Error(`Unsupported action: ${action}`);
+        const p = params ?? {};
+        const wd = String(p.wd || p.keyword || p.key || '');
+        const quick = Boolean(p.quick);
+        const pg = String(p.pg || p.page || '1');
+        const out = await searchFn.call(spider, wd, quick, pg);
+        return sendJson(res, 200, normalize(out));
+      }
+
+      if (isDrpyEngine && (action === 'play' || action === 'playerContent')) {
+        const playFn = spider?.play || spider?.playerContent;
+        if (typeof playFn !== 'function') throw new Error(`Unsupported action: ${action}`);
+        const p = params ?? {};
+        const flag = String(p.flag || p.route_name || '');
+        const id = String(p.id || p.url || '');
+        const vipFlags = Array.isArray(p.vipFlags) ? p.vipFlags : [];
+        const out = await playFn.call(spider, flag, id, vipFlags);
         return sendJson(res, 200, normalize(out));
       }
 

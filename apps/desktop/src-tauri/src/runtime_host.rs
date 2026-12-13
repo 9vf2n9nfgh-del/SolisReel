@@ -217,6 +217,9 @@ impl RuntimeHost {
                 cmd.arg(script_path)
                     .arg("--port")
                     .arg(port.to_string());
+                if let Some(data_dir) = runtimes_dir.parent() {
+                    cmd.env("SOLISREEL_DATA_DIR", data_dir);
+                }
             }
             other => return Err(anyhow!("unsupported bridge runtime kind: {other}")),
         }

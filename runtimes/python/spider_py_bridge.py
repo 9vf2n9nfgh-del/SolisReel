@@ -420,12 +420,20 @@ def _resolve_spider_path(api):
         fname = api.rsplit("/", 1)[-1].strip()
         if fname:
             base_py_dir = os.path.dirname(os.path.abspath(__file__))
-            candidates = [
+            exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+            candidates = []
+            env_data_dir = os.environ.get("SOLISREEL_DATA_DIR", "").strip()
+            if env_data_dir:
+                candidates.append(os.path.join(env_data_dir, "local_sources", fname))
+            candidates.extend([
                 os.path.abspath(os.path.join(base_py_dir, "..", "..", "local_sources", fname)),
+                os.path.abspath(os.path.join(base_py_dir, "..", "..", "solis_data", "local_sources", fname)),
                 os.path.abspath(os.path.join(base_py_dir, "..", "..", "..", "local_sources", fname)),
+                os.path.abspath(os.path.join(exe_dir, "..", "..", "local_sources", fname)),
+                os.path.abspath(os.path.join(exe_dir, "..", "..", "solis_data", "local_sources", fname)),
                 os.path.join(os.getcwd(), "solis_data", "local_sources", fname),
                 os.path.join(os.getcwd(), "local_sources", fname),
-            ]
+            ])
             appdata = os.environ.get("APPDATA")
             if appdata:
                 candidates.append(os.path.join(appdata, "SolisReel", "local_sources", fname))
