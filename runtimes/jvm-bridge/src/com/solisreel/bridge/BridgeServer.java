@@ -37,7 +37,9 @@ public class BridgeServer {
     private static final int TVBOX_PROXY_PORT = 9978;
     private static final Map<String, Spider> SPIDER_CACHE = new ConcurrentHashMap<>();
     private static final Map<String, URLClassLoader> LOADER_CACHE = new ConcurrentHashMap<>();
-    private static final Map<String, File> JAR_ASSETS_DIR_MAP = new ConcurrentHashMap<>(); 
+    private static final Map<String, File> JAR_ASSETS_DIR_MAP = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Object> LOADER_LOCKS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Object> SPIDER_LOCKS = new ConcurrentHashMap<>(); 
     private static final Map<String, String> CLASS_INIT_ERRORS = new ConcurrentHashMap<>();
     private static volatile URLClassLoader lastActiveLoader = null;
     private static long lastBiliCategoryAtMs = 0L;
@@ -808,15 +810,13 @@ private static String findSpiderClass(StackTraceElement[] st) {
         if (existing != null) {
             return existing;
         }
-        synchronized (SPIDER_CACHE) {
-            existing = SPIDER_CACHE.get(cacheKey);
-            if (existing != null) {
-                return existing;
-            }
-            File rawJarFile = new File(jarPath);
+        File rawJarFile = new File(jarPath);
+        Object jarLock = LOADER_LOCKS.computeIfAbsent(rawJarFile.getAbsolutePath(), k -> new Object());
+        URLClassLoader loader;
+        Application appCtx = new Application();
+        synchronized (jarLock) {
             File jvmJar = ensureJvmJar(rawJarFile);
-            URLClassLoader loader = LOADER_CACHE.get(jvmJar.getAbsolutePath());
-            Application appCtx = new Application();
+            loader = LOADER_CACHE.get(jvmJar.getAbsolutePath());
             if (loader == null) {
                 loader = new URLClassLoader(
                         new URL[]{jvmJar.toURI().toURL()},
@@ -827,6 +827,13 @@ private static String findSpiderClass(StackTraceElement[] st) {
             } else {
                 com.github.catvod.spider.DexNative.bindJar(rawJarFile);
                 com.wexfnw.libso.LoadNiMa.bind(rawJarFile, JAR_ASSETS_DIR_MAP.get(rawJarFile.getAbsolutePath()));
+            }
+        }
+        Object spiderLock = SPIDER_LOCKS.computeIfAbsent(cacheKey, k -> new Object());
+        synchronized (spiderLock) {
+            existing = SPIDER_CACHE.get(cacheKey);
+            if (existing != null) {
+                return existing;
             }
             String simpleName = api.startsWith("csp_") ? api.substring(4) : api;
             Class<?> clazz = resolveSpiderClass(loader, simpleName);

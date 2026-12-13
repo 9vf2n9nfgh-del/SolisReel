@@ -172,8 +172,15 @@ fun SearchScreen(
                         "push", "配置", "设置", "听书", "直播"
                     )
                     val valid = mutableListOf<SourceEntry>()
+                    var activeGroup = ""
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id").ifBlank { obj.optString("source_id") }.ifBlank { obj.optString("key") }.trim()
+                        if (id.isBlank()) continue
+                        val groupName = obj.optString("group_name").ifBlank { obj.optString("groupName") }.trim()
+                        if (id == activeSourceKey && groupName.isNotBlank()) {
+                            activeGroup = groupName
+                        }
                         val enabled = when (val v = obj.opt("enabled")) {
                             is Boolean -> v
                             is Number -> v.toInt() != 0
@@ -188,13 +195,10 @@ fun SearchScreen(
                             else -> true
                         }
                         if (!enabled || disabled || !searchable) continue
-                        val id = obj.optString("id").ifBlank { obj.optString("source_id") }.ifBlank { obj.optString("key") }.trim()
-                        if (id.isBlank()) continue
                         val name = obj.optString("name").ifBlank { obj.optString("title") }.trim()
                         val api = obj.optString("api").ifBlank { obj.optString("url") }.trim()
                         val combined = "${api.lowercase()} ${name.lowercase()}"
                         if (invalidTokens.any { combined.contains(it) }) continue
-                        val groupName = obj.optString("group_name").ifBlank { obj.optString("groupName") }.trim()
                         val latency = listOf("avg_latency_ms", "avg_latency", "latency_ms", "latency", "ping_ms")
                             .firstNotNullOfOrNull { k ->
                                 if (obj.has(k) && !obj.isNull(k)) {
@@ -203,7 +207,6 @@ fun SearchScreen(
                             } ?: Double.MAX_VALUE
                         valid.add(SourceEntry(id, name.ifBlank { id }, groupName, latency))
                     }
-                    val activeGroup = valid.firstOrNull { it.id == activeSourceKey }?.groupName.orEmpty()
                     val groupSources = if (!searchAllGroups && activeGroup.isNotBlank()) {
                         valid.filter { it.groupName == activeGroup }
                     } else emptyList()
@@ -213,7 +216,7 @@ fun SearchScreen(
                         compareByDescending<SourceEntry> { it.id == activeSourceKey }
                             .thenBy { it.avgLatency }
                     )
-                    if (useGroupOnly) sorted.take(60) else sorted.take(50)
+                    sorted.take(120)
                 }
 
                 searchTotalCount = sources.size
@@ -222,7 +225,7 @@ fun SearchScreen(
                     return@launch
                 }
 
-                val semaphore = Semaphore(18)
+                val semaphore = Semaphore(10)
                 val seen = HashSet<String>()
                 val merged = mutableListOf<SearchVodItem>()
 
@@ -231,13 +234,13 @@ fun SearchScreen(
                         launch {
                             val items = semaphore.withPermit {
                                 withContext(Dispatchers.IO) {
-                                    kotlinx.coroutines.withTimeoutOrNull(6000L) { runCatching {
+                                    kotlinx.coroutines.withTimeoutOrNull(14_000L) { runCatching {
                                         val raw = SolisNative.call(
                                             "cms_search",
                                             JSONObject().apply {
                                                 put("keyword", kw)
                                                 put("source_id", src.id)
-                                                put("timeout_secs", 5)
+                                                put("timeout_secs", 12)
                                             }
                                         )
                                         parseSearchItems(raw?.toString() ?: "", kw).map { item ->

@@ -1995,7 +1995,8 @@ async fn cms_search(
 ) -> Result<SearchResponse, String> {
     let sources = state.core.store.list_sources().await;
     let settings = state.core.store.get_settings().await;
-    let per_source_timeout = 5;
+    let single_mode = source_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some();
+    let per_source_timeout = if single_mode { 12 } else { 8 };
 
     let scoped_sources: Vec<SourceSite> =
         if let Some(sid) = source_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -2012,8 +2013,6 @@ async fn cms_search(
             sources: Vec::new(),
         });
     }
-
-    let single_mode = source_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_some();
 
     let mut res = cms::search_concurrent(
         &state.core.client,
@@ -2085,7 +2084,7 @@ async fn cms_search(
             });
         }
 
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(if single_mode { 6 } else { 10 });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
         while let Ok(Some(joined)) = tokio::time::timeout_at(deadline, join_set.join_next()).await {
             if let Ok((s_items, s_health)) = joined {
                 res.items.extend(s_items);
