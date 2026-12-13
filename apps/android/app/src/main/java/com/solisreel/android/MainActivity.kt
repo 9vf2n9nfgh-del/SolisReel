@@ -1469,16 +1469,36 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
 }
 }
                 if (showSourcePicker) {
-                    val groups = remember(sources) {
-                        listOf("全部") + sources.map { it.group }.distinct()
+                    fun classifySourceType(type: String): String = when (type.trim()) {
+                        "spider_jar" -> "jar"
+                        "spider_js", "spider_catvod", "spider_catpaw" -> "js"
+                        "spider_py" -> "py"
+                        else -> "cms"
                     }
-                    var selectedGroup by remember(showSourcePicker) {
+                    val typeTabs = remember(sources) {
+                        val all = listOf(
+                            "all" to "全部类型 (${sources.size})",
+                            "jar" to "JAR 蜘蛛 (${sources.count { classifySourceType(it.type) == "jar" }})",
+                            "js" to "JS/猫爪 (${sources.count { classifySourceType(it.type) == "js" }})",
+                            "py" to "Python 源 (${sources.count { classifySourceType(it.type) == "py" }})",
+                            "cms" to "采集/T4 (${sources.count { classifySourceType(it.type) == "cms" }})"
+                        )
+                        all.filter { (key, _) -> key == "all" || sources.any { classifySourceType(it.type) == key } }
+                    }
+                    var selectedType by remember(showSourcePicker) { mutableStateOf("all") }
+                    val typeFilteredSources = remember(sources, selectedType) {
+                        if (selectedType == "all") sources else sources.filter { classifySourceType(it.type) == selectedType }
+                    }
+                    val groups = remember(typeFilteredSources) {
+                        listOf("全部") + typeFilteredSources.map { it.group }.distinct()
+                    }
+                    var selectedGroup by remember(showSourcePicker, selectedType) {
                         mutableStateOf(
                             currentSource.group.takeIf { it in groups } ?: "全部"
                         )
                     }
-                    val filteredSources = remember(sources, selectedGroup) {
-                        if (selectedGroup == "全部") sources else sources.filter { it.group == selectedGroup }
+                    val filteredSources = remember(typeFilteredSources, selectedGroup) {
+                        if (selectedGroup == "全部") typeFilteredSources else typeFilteredSources.filter { it.group == selectedGroup }
                     }
                     AlertDialog(
                         onDismissRequest = { showSourcePicker = false },
@@ -1486,73 +1506,111 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
                         text = {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    items(typeTabs) { (tKey, tLabel) ->
+                                        FilterChip(
+                                            selected = tKey == selectedType,
+                                            onClick = {
+                                                selectedType = tKey
+                                                selectedGroup = "全部"
+                                            },
+                                            label = { Text(tLabel, style = MaterialTheme.typography.labelMedium) }
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                LazyRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    items(groups) { grp ->
+                                    items(groups) { g ->
                                         FilterChip(
-                                            selected = grp == selectedGroup,
-                                            onClick = { selectedGroup = grp },
-                                            label = { Text(grp) }
+                                            selected = g == selectedGroup,
+                                            onClick = { selectedGroup = g },
+                                            label = { Text(g) }
                                         )
                                     }
                                 }
-                                val realGroups = groups.filter { it != "全部" }
-                        val curIdx = realGroups.indexOf(selectedGroup)
-                        if (selectedGroup != "全部" && realGroups.size > 1 && curIdx >= 0) {
-                            fun applyGroupOrder(newOrder: List<String>) {
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        SolisNative.call(
-                                            "reorder_source_groups",
-                                            JSONObject().put("groups", JSONArray(newOrder))
-                                        )
+                                val allRealGroups = remember(sources) { sources.map { it.group }.distinct() }
+                                val curIdx = allRealGroups.indexOf(selectedGroup)
+                                if (selectedGroup != "全部" && allRealGroups.size > 1 && curIdx >= 0) {
+                                    fun applyGroupOrder(newOrder: List<String>) {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                SolisNative.call(
+                                                    "reorder_source_groups",
+                                                    JSONObject().put("groups", JSONArray(newOrder))
+                                                )
+                                            }
+                                            sources = loadVodSources()
+                                        }
                                     }
-                                    sources = loadVodSources()
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = "分组排序",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val next = allRealGroups.toMutableList()
+                                                    val tmp = next[curIdx - 1]
+                                                    next[curIdx - 1] = next[curIdx]
+                                                    next[curIdx] = tmp
+                                                    applyGroupOrder(next)
+                                                },
+                                                enabled = curIdx > 0,
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                                modifier = Modifier.height(30.dp)
+                                            ) {
+                                                Text("← 前移", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val next = allRealGroups.toMutableList()
+                                                    val tmp = next[curIdx + 1]
+                                                    next[curIdx + 1] = next[curIdx]
+                                                    next[curIdx] = tmp
+                                                    applyGroupOrder(next)
+                                                },
+                                                enabled = curIdx < allRealGroups.lastIndex,
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                                modifier = Modifier.height(30.dp)
+                                            ) {
+                                                Text("后移 →", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val next = allRealGroups.toMutableList()
+                                                    val item = next.removeAt(curIdx)
+                                                    next.add(0, item)
+                                                    applyGroupOrder(next)
+                                                },
+                                                enabled = curIdx > 0,
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                                modifier = Modifier.height(30.dp)
+                                            ) {
+                                                Text("置顶", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    }
                                 }
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                TextButton(
-                                    onClick = {
-                                        val next = realGroups.toMutableList()
-                                        val tmp = next[curIdx - 1]
-                                        next[curIdx - 1] = next[curIdx]
-                                        next[curIdx] = tmp
-                                        applyGroupOrder(next)
-                                    },
-                                    enabled = curIdx > 0
-                                ) {
-                                    Text("← 前移")
-                                }
-                                TextButton(
-                                    onClick = {
-                                        val next = realGroups.toMutableList()
-                                        val tmp = next[curIdx + 1]
-                                        next[curIdx + 1] = next[curIdx]
-                                        next[curIdx] = tmp
-                                        applyGroupOrder(next)
-                                    },
-                                    enabled = curIdx < realGroups.lastIndex
-                                ) {
-                                    Text("后移 →")
-                                }
-                                TextButton(
-                                    onClick = {
-                                        val next = realGroups.toMutableList()
-                                        val item = next.removeAt(curIdx)
-                                        next.add(0, item)
-                                        applyGroupOrder(next)
-                                    },
-                                    enabled = curIdx > 0
-                                ) {
-                                    Text("置顶")
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
                                 LazyColumn(
                                     modifier = Modifier
                                         .fillMaxWidth()
