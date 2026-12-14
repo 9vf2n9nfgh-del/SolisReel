@@ -97,6 +97,7 @@ class AndroidSpiderBridge(private val context: Context) {
                 val path = parts[1].substringBefore("?")
 
                 var contentLength = 0
+                val reqHeaders = HashMap<String, String>()
                 while (true) {
                     val headerLine = readLine(input) ?: break
                     if (headerLine.isEmpty()) break
@@ -104,6 +105,7 @@ class AndroidSpiderBridge(private val context: Context) {
                     if (colonIdx > 0) {
                         val name = headerLine.substring(0, colonIdx).trim().lowercase()
                         val value = headerLine.substring(colonIdx + 1).trim()
+                        reqHeaders[name] = value
                         if (name == "content-length") {
                             contentLength = value.toIntOrNull() ?: 0
                         }
@@ -114,8 +116,12 @@ class AndroidSpiderBridge(private val context: Context) {
                     method == "GET" && path == "/health" -> {
                         writeJsonResponse(client, 200, JSONObject().put("ok", true).toString())
                     }
+                    path.startsWith("/uc_range_proxy") -> {
+                        handleUcRangeProxy(method, parts[1], reqHeaders, client.getOutputStream())
+                        return
+                    }
                     path.startsWith("/proxy") -> {
-                        handleLocalProxy(parts[1], client.getOutputStream())
+                        handleLocalProxy(parts[1], reqHeaders, client.getOutputStream())
                         return
                     }      
                     method == "POST" && path == "/spider/invoke" -> {
@@ -137,24 +143,61 @@ class AndroidSpiderBridge(private val context: Context) {
             }
         }
     }
-    private fun handleLocalProxy(path: String, out: java.io.OutputStream) {
-            val params = HashMap<String, String>()
-            val query = path.substringAfter("?", "")
-            if (query.isNotEmpty()) {
-                for (pair in query.split("&")) {
-                    if (pair.isEmpty()) continue
-                    val idx = pair.indexOf('=')
-                    val rawK = if (idx >= 0) pair.substring(0, idx) else pair
-                    val rawV = if (idx >= 0) pair.substring(idx + 1) else ""
-                    val key = runCatching { java.net.URLDecoder.decode(rawK, "UTF-8") }.getOrDefault(rawK)
-                    val value = runCatching { java.net.URLDecoder.decode(rawV, "UTF-8") }.getOrDefault(rawV)
-                    if (key.isNotEmpty()) params[key] = value
-                    } }
-            val doParam = params["do"].orEmpty(); val matched = if (doParam.isNotBlank()) adapterCache.entries.filter { it.key.contains(doParam, ignoreCase = true) }.map { it.value } else emptyList(); val res = (matched + adapterCache.values.filterNot { it in matched }).firstNotNullOfOrNull { it.proxy(params) }
-            if (res == null) { out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.UTF_8)); out.flush(); return }
-            val status = (res.getOrNull(0) as? Number)?.toInt() ?: 200; val mime = res.getOrNull(1)?.toString()?.ifBlank { "application/octet-stream" } ?: "application/octet-stream"; val body = res.getOrNull(2); val extraHeaders = res.getOrNull(3) as? Map<*, *>
-        val sb = StringBuilder("HTTP/1.1 $status OK\r\nContent-Type: $mime\r\n"); extraHeaders?.forEach { (k, v) -> if (k != null && v != null) sb.append("$k: $v\r\n") }; sb.append("Connection: close\r\n\r\n"); out.write(sb.toString().toByteArray(StandardCharsets.UTF_8))
-        when (body) { is java.io.InputStream -> body.use { s -> val buf = ByteArray(8192); while (true) { val n = s.read(buf); if (n <= 0) break; out.write(buf, 0, n) } }; is ByteArray -> out.write(body); is String -> out.write(body.toByteArray(StandardCharsets.UTF_8)) }; out.flush()
+    private fun handleLocalProxy(path: String, reqHeaders: Map<String, String>, out: java.io.OutputStream) {
+        val params = HashMap<String, String>()
+        val query = path.substringAfter("?", "")
+        if (query.isNotEmpty()) {
+            for (pair in query.split("&")) {
+                if (pair.isEmpty()) continue
+                val idx = pair.indexOf('=')
+                val rawK = if (idx >= 0) pair.substring(0, idx) else pair
+                val rawV = if (idx >= 0) pair.substring(idx + 1) else ""
+                val key = runCatching { java.net.URLDecoder.decode(rawK, "UTF-8") }.getOrDefault(rawK)
+                val value = runCatching { java.net.URLDecoder.decode(rawV, "UTF-8") }.getOrDefault(rawV)
+                if (key.isNotEmpty()) params[key] = value
+            }
+        }
+        reqHeaders["range"]?.takeIf { it.isNotBlank() }?.let { r ->
+            params.putIfAbsent("Range", r)
+            params.putIfAbsent("range", r)
+        }
+        val doParam = params["do"].orEmpty()
+        val matched = if (doParam.isNotBlank()) adapterCache.entries.filter { it.key.contains(doParam, ignoreCase = true) }.map { it.value } else emptyList()
+        val res = (matched + adapterCache.values.filterNot { it in matched }).firstNotNullOfOrNull { it.proxy(params) }
+        if (res == null) {
+            out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+            out.flush()
+            return
+        }
+        val status = (res.getOrNull(0) as? Number)?.toInt() ?: 200
+        val reason = when (status) {
+            206 -> "Partial Content"
+            301 -> "Moved Permanently"
+            302 -> "Found"
+            404 -> "Not Found"
+            416 -> "Range Not Satisfiable"
+            else -> "OK"
+        }
+        val mime = res.getOrNull(1)?.toString()?.ifBlank { "application/octet-stream" } ?: "application/octet-stream"
+        val body = res.getOrNull(2)
+        val extraHeaders = res.getOrNull(3) as? Map<*, *>
+        val sb = StringBuilder("HTTP/1.1 $status $reason\r\nContent-Type: $mime\r\n")
+        extraHeaders?.forEach { (k, v) -> if (k != null && v != null) sb.append("$k: $v\r\n") }
+        sb.append("Connection: close\r\n\r\n")
+        out.write(sb.toString().toByteArray(StandardCharsets.UTF_8))
+        when (body) {
+            is java.io.InputStream -> body.use { s ->
+                val buf = ByteArray(65536)
+                while (true) {
+                    val n = s.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                }
+            }
+            is ByteArray -> out.write(body)
+            is String -> out.write(body.toByteArray(StandardCharsets.UTF_8))
+        }
+        out.flush()
     }
     
                     
@@ -806,6 +849,342 @@ File(filesDir, "moyu"),
         }
         private const val LOOPBACK_HOST = "127.0.0.1"
         @Volatile var currentPort: Int = 0
+
+        // =========================================================
+        // UC 网盘 64KB 小块 × 48 路并发 RangeProxy 加速引擎
+        // 针对 UC 非会员单连接 ~50KB/s 限速：64KB 单块 ~1s 首帧秒播，
+        // 动态窗口 4 -> 16 -> 32 -> 48 聚合带宽 ~2.5-3.0MB/s + 2.5s 对冲重试
+        // =========================================================
+        private const val UC_RANGE_BLOCK_SIZE = 65536
+        private const val UC_RANGE_WINDOW = 48
+        private const val UC_DEFAULT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/1.8.5 Chrome/100.0.4896.160 Electron/18.3.5.12-a038f7b798 Safari/537.36 Channel/uc_cloud_drive"
+
+        private val UC_RANGE_POOL: ExecutorService = Executors.newFixedThreadPool(64) { r ->
+            Thread(r, "uc-range-proxy").apply { isDaemon = true }
+        }
+
+        private class UcRangeSession(
+            val url: String,
+            val headers: Map<String, String>,
+            val totalSize: Long,
+            val contentType: String
+        ) {
+            val blockCache: MutableMap<Long, java.util.concurrent.CompletableFuture<ByteArray?>> =
+                java.util.Collections.synchronizedMap(
+                    object : LinkedHashMap<Long, java.util.concurrent.CompletableFuture<ByteArray?>>(256, 0.75f, true) {
+                        override fun removeEldestEntry(
+                            eldest: MutableMap.MutableEntry<Long, java.util.concurrent.CompletableFuture<ByteArray?>>?
+                        ): Boolean = size > 192
+                    }
+                )
+        }
+
+        private val UC_RANGE_SESSIONS: MutableMap<String, UcRangeSession> =
+            java.util.Collections.synchronizedMap(
+                object : LinkedHashMap<String, UcRangeSession>(8, 0.75f, true) {
+                    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, UcRangeSession>?): Boolean = size > 6
+                }
+            )
+
+        fun tryUnwrapLocalProxyRedirect(localProxyUrl: String): Pair<String, Map<String, String>>? {
+            if (!localProxyUrl.contains("127.0.0.1:")) return null
+            return runCatching {
+                val conn = (java.net.URL(localProxyUrl).openConnection() as java.net.HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = 6000
+                    readTimeout = 8000
+                    setRequestProperty("Range", "bytes=0-0")
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code in listOf(301, 302, 303, 307, 308)) {
+                        val loc = conn.getHeaderField("Location")?.trim().orEmpty()
+                        if (loc.startsWith("http://", true) || loc.startsWith("https://", true)) {
+                            val hdrs = HashMap<String, String>()
+                            conn.getHeaderField("Cookie")?.takeIf { it.isNotBlank() }?.let { hdrs["Cookie"] = it }
+                            loc to hdrs
+                        } else null
+                    } else null
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+        }
+
+        fun registerUcRangeProxy(url: String, headers: Map<String, String>): String? {
+            val port = currentPort
+            if (port <= 0 || url.isBlank()) return null
+            val mergedHeaders = LinkedHashMap<String, String>()
+            headers.forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank() && !k.equals("Range", true) && !k.equals("Host", true)) {
+                    mergedHeaders[k] = v
+                }
+            }
+            if (mergedHeaders.keys.none { it.equals("User-Agent", true) }) {
+                mergedHeaders["User-Agent"] = UC_DEFAULT_UA
+            }
+            if (mergedHeaders.keys.none { it.equals("Referer", true) }) {
+                mergedHeaders["Referer"] = "https://drive.uc.cn/"
+            }
+
+            return runCatching {
+                val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = true
+                    connectTimeout = 10000
+                    readTimeout = 12000
+                    setRequestProperty("Range", "bytes=0-0")
+                    mergedHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+                }
+                val code = conn.responseCode
+                val finalTargetUrl = conn.url?.toString()?.takeIf { it.startsWith("http", true) } ?: url
+                var totalSize = -1L
+                val cr = conn.getHeaderField("Content-Range")
+                if (!cr.isNullOrBlank()) {
+                    val slash = cr.lastIndexOf('/')
+                    if (slash >= 0 && slash + 1 < cr.length) {
+                        val tot = cr.substring(slash + 1).trim()
+                        if (tot != "*") totalSize = tot.toLongOrNull() ?: -1L
+                    }
+                }
+                if (totalSize <= 0L && code == 200) {
+                    totalSize = conn.contentLengthLong
+                }
+                val ct = conn.contentType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+                runCatching {
+                    val stream = if (code in 200..399) conn.inputStream else conn.errorStream
+                    stream?.use { s ->
+                        val tmp = ByteArray(256)
+                        while (s.read(tmp) != -1) {}
+                    }
+                }
+                conn.disconnect()
+
+                if (code != 206 || totalSize <= 0L) return null
+                val tokId = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+                UC_RANGE_SESSIONS[tokId] = UcRangeSession(finalTargetUrl, mergedHeaders, totalSize, ct)
+                "http://$LOOPBACK_HOST:$port/uc_range_proxy?id=$tokId"
+            }.getOrNull()
+        }
+
+        private fun downloadUcRangeBlock(
+            sess: UcRangeSession,
+            startByte: Long,
+            endByte: Long,
+            cancelled: AtomicBoolean,
+            activeConns: MutableSet<java.net.HttpURLConnection>
+        ): ByteArray? {
+            val expectedLen = (endByte - startByte + 1L).toInt()
+            for (attempt in 0 until 3) {
+                if (cancelled.get()) return null
+                var conn: java.net.HttpURLConnection? = null
+                try {
+                    conn = (java.net.URL(sess.url).openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        instanceFollowRedirects = true
+                        connectTimeout = 8000
+                        readTimeout = 12000
+                        setRequestProperty("Range", "bytes=$startByte-$endByte")
+                        sess.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                    }
+                    activeConns.add(conn)
+                    val code = conn.responseCode
+                    if (code == 206 || code == 200) {
+                        conn.inputStream.use { input ->
+                            val bos = java.io.ByteArrayOutputStream(expectedLen)
+                            val buf = ByteArray(16384)
+                            while (true) {
+                                if (cancelled.get()) return null
+                                val n = input.read(buf)
+                                if (n == -1) break
+                                bos.write(buf, 0, n)
+                            }
+                            val out = bos.toByteArray()
+                            if (out.size == expectedLen) return out
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    if (conn != null) {
+                        activeConns.remove(conn)
+                        runCatching { conn.disconnect() }
+                    }
+                }
+            }
+            return null
+        }
+
+        private fun getOrFetchUcRangeBlock(
+            sess: UcRangeSession,
+            blockIdx: Long,
+            cancelled: AtomicBoolean,
+            activeConns: MutableSet<java.net.HttpURLConnection>
+        ): java.util.concurrent.CompletableFuture<ByteArray?>? {
+            val startByte = blockIdx * UC_RANGE_BLOCK_SIZE.toLong()
+            if (startByte >= sess.totalSize) return null
+            val endByte = minOf(sess.totalSize - 1L, startByte + UC_RANGE_BLOCK_SIZE.toLong() - 1L)
+            synchronized(sess.blockCache) {
+                val existing = sess.blockCache[blockIdx]
+                if (existing != null && !existing.isCompletedExceptionally) {
+                    if (!existing.isDone || existing.getNow(null) != null) {
+                        return existing
+                    }
+                }
+                val fut = java.util.concurrent.CompletableFuture.supplyAsync({
+                    val data = downloadUcRangeBlock(sess, startByte, endByte, cancelled, activeConns)
+                    if (data == null) sess.blockCache.remove(blockIdx)
+                    data
+                }, UC_RANGE_POOL)
+                sess.blockCache[blockIdx] = fut
+                return fut
+            }
+        }
+
+        private fun abortActiveUcConns(activeConns: MutableSet<java.net.HttpURLConnection>) {
+            for (c in activeConns) {
+                runCatching { c.disconnect() }
+            }
+            activeConns.clear()
+        }
+
+        private fun handleUcRangeProxy(
+            method: String,
+            rawPath: String,
+            reqHeaders: Map<String, String>,
+            out: java.io.OutputStream
+        ) {
+            val cancelled = AtomicBoolean(false)
+            val activeConns = ConcurrentHashMap.newKeySet<java.net.HttpURLConnection>()
+            try {
+                val query = rawPath.substringAfter("?", "")
+                var id = ""
+                if (query.isNotEmpty()) {
+                    for (pair in query.split("&")) {
+                        val eq = pair.indexOf('=')
+                        if (eq > 0 && pair.substring(0, eq) == "id") {
+                            id = runCatching { java.net.URLDecoder.decode(pair.substring(eq + 1), "UTF-8") }.getOrDefault(pair.substring(eq + 1))
+                            break
+                        }
+                    }
+                }
+                val sess = if (id.isNotEmpty()) UC_RANGE_SESSIONS[id] else null
+                if (sess == null) {
+                    out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+                    out.flush()
+                    return
+                }
+                val total = sess.totalSize
+                var reqStart = 0L
+                var reqEnd = total - 1L
+                var hasRange = false
+                val rangeHdr = reqHeaders["range"]
+                if (!rangeHdr.isNullOrBlank() && rangeHdr.lowercase().startsWith("bytes=")) {
+                    hasRange = true
+                    var spec = rangeHdr.substring(6).trim()
+                    val comma = spec.indexOf(',')
+                    if (comma > 0) spec = spec.substring(0, comma).trim()
+                    val dash = spec.indexOf('-')
+                    if (dash >= 0) {
+                        val sPart = spec.substring(0, dash).trim()
+                        val ePart = spec.substring(dash + 1).trim()
+                        if (sPart.isNotEmpty()) {
+                            reqStart = sPart.toLongOrNull() ?: 0L
+                            if (ePart.isNotEmpty()) {
+                                reqEnd = minOf(total - 1L, ePart.toLongOrNull() ?: (total - 1L))
+                            }
+                        } else if (ePart.isNotEmpty()) {
+                            val suffix = ePart.toLongOrNull() ?: 0L
+                            reqStart = maxOf(0L, total - suffix)
+                        }
+                    }
+                }
+                if (reqStart < 0L || reqStart >= total || reqEnd < reqStart) {
+                    out.write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$total\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+                    out.flush()
+                    return
+                }
+                val contentLen = reqEnd - reqStart + 1L
+                val statusLine = if (hasRange) "HTTP/1.1 206 Partial Content" else "HTTP/1.1 200 OK"
+                val hdrSb = StringBuilder()
+                    .append(statusLine).append("\r\n")
+                    .append("Content-Type: ").append(sess.contentType).append("\r\n")
+                    .append("Accept-Ranges: bytes\r\n")
+                    .append("Content-Length: ").append(contentLen).append("\r\n")
+                if (hasRange) {
+                    hdrSb.append("Content-Range: bytes ").append(reqStart).append('-').append(reqEnd).append('/').append(total).append("\r\n")
+                }
+                hdrSb.append("Connection: close\r\n\r\n")
+                out.write(hdrSb.toString().toByteArray(StandardCharsets.UTF_8))
+                out.flush()
+                if (method.equals("HEAD", true)) return
+
+                val startBlock = reqStart / UC_RANGE_BLOCK_SIZE.toLong()
+                val endBlock = reqEnd / UC_RANGE_BLOCK_SIZE.toLong()
+                var nextToSchedule = startBlock
+                val initialLimit = minOf(endBlock, startBlock + 3L)
+                while (nextToSchedule <= initialLimit) {
+                    getOrFetchUcRangeBlock(sess, nextToSchedule, cancelled, activeConns)
+                    nextToSchedule++
+                }
+                for (b in startBlock..endBlock) {
+                    val delivered = b - startBlock
+                    val curWin = when {
+                        delivered == 0L -> 4
+                        delivered == 1L -> 16
+                        delivered < 4L -> 32
+                        else -> UC_RANGE_WINDOW
+                    }
+                    while (nextToSchedule <= endBlock && nextToSchedule <= b + curWin - 1L) {
+                        getOrFetchUcRangeBlock(sess, nextToSchedule, cancelled, activeConns)
+                        nextToSchedule++
+                    }
+                    val fut = getOrFetchUcRangeBlock(sess, b, cancelled, activeConns)
+                    var block: ByteArray? = null
+                    if (fut != null) {
+                        block = try {
+                            fut.get(2500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        } catch (_: java.util.concurrent.TimeoutException) {
+                            val bStartH = b * UC_RANGE_BLOCK_SIZE.toLong()
+                            val bEndH = minOf(total - 1L, bStartH + UC_RANGE_BLOCK_SIZE.toLong() - 1L)
+                            val hedge = java.util.concurrent.CompletableFuture.supplyAsync({
+                                downloadUcRangeBlock(sess, bStartH, bEndH, cancelled, activeConns)
+                            }, UC_RANGE_POOL)
+                            val first = runCatching {
+                                java.util.concurrent.CompletableFuture.anyOf(fut, hedge)
+                                    .get(20, java.util.concurrent.TimeUnit.SECONDS)
+                            }.getOrNull()
+                            val resBytes = (first as? ByteArray) ?: runCatching {
+                                hedge.get(20, java.util.concurrent.TimeUnit.SECONDS)
+                            }.getOrNull()
+                            if (resBytes != null) {
+                                sess.blockCache[b] = java.util.concurrent.CompletableFuture.completedFuture(resBytes)
+                            }
+                            resBytes
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    }
+                    if (block == null) {
+                        val bStart = b * UC_RANGE_BLOCK_SIZE.toLong()
+                        val bEnd = minOf(total - 1L, bStart + UC_RANGE_BLOCK_SIZE.toLong() - 1L)
+                        block = downloadUcRangeBlock(sess, bStart, bEnd, cancelled, activeConns) ?: break
+                    }
+                    val bStart = b * UC_RANGE_BLOCK_SIZE.toLong()
+                    val sliceStart = maxOf(0L, reqStart - bStart).toInt()
+                    val sliceEnd = minOf(block.size.toLong() - 1L, reqEnd - bStart).toInt()
+                    val len = sliceEnd - sliceStart + 1
+                    if (len > 0) {
+                        out.write(block, sliceStart, len)
+                        if (delivered < 2L) out.flush()
+                    }
+                }
+                out.flush()
+            } catch (_: Throwable) {
+                cancelled.set(true)
+                abortActiveUcConns(activeConns)
+            }
+        }
     }
 
     private class LocalSpiderAdapter(

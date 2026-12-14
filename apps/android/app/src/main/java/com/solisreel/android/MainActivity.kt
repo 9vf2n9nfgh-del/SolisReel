@@ -3868,7 +3868,84 @@ fun Media3PlayerOverlay(
                 return@LaunchedEffect
             }
         }
-        val bridgePort = AndroidSpiderBridge.currentPort; if (bridgePort > 0) { if (finalUrl.startsWith("proxy://", ignoreCase = true)) { finalUrl = "http://" + "127.0.0.1:$bridgePort/proxy?" + finalUrl.substring("proxy://".length) } else if (finalUrl.contains("127.0.0.1:9978/proxy")) { finalUrl = finalUrl.replace("127.0.0.1:9978", "127.0.0.1:$bridgePort") } }; var proxyDirectUrl: String? = null; var proxyDirectHeaders: Map<String, String> = emptyMap(); var unwrappedSpiderProxy = false; val schemeHttp = "http" + "://"; val schemeHttps = "https" + "://"; if (finalUrl.contains("127.0.0.1:") && finalUrl.contains("url=")) { runCatching { val parsedUri = android.net.Uri.parse(finalUrl); val extracted = parsedUri.getQueryParameter("url")?.trim()?.takeIf { it.startsWith(schemeHttp, ignoreCase = true) || it.startsWith(schemeHttps, ignoreCase = true) }; val headerJsonStr = parsedUri.getQueryParameter("header")?.trim(); if (!headerJsonStr.isNullOrBlank()) { val hObj = JSONObject(headerJsonStr); val parsedHeaders = mutableMapOf<String, String>(); val keys = hObj.keys(); while (keys.hasNext()) { val k = keys.next(); val v = hObj.optString(k); if (v.isNotBlank()) parsedHeaders[k] = v }; proxyDirectHeaders = parsedHeaders }; if (!extracted.isNullOrBlank()) { proxyDirectUrl = extracted; proxyDirectHeaders.forEach { (k, v) -> headerMap[k] = v }; finalUrl = extracted; unwrappedSpiderProxy = true } } }; val lowerNetUrl = finalUrl.lowercase(); val isHlsOrMpd = lowerNetUrl.contains(".m3u8") || lowerNetUrl.contains(".mpd") || lowerNetUrl.contains("type=mpd"); val isLoopbackUrl = lowerNetUrl.startsWith(schemeHttp + "127.0.0.1") || lowerNetUrl.startsWith(schemeHttp + "localhost"); val isNetdiskUrl = unwrappedSpiderProxy || listOf("pds.uc.cn", "drive.uc.cn", "ucweb", "drive.quark.cn", "quark", "baidupcs", "alipan", "aliyundrive", "115cdn", "123pan", "xunlei", ".iso").any { lowerNetUrl.contains(it) }; if (!session.isLive && !isHlsOrMpd && !isLoopbackUrl && isNetdiskUrl && finalUrl.startsWith("http", ignoreCase = true)) { runCatching { val relayRes = SolisNative.call("register_relay", JSONObject().apply { put("url", finalUrl); put("headers", JSONObject().apply { headerMap.forEach { (k, v) -> put(k, v) } }) }); val relayUrl = (relayRes as? JSONObject)?.optString("relay_url")?.trim().orEmpty(); if (relayUrl.isNotBlank()) { proxyDirectUrl = finalUrl; proxyDirectHeaders = headerMap.toMap(); finalUrl = relayUrl; headerMap.clear() } } }
+        val bridgePort = AndroidSpiderBridge.currentPort
+        if (bridgePort > 0) {
+            if (finalUrl.startsWith("proxy://", ignoreCase = true)) {
+                finalUrl = "http://" + "127.0.0.1:$bridgePort/proxy?" + finalUrl.substring("proxy://".length)
+            } else if (finalUrl.contains("127.0.0.1:9978/proxy")) {
+                finalUrl = finalUrl.replace("127.0.0.1:9978", "127.0.0.1:$bridgePort")
+            }
+        }
+        var proxyDirectUrl: String? = null
+        var proxyDirectHeaders: Map<String, String> = emptyMap()
+        var unwrappedSpiderProxy = false
+        val schemeHttp = "http" + "://"
+        val schemeHttps = "https" + "://"
+        if (finalUrl.contains("127.0.0.1:") && finalUrl.contains("url=")) {
+            runCatching {
+                val parsedUri = android.net.Uri.parse(finalUrl)
+                val extracted = parsedUri.getQueryParameter("url")?.trim()?.takeIf { it.startsWith(schemeHttp, ignoreCase = true) || it.startsWith(schemeHttps, ignoreCase = true) }
+                val headerJsonStr = parsedUri.getQueryParameter("header")?.trim()
+                if (!headerJsonStr.isNullOrBlank()) {
+                    val hObj = JSONObject(headerJsonStr)
+                    val parsedHeaders = mutableMapOf<String, String>()
+                    val keys = hObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = hObj.optString(k)
+                        if (v.isNotBlank()) parsedHeaders[k] = v
+                    }
+                    proxyDirectHeaders = parsedHeaders
+                }
+                if (!extracted.isNullOrBlank()) {
+                    proxyDirectUrl = extracted
+                    proxyDirectHeaders.forEach { (k, v) -> headerMap[k] = v }
+                    finalUrl = extracted
+                    unwrappedSpiderProxy = true
+                }
+            }
+        }
+        val routeLowerForUc = session.routeName.lowercase()
+        val isUcRouteHint = routeLowerForUc.contains("uc") || routeLowerForUc.contains("优视") || routeLowerForUc.contains("优汐")
+        if (!session.isLive && finalUrl.contains("127.0.0.1:") && finalUrl.contains("/proxy?") && (isUcRouteHint || finalUrl.lowercase().contains("do=uc"))) {
+            val unwrappedRedirect = withContext(Dispatchers.IO) { AndroidSpiderBridge.tryUnwrapLocalProxyRedirect(finalUrl) }
+            if (unwrappedRedirect != null) {
+                proxyDirectUrl = unwrappedRedirect.first
+                unwrappedRedirect.second.forEach { (k, v) -> headerMap[k] = v }
+                finalUrl = unwrappedRedirect.first
+                unwrappedSpiderProxy = true
+            }
+        }
+        val lowerNetUrl = finalUrl.lowercase()
+        val isHlsOrMpd = lowerNetUrl.contains(".m3u8") || lowerNetUrl.contains(".mpd") || lowerNetUrl.contains("type=mpd")
+        val isLoopbackUrl = lowerNetUrl.startsWith(schemeHttp + "127.0.0.1") || lowerNetUrl.startsWith(schemeHttp + "localhost")
+        val isUcDirectUrl = listOf("pds.uc.cn", "drive.uc.cn", "ucweb", "dl-pc-uc", "dl-uc", ".uc.cn").any { lowerNetUrl.contains(it) } || (isUcRouteHint && !isHlsOrMpd && !isLoopbackUrl && finalUrl.startsWith("http", ignoreCase = true))
+        val isNetdiskUrl = unwrappedSpiderProxy || isUcDirectUrl || listOf("drive.quark.cn", "quark", "baidupcs", "alipan", "aliyundrive", "115cdn", "123pan", "xunlei", ".iso").any { lowerNetUrl.contains(it) }
+        if (!session.isLive && !isHlsOrMpd && !isLoopbackUrl && isUcDirectUrl && finalUrl.startsWith("http", ignoreCase = true)) {
+            val ucFastUrl = withContext(Dispatchers.IO) { AndroidSpiderBridge.registerUcRangeProxy(finalUrl, headerMap) }
+            if (!ucFastUrl.isNullOrBlank()) {
+                proxyDirectUrl = finalUrl
+                proxyDirectHeaders = headerMap.toMap()
+                finalUrl = ucFastUrl
+                headerMap.clear()
+            }
+        }
+        val afterUcLoopback = finalUrl.lowercase().let { it.startsWith(schemeHttp + "127.0.0.1") || it.startsWith(schemeHttp + "localhost") }
+        if (!session.isLive && !isHlsOrMpd && !afterUcLoopback && isNetdiskUrl && finalUrl.startsWith("http", ignoreCase = true)) {
+            runCatching {
+                val relayRes = SolisNative.call("register_relay", JSONObject().apply {
+                    put("url", finalUrl)
+                    put("headers", JSONObject().apply { headerMap.forEach { (k, v) -> put(k, v) } })
+                })
+                val relayUrl = (relayRes as? JSONObject)?.optString("relay_url")?.trim().orEmpty()
+                if (relayUrl.isNotBlank()) {
+                    proxyDirectUrl = finalUrl
+                    proxyDirectHeaders = headerMap.toMap()
+                    finalUrl = relayUrl
+                    headerMap.clear()
+                }
+            }
+        }
         val defaultUa = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
             val effectiveUa = headerMap.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value ?: defaultUa
         headerMap.keys.filter { it.equals("User-Agent", ignoreCase = true) }.forEach { headerMap.remove(it) }
