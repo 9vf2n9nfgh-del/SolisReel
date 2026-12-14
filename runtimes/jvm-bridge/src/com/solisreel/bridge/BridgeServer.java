@@ -2344,7 +2344,7 @@ private static String findSpiderClass(StackTraceElement[] st) {
                 String flag = asString(params.get("flag"));
                 String id = asString(params.get("id"));
                 List<String> vipFlags = asStringList(params.get("vipFlags"));
-                String fastDirect = tryFastDirectCloudPlay(flag, id);
+                String fastDirect = tryFastDirectCloudPlay(spider, flag, id);
                 if (fastDirect != null && !fastDirect.isEmpty()) {
                     return fastDirect;
                 }
@@ -2545,6 +2545,7 @@ private static String findSpiderClass(StackTraceElement[] st) {
         String extraUa = "";
         String extraCookie = "";
         String extraReferer = "";
+        JsonObject extraHeaderJson = null;
         for (String pair : query.split("&")) {
             int idx = pair.indexOf('=');
             if (idx <= 0) continue;
@@ -2558,18 +2559,30 @@ private static String findSpiderClass(StackTraceElement[] st) {
                 extraCookie = v;
             } else if ("referer".equalsIgnoreCase(k)) {
                 extraReferer = v;
+            } else if ("header".equalsIgnoreCase(k) || "headers".equalsIgnoreCase(k)) {
+                JsonObject parsedH = tryParseJsonObject(v);
+                if (parsedH != null) {
+                    extraHeaderJson = parsedH;
+                }
             }
         }
         if (innerUrl.isEmpty()) {
             return null;
         }
-        if (outHeaderTarget != null && (!extraUa.isEmpty() || !extraCookie.isEmpty() || !extraReferer.isEmpty())) {
+        if (outHeaderTarget != null && (extraHeaderJson != null || !extraUa.isEmpty() || !extraCookie.isEmpty() || !extraReferer.isEmpty())) {
             JsonObject hdr = new JsonObject();
             if (outHeaderTarget.has("header") && outHeaderTarget.get("header").isJsonObject()) {
                 hdr = outHeaderTarget.getAsJsonObject("header").deepCopy();
             } else if (outHeaderTarget.has("header") && outHeaderTarget.get("header").isJsonPrimitive()) {
                 JsonObject parsedHdr = tryParseJsonObject(outHeaderTarget.get("header").getAsString());
                 if (parsedHdr != null) hdr = parsedHdr;
+            }
+            if (extraHeaderJson != null) {
+                for (Map.Entry<String, JsonElement> e : extraHeaderJson.entrySet()) {
+                    if (e.getValue() != null && e.getValue().isJsonPrimitive() && !hdr.has(e.getKey())) {
+                        hdr.addProperty(e.getKey(), e.getValue().getAsString());
+                    }
+                }
             }
             if (!extraUa.isEmpty() && !hdr.has("User-Agent")) hdr.addProperty("User-Agent", extraUa);
             if (!extraCookie.isEmpty() && !hdr.has("Cookie")) hdr.addProperty("Cookie", extraCookie);
@@ -2931,16 +2944,305 @@ private static String findSpiderClass(StackTraceElement[] st) {
      * Avoids Fantaiying's Android-only native F/W proxy binary (`chmod` fails on Windows and hangs/errors)
      * and supports all route variants (夸父原/智/无限, 优汐原/智/无限, 嘟嘟无限/原).
      */
-    private static String tryFastDirectCloudPlay(String flag, String id) {
+    private static String readPizazzCachedStoken(Spider spider, boolean isUc, String pwdId) {
+        if (spider == null || pwdId == null || pwdId.isEmpty()) return "";
+        ClassLoader cl = spider.getClass().getClassLoader();
+        if (cl == null) return "";
+        String[] candidates = isUc
+                ? new String[]{"com.github.catvod.spider.merge.b.B"}
+                : new String[]{"com.github.catvod.spider.merge.b.w"};
+        for (String clsName : candidates) {
+            try {
+                Class<?> cls = Class.forName(clsName, false, cl);
+                Object inst = null;
+                for (Method m : cls.getDeclaredMethods()) {
+                    if (java.lang.reflect.Modifier.isStatic(m.getModifiers())
+                            && m.getParameterCount() == 0
+                            && m.getReturnType() == cls) {
+                        m.setAccessible(true);
+                        inst = m.invoke(null);
+                        break;
+                    }
+                }
+                if (inst == null) continue;
+                java.lang.reflect.Field f = cls.getDeclaredField("tokenMap");
+                f.setAccessible(true);
+                Object mapObj = f.get(inst);
+                if (mapObj instanceof Map) {
+                    Object val = ((Map<?, ?>) mapObj).get(pwdId);
+                    if (val != null && !val.toString().trim().isEmpty()) {
+                        return val.toString().trim();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return "";
+    }
+
+    private static String findShareFidToken(boolean isUc, String pwdId, String stoken, String targetFid, Map<String, String> jar) {
+        if (pwdId == null || pwdId.isEmpty() || stoken == null || stoken.isEmpty() || targetFid == null || targetFid.isEmpty()) {
+            return "";
+        }
         try {
-            if (id == null || !id.trim().startsWith("{")) {
+            java.util.ArrayDeque<String> dirs = new java.util.ArrayDeque<>();
+            dirs.add("0");
+            int visited = 0;
+            while (!dirs.isEmpty() && visited < 12) {
+                String pdir = dirs.poll();
+                visited++;
+                String base = isUc
+                        ? "https://pc-api.uc.cn/1/clouddrive/share/sharepage/detail?pr=UCBrowser&fr=pc"
+                        : "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/detail?pr=ucpro&fr=pc&uc_param_str=";
+                String url = base
+                        + "&pwd_id=" + java.net.URLEncoder.encode(pwdId, StandardCharsets.UTF_8)
+                        + "&stoken=" + java.net.URLEncoder.encode(stoken, StandardCharsets.UTF_8)
+                        + "&pdir_fid=" + java.net.URLEncoder.encode(pdir, StandardCharsets.UTF_8)
+                        + "&force=0&_page=1&_size=100&_fetch_banner=0&_fetch_share=0&_fetch_total=1&_sort=file_type:asc,updated_at:desc";
+                String raw = isUc ? ucHttpJson("GET", url, jar, null) : quarkHttpJson("GET", url, jar, null);
+                JsonObject obj = tryParseJsonObject(raw);
+                if (obj == null || !obj.has("data") || !obj.get("data").isJsonObject()) continue;
+                JsonObject d = obj.getAsJsonObject("data");
+                if (!d.has("list") || !d.get("list").isJsonArray()) continue;
+                for (JsonElement el : d.getAsJsonArray("list")) {
+                    if (el == null || !el.isJsonObject()) continue;
+                    JsonObject item = el.getAsJsonObject();
+                    String fid = getJsonStr(item, "fid");
+                    if (targetFid.equals(fid)) {
+                        String tok = getJsonStr(item, "share_fid_token");
+                        if (!tok.isEmpty()) {
+                            return tok;
+                        }
+                    }
+                    boolean isDir = item.has("dir") && item.get("dir").isJsonPrimitive() && item.get("dir").getAsBoolean();
+                    if (isDir && !fid.isEmpty() && dirs.size() < 12) {
+                        dirs.add(fid);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
+    private static String fetchShareStoken(boolean isUc, String pwdId, String passcode, String cookie) {
+        try {
+            Map<String, String> jar = parseCookieMap(cookie);
+            JsonObject req = new JsonObject();
+            req.addProperty("pwd_id", pwdId);
+            req.addProperty("passcode", passcode == null ? "" : passcode);
+            String url = isUc
+                    ? "https://pc-api.uc.cn/1/clouddrive/share/sharepage/token?pr=UCBrowser&fr=pc"
+                    : "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/token?pr=ucpro&fr=pc&uc_param_str=";
+            String raw = isUc
+                    ? ucHttpJson("POST", url, jar, req.toString())
+                    : quarkHttpJson("POST", url, jar, req.toString());
+            JsonObject obj = tryParseJsonObject(raw);
+            if (obj != null && obj.has("data") && obj.get("data").isJsonObject()) {
+                return getJsonStr(obj.getAsJsonObject("data"), "stoken");
+            }
+        } catch (Throwable t) {
+            System.err.println("[CloudDirect] fetchShareStoken(" + (isUc ? "uc" : "quark") + ") error: " + t.getMessage());
+        }
+        return "";
+    }
+
+    private static String[] extractPizazzBaiduShareMeta(Spider spider) {
+        if (spider == null) return null;
+        ClassLoader cl = spider.getClass().getClassLoader();
+        if (cl == null) return null;
+        // Pizazz (潇洒 / easy) stores shareIdLong, uk, randsk, b on singleton com.github.catvod.spider.merge.b.j
+        String[] candidates = {"com.github.catvod.spider.merge.b.j"};
+        for (String clsName : candidates) {
+            try {
+                Class<?> cls = Class.forName(clsName, false, cl);
+                Object inst = null;
+                for (Method m : cls.getDeclaredMethods()) {
+                    if (java.lang.reflect.Modifier.isStatic(m.getModifiers())
+                            && m.getParameterCount() == 0
+                            && m.getReturnType() == cls) {
+                        m.setAccessible(true);
+                        inst = m.invoke(null);
+                        break;
+                    }
+                }
+                if (inst == null) continue;
+                String shareId = readStringField(inst, "shareIdLong");
+                String uk = readStringField(inst, "uk");
+                String randsk = readStringField(inst, "randsk");
+                String surl = readStringField(inst, "b");
+                if (!shareId.isEmpty() && !uk.isEmpty()) {
+                    return new String[]{shareId, uk, surl, randsk};
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static String readStringField(Object obj, String fieldName) {
+        try {
+            java.lang.reflect.Field f = obj.getClass().getDeclaredField(fieldName);
+            f.setAccessible(true);
+            Object v = f.get(obj);
+            return v != null ? v.toString().trim() : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String tryFastDirectCloudPlay(Spider spider, String flag, String id) {
+        try {
+            if (id == null || id.trim().isEmpty()) {
                 return null;
             }
-            JsonObject idObj = tryParseJsonObject(id);
+            String trimmedId = id.trim();
+            String lowerFlag = flag == null ? "" : flag.toLowerCase();
+
+            // A) Pizazz (潇洒 / easy) non-JSON format:
+            //    Quark / UC: "<name>__<fid>+<pwdId>+<shareFidToken>[+<passcode>]" (or "<fid>+<pwdId>+<shareFidToken>")
+            //    Baidu:      "<name>__<fsIdDigits>"
+            if (!trimmedId.startsWith("{")) {
+                String payload = trimmedId.contains("__")
+                        ? trimmedId.substring(trimmedId.lastIndexOf("__") + 2).trim()
+                        : trimmedId;
+                boolean isUc = lowerFlag.contains("uc") || lowerFlag.contains("优汐");
+                boolean isQuark = lowerFlag.contains("夸克") || lowerFlag.contains("夸父") || lowerFlag.contains("quark");
+                boolean isBaidu = lowerFlag.contains("百度") || lowerFlag.contains("千度") || lowerFlag.contains("嘟嘟") || lowerFlag.contains("baidu");
+
+                if ((isQuark || isUc) && payload.contains("+")) {
+                    String[] parts = payload.split("\\+");
+                    if (parts.length >= 3) {
+                        String fid = parts[0].trim();
+                        String pwdId = parts[1].trim();
+                        String shareFidToken = parts[2].trim();
+                        String passcode = parts.length >= 4 ? parts[3].trim() : "";
+                        if (!fid.isEmpty() && !pwdId.isEmpty() && !shareFidToken.isEmpty()) {
+                            if (isUc) {
+                                String ucCookie = lastUcCookie != null ? lastUcCookie : "";
+                                if (ucCookie.isEmpty()) {
+                                    ucCookie = new Application().getSharedPreferences("spUtils", 0).getString("uc_ck", "");
+                                    if (ucCookie == null) ucCookie = "";
+                                }
+                                if (!ucCookie.isEmpty()) {
+                                    String stoken = readPizazzCachedStoken(spider, true, pwdId);
+                                    String useFidToken = shareFidToken;
+                                    String[] resolved = null;
+                                    if (!stoken.isEmpty()) {
+                                        resolved = resolveUcShareDirectUrl(pwdId, stoken, fid, useFidToken, ucCookie);
+                                    }
+                                    if (resolved == null || resolved.length < 2 || resolved[0] == null || resolved[0].isEmpty()) {
+                                        String freshStoken = fetchShareStoken(true, pwdId, passcode, ucCookie);
+                                        if (!freshStoken.isEmpty()) {
+                                            String freshFidTok = findShareFidToken(true, pwdId, freshStoken, fid, parseCookieMap(ucCookie));
+                                            if (!freshFidTok.isEmpty()) {
+                                                useFidToken = freshFidTok;
+                                            }
+                                            resolved = resolveUcShareDirectUrl(pwdId, freshStoken, fid, useFidToken, ucCookie);
+                                        }
+                                    }
+                                    if (resolved != null && resolved.length >= 2 && resolved[0] != null && !resolved[0].isEmpty()) {
+                                        String mergedCookie = (resolved[1] != null && !resolved[1].isEmpty()) ? resolved[1] : ucCookie;
+                                        lastUcCookie = mergedCookie;
+                                        String streamMode = resolved.length >= 3 && resolved[2] != null ? resolved[2] : "pc";
+                                        JsonObject out = new JsonObject();
+                                        out.addProperty("parse", 0);
+                                        out.addProperty("jx", 0);
+                                        JsonObject hdr = new JsonObject();
+                                        if ("uctv".equals(streamMode)) {
+                                            out.addProperty("url", resolved[0]);
+                                            hdr.addProperty("User-Agent", "Mozilla/5.0 (Linux; U; Android 11; zh-cn; M2004J7AC Build/RKQ1.200826.002) AppleWebKit/533.1 (KHTML, like Gecko) Mobile Safari/533.1");
+                                        } else {
+                                            String proxiedUrl = registerRangeProxySession(resolved[0], mergedCookie, "https://drive.uc.cn/", UC_PC_UA);
+                                            if (proxiedUrl != null && !proxiedUrl.isEmpty()) {
+                                                out.addProperty("url", proxiedUrl);
+                                            } else {
+                                                out.addProperty("url", resolved[0]);
+                                                hdr.addProperty("Cookie", mergedCookie);
+                                                hdr.addProperty("User-Agent", UC_PC_UA);
+                                                hdr.addProperty("Referer", "https://drive.uc.cn/");
+                                            }
+                                        }
+                                        out.add("header", hdr);
+                                        System.err.println("[UcDirect/Pizazz] Resolved (" + streamMode + ") for flag=" + flag);
+                                        return out.toString();
+                                    }
+                                }
+                            } else if (isQuark) {
+                                String qCookie = lastQuarkCookie != null ? lastQuarkCookie : "";
+                                if (qCookie.isEmpty()) {
+                                    qCookie = new Application().getSharedPreferences("spUtils", 0).getString("quark_ck", "");
+                                    if (qCookie == null) qCookie = "";
+                                }
+                                if (!qCookie.isEmpty()) {
+                                    String stoken = readPizazzCachedStoken(spider, false, pwdId);
+                                    String useFidToken = shareFidToken;
+                                    String[] resolved = null;
+                                    if (!stoken.isEmpty()) {
+                                        resolved = resolveQuarkShareDirectUrl(pwdId, stoken, fid, useFidToken, qCookie);
+                                    }
+                                    if (resolved == null || resolved.length < 2 || resolved[0] == null || resolved[0].isEmpty()) {
+                                        String freshStoken = fetchShareStoken(false, pwdId, passcode, qCookie);
+                                        if (!freshStoken.isEmpty()) {
+                                            String freshFidTok = findShareFidToken(false, pwdId, freshStoken, fid, parseCookieMap(qCookie));
+                                            if (!freshFidTok.isEmpty()) {
+                                                useFidToken = freshFidTok;
+                                            }
+                                            resolved = resolveQuarkShareDirectUrl(pwdId, freshStoken, fid, useFidToken, qCookie);
+                                        }
+                                    }
+                                    if (resolved != null && resolved.length >= 2 && resolved[0] != null && !resolved[0].isEmpty()) {
+                                        String mergedCookie = (resolved[1] != null && !resolved[1].isEmpty()) ? resolved[1] : qCookie;
+                                        lastQuarkCookie = mergedCookie;
+                                        JsonObject out = new JsonObject();
+                                        out.addProperty("parse", 0);
+                                        out.addProperty("jx", 0);
+                                        out.addProperty("url", resolved[0]);
+                                        JsonObject hdr = new JsonObject();
+                                        hdr.addProperty("Cookie", mergedCookie);
+                                        hdr.addProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch");
+                                        hdr.addProperty("Referer", "https://pan.quark.cn/");
+                                        out.add("header", hdr);
+                                        System.err.println("[QuarkDirect/Pizazz] Resolved direct stream for flag=" + flag);
+                                        return out.toString();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (isBaidu && payload.matches("\\d{6,}")) {
+                    String bdCookie = lastBaiduCookie != null ? lastBaiduCookie : "";
+                    String[] meta = !bdCookie.isEmpty() ? extractPizazzBaiduShareMeta(spider) : null;
+                    if (meta != null && meta.length >= 4) {
+                        String[] resolved = resolveBaiduShareDirectUrl(meta[0], meta[1], meta[2], payload, meta[3], bdCookie);
+                        if (resolved != null && resolved.length >= 2 && resolved[0] != null && !resolved[0].isEmpty()) {
+                            String bdMode = resolved.length >= 3 && resolved[2] != null ? resolved[2] : "pcs";
+                            JsonObject out = new JsonObject();
+                            out.addProperty("parse", 0);
+                            out.addProperty("jx", 0);
+                            out.addProperty("url", resolved[0]);
+                            JsonObject hdr = new JsonObject();
+                            if ("m3u8".equals(bdMode)) {
+                                hdr.addProperty("User-Agent", "netdisk;13.35.7;");
+                            } else {
+                                hdr.addProperty("Cookie", resolved[1]);
+                                hdr.addProperty("User-Agent", "netdisk;P2SP;3.0.10.22");
+                                hdr.addProperty("Referer", "https://pan.baidu.com/");
+                            }
+                            out.add("header", hdr);
+                            System.err.println("[BaiduDirect/Pizazz] Resolved (" + bdMode + ") for flag=" + flag);
+                            return out.toString();
+                        }
+                    }
+                }
+                return null;
+            }
+
+            // B) Fantaiying JSON format ("{...}")
+            JsonObject idObj = tryParseJsonObject(trimmedId);
             if (idObj == null) {
                 return null;
             }
-            String lowerFlag = flag == null ? "" : flag.toLowerCase();
             String idFlag = getJsonStr(idObj, "flag").toLowerCase();
             String combined = lowerFlag + " " + idFlag;
 
