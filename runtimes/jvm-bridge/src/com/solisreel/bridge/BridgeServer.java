@@ -69,13 +69,15 @@ public class BridgeServer {
             }
     );
     private static final Map<String, Integer> BAIDU_LATEST_DEMAND_IDX = new ConcurrentHashMap<>();
+    private static volatile String activeBaiduTokId = "";
+    private static final java.util.Set<String> BAIDU_DEMAND_INFLIGHT = ConcurrentHashMap.newKeySet();
     private static final java.util.concurrent.atomic.AtomicInteger BAIDU_ACTIVE_DEMANDS = new java.util.concurrent.atomic.AtomicInteger(0);
-    private static final java.util.concurrent.ExecutorService BAIDU_PREFETCH_POOL = Executors.newFixedThreadPool(1, r -> {
+    private static final java.util.concurrent.ExecutorService BAIDU_PREFETCH_POOL = Executors.newFixedThreadPool(2, r -> {
         Thread t = new Thread(r, "baidu-prefetch");
         t.setDaemon(true);
         return t;
     });
-    private static final java.util.concurrent.ExecutorService BAIDU_RANGE_POOL = Executors.newFixedThreadPool(24, r -> {
+    private static final java.util.concurrent.ExecutorService BAIDU_RANGE_POOL = Executors.newFixedThreadPool(32, r -> {
         Thread t = new Thread(r, "baidu-range");
         t.setDaemon(true);
         return t;
@@ -328,7 +330,12 @@ public class BridgeServer {
         synchronized (BAIDU_SEG_DATA) {
             java.util.concurrent.CompletableFuture<byte[]> existing = BAIDU_SEG_DATA.get(key);
             if (existing != null && !existing.isCompletedExceptionally()) {
-                if (!existing.isDone() || existing.getNow(null) != null) {
+                if (existing.isDone()) {
+                    if (existing.getNow(null) != null) {
+                        return existing;
+                    }
+                } else if (!highPriority || BAIDU_DEMAND_INFLIGHT.contains(key)) {
+                    // For highPriority demand requests, NEVER wait behind a queued background prefetch!
                     return existing;
                 }
             }
@@ -336,6 +343,7 @@ public class BridgeServer {
             if (highPriority) {
                 fut = new java.util.concurrent.CompletableFuture<>();
                 BAIDU_SEG_DATA.put(key, fut);
+                BAIDU_DEMAND_INFLIGHT.add(key);
                 new Thread(() -> {
                     BAIDU_ACTIVE_DEMANDS.incrementAndGet();
                     try {
@@ -346,21 +354,39 @@ public class BridgeServer {
                         BAIDU_SEG_DATA.remove(key);
                         fut.complete(null);
                     } finally {
+                        BAIDU_DEMAND_INFLIGHT.remove(key);
                         BAIDU_ACTIVE_DEMANDS.decrementAndGet();
                     }
                 }, "baidu-seg-demand-" + idx).start();
             } else {
                 fut = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
-                    // Yield to active demand play/seek so Baidu connection quota is never contended!
-                    for (int w = 0; w < 100 && BAIDU_ACTIVE_DEMANDS.get() > 0; w++) {
+                    // Abort immediately if user switched to another video!
+                    if (!tokId.equals(activeBaiduTokId)) {
+                        BAIDU_SEG_DATA.remove(key);
+                        return null;
+                    }
+                    // Yield briefly to active demand play/seek so Baidu connection quota is never contended
+                    for (int w = 0; w < 60 && BAIDU_ACTIVE_DEMANDS.get() > 0; w++) {
+                        if (!tokId.equals(activeBaiduTokId)) {
+                            BAIDU_SEG_DATA.remove(key);
+                            return null;
+                        }
                         try { Thread.sleep(50); } catch (InterruptedException ignored) { break; }
+                    }
+                    if (!tokId.equals(activeBaiduTokId)) {
+                        BAIDU_SEG_DATA.remove(key);
+                        return null;
                     }
                     Integer latest = BAIDU_LATEST_DEMAND_IDX.get(tokId);
                     if (latest != null && (idx < latest || idx > latest + 6)) {
                         BAIDU_SEG_DATA.remove(key);
                         return null;
                     }
-                    byte[] res = downloadBaiduSegBytes(segUrl, 8);
+                    // If a demand thread already took over this key while we were queued, skip!
+                    if (BAIDU_DEMAND_INFLIGHT.contains(key)) {
+                        return null;
+                    }
+                    byte[] res = downloadBaiduSegBytes(segUrl, 6);
                     if (res == null) {
                         BAIDU_SEG_DATA.remove(key);
                     }
@@ -517,9 +543,11 @@ public class BridgeServer {
             }
         }
         BAIDU_SEG_URLS.put(tokId, segUrls);
-        // Lightly warm first 2 segments using 6-thread Range in background
-        for (int i = 0; i < Math.min(2, segUrls.size()); i++) {
-            getOrFetchBaiduSeg(tokId, i, false);
+        activeBaiduTokId = tokId;
+        BAIDU_LATEST_DEMAND_IDX.put(tokId, 0);
+        // Pre-warm seg_0 on a dedicated demand thread so startup never queues behind old videos!
+        if (!segUrls.isEmpty()) {
+            getOrFetchBaiduSeg(tokId, 0, true);
         }
         return sb.toString();
     }
@@ -574,10 +602,11 @@ public class BridgeServer {
                     exchange.close();
                     return;
                 }
+                activeBaiduTokId = tokId;
                 BAIDU_LATEST_DEMAND_IDX.put(tokId, idx);
-                // Fetch demanded segment with 12-thread parallel Range (~0.8-1.2s for 4 MB 4K segment!)
+                // Fetch demanded segment with 8-thread parallel Range (~0.8-1.2s for 4 MB 4K segment!)
                 java.util.concurrent.CompletableFuture<byte[]> curFut = getOrFetchBaiduSeg(tokId, idx, true);
-                // Prefetch next 4 segments in background (3-worker pool x 6-thread Range)
+                // Prefetch next 4 segments in background
                 for (int ahead = 1; ahead <= 4; ahead++) {
                     getOrFetchBaiduSeg(tokId, idx + ahead, false);
                 }
