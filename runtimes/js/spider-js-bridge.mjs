@@ -1052,8 +1052,48 @@ async function tryLoadLxMusicSpider(localPath, code) {
     { type_id: '3779629', type_name: '新歌榜' },
     { type_id: '19723756', type_name: '飙升榜' },
     { type_id: '2884035', type_name: '原创榜' },
-    { type_id: 'classic', type_name: '经典金曲' },
+    { type_id: '5453912201', type_name: 'VIP爱听' },
+    { type_id: 'kw:classic', type_name: '经典怀旧' },
+    { type_id: 'kw:cantonese', type_name: '粤语金曲' },
+    { type_id: '991319590', type_name: '说唱榜' },
+    { type_id: '1978921795', type_name: '电音榜' },
+    { type_id: '5059642708', type_name: '古风榜' },
+    { type_id: '5059661515', type_name: '民谣榜' },
+    { type_id: '5059633707', type_name: '摇滚榜' },
+    { type_id: '71385702', type_name: 'ACG动漫' },
+    { type_id: '2809513713', type_name: '欧美热歌' },
+    { type_id: '745956260', type_name: '韩语榜' },
+    { type_id: '5059644681', type_name: '日语榜' },
+    { type_id: '60198', type_name: 'Billboard' },
+    { type_id: '71384707', type_name: '古典榜' },
+    { type_id: 'kw:ost', type_name: '影视原声' },
+    { type_id: 'kw:dj', type_name: '车载DJ' },
   ];
+
+  const KEYWORD_CATS = {
+    'kw:classic': '经典华语老歌',
+    'kw:cantonese': '经典粤语金曲',
+    'kw:ost': '影视原声主题曲',
+    'kw:dj': '车载DJ热歌',
+  };
+
+  const playlistCache = new Map();
+  const loadCategoryTracks = async (idStr) => {
+    const cached = playlistCache.get(idStr);
+    if (cached && Date.now() - cached.at < 10 * 60 * 1000) {
+      return cached.tracks;
+    }
+    let tracks = [];
+    if (KEYWORD_CATS[idStr]) {
+      tracks = await searchNeteaseTracks(KEYWORD_CATS[idStr], 60);
+    } else {
+      tracks = await fetchNeteasePlaylistTracks(idStr, 200);
+    }
+    if (tracks.length > 0) {
+      playlistCache.set(idStr, { at: Date.now(), tracks });
+    }
+    return tracks;
+  };
 
   const QUALITY_LABELS = {
     master: '母带无损',
@@ -1075,29 +1115,26 @@ async function tryLoadLxMusicSpider(localPath, code) {
     async homeContent() {
       let list = [];
       try {
-        const tracks = await fetchNeteasePlaylistTracks('3778678', 30);
-        list = tracks.map(rememberTrack);
+        const tracks = await loadCategoryTracks('3778678');
+        list = tracks.slice(0, 30).map(rememberTrack);
       } catch (_) {}
       return { class: CATEGORIES, list };
     },
     async categoryContent(tid, pg) {
       const page = Math.max(1, Number(pg || 1));
+      const pageSize = 30;
       const idStr = String(tid || '3778678');
-      let tracks = [];
+      let allTracks = [];
       try {
-        if (idStr === 'classic') {
-          tracks = await searchNeteaseTracks('经典华语金曲', 30);
-        } else {
-          tracks = await fetchNeteasePlaylistTracks(idStr, page * 30);
-          tracks = tracks.slice((page - 1) * 30, page * 30);
-        }
+        allTracks = await loadCategoryTracks(idStr);
       } catch (_) {}
+      const slice = allTracks.slice((page - 1) * pageSize, page * pageSize);
       return {
         page,
-        pagecount: 3,
-        limit: 30,
-        total: tracks.length,
-        list: tracks.map(rememberTrack),
+        pagecount: Math.max(1, Math.ceil(allTracks.length / pageSize)),
+        limit: pageSize,
+        total: allTracks.length,
+        list: slice.map(rememberTrack),
       };
     },
     async searchContent(wdOrParams) {
