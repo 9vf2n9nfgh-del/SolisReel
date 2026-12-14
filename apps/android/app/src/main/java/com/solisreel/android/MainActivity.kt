@@ -3583,8 +3583,8 @@ fun Media3PlayerOverlay(
     val playerScope = rememberCoroutineScope()
     var incognitoPlay by remember { mutableStateOf(false) }
     var reloadNonce by remember { mutableIntStateOf(0) }
-    var videoWidth by remember { mutableIntStateOf(0) }
-    var videoHeight by remember { mutableIntStateOf(0) }
+    var videoWidth by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableIntStateOf(0) }
+    var videoHeight by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableIntStateOf(0) }
     var resolvedUrl by remember { mutableStateOf<String?>(null) }
     var resolvedHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var resolving by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableStateOf(true) }
@@ -3956,6 +3956,36 @@ fun Media3PlayerOverlay(
                             2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                             else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                         }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // 1.5 纯音频/音乐线路自动视觉覆盖层（高斯模糊海报 + 旋转黑胶 + 同步滚动歌词，有视频帧时自动隐藏）
+            val currentEpName = session.episodes.getOrNull(session.currentIndex)?.name.orEmpty()
+            val effectivePlayUrl = resolvedUrl ?: session.directUrl
+            val likelyAudioRoute = remember(session.sourceKey, session.routeName, session.title, currentEpName, effectivePlayUrl, session.isLive) {
+                !session.isLive && isLikelyAndroidAudioRoute(
+                    sourceKey = session.sourceKey,
+                    routeName = session.routeName,
+                    title = session.title,
+                    episodeName = currentEpName,
+                    url = effectivePlayUrl
+                )
+            }
+            val hasVideoFrame = videoWidth > 0 && videoHeight > 0
+            val detectedPureAudio = !session.isLive && !hasVideoFrame && durationMs > 5_000L && currentPosMs > 300L
+            val showAudioVisual = !resolving && !hasVideoFrame && (likelyAudioRoute || detectedPureAudio)
+            if (showAudioVisual) {
+                MusicVisualOverlay(
+                    vodName = session.title,
+                    episodeName = currentEpName,
+                    fallbackPoster = session.poster,
+                    currentPosMs = currentPosMs,
+                    isPlaying = isPlaying,
+                    onSeekTo = { targetMs ->
+                        exoPlayer.seekTo(targetMs)
+                        currentPosMs = targetMs
                     },
                     modifier = Modifier.fillMaxSize()
                 )

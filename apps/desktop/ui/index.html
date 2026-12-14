@@ -273,6 +273,28 @@
           <!-- 中间主区：原生视频舞台 + 右侧默认收起抽屉 -->
           <div class="player-middle-row">
             <div id="player-video-canvas" class="player-video-canvas">
+              <div id="music-visual-stage" class="music-visual-stage hidden">
+                <div id="music-visual-bg" class="music-visual-bg"></div>
+                <div class="music-visual-scrim"></div>
+                <div class="music-visual-content">
+                  <div class="music-visual-left">
+                    <div id="music-disc-wrap" class="music-disc-wrap">
+                      <img id="music-poster-img" class="music-poster-img" alt="专辑封面" />
+                      <div class="music-disc-center"></div>
+                    </div>
+                    <div class="music-meta">
+                      <div id="music-song-title" class="music-song-title">--</div>
+                      <div id="music-song-artist" class="music-song-artist">--</div>
+                      <div id="music-song-badge" class="music-song-badge">音频模式</div>
+                    </div>
+                  </div>
+                  <div class="music-visual-right">
+                    <div id="music-lyrics-scroll" class="music-lyrics-scroll">
+                      <div class="music-lyric-placeholder">正在匹配歌词与专辑海报...</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
               <div id="standalone-placeholder" class="standalone-placeholder hidden">
                 <div class="standalone-card glass-card">
                   <h3>独立原生窗口播放中</h3>

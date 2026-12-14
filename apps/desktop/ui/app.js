@@ -543,6 +543,7 @@ async function enterPlayerVisualMode() {
 
 function exitPlayerVisualMode() {
   clearPlayerHudTimer();
+  exitMusicVisualMode();
   document.body.classList.remove('player-embedded-active', 'player-clean-hud', 'player-hud-hidden');
   stopTelemetryPolling();
   invoke('player_set_viewport', { x: 0, y: 0, w: 1, h: 1, visible: false, hudVisible: true }).catch(() => {}); invoke('window_set_fullscreen', { fullscreen: false }).catch(() => {}); if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); } document.body.style.cursor = ''; document.documentElement.style.cursor = '';
@@ -620,7 +621,7 @@ function syncViewportToNative() {
   const y = Math.round(rect.top * dpr);
   const w = Math.max(1, Math.round(rect.width * dpr));
   const h = Math.max(1, Math.round(rect.height * dpr));
-  const visible = !isPlayerStatusOverlayVisible() && rect.width > 2 && rect.height > 2;
+  const visible = !isPlayerStatusOverlayVisible() && !state.audioVisualMode && rect.width > 2 && rect.height > 2;
   const hudVisible = visible
     && !document.body.classList.contains('player-hud-hidden')
     && !document.body.classList.contains('player-clean-hud');
@@ -2727,6 +2728,12 @@ async function startPlayback(req, episodeList = []) {
     if (playRes && (playRes.effective_url || playRes.stream_url || playRes.relay_url)) {
       state.playerContext.relayUrl = playRes.effective_url || playRes.stream_url || playRes.relay_url;
     }
+    const resolvedUrl = state.playerContext.relayUrl || req.url || '';
+    if (isLikelyAudioRoute(req, resolvedUrl)) {
+      enterMusicVisualMode(req);
+    } else {
+      exitMusicVisualMode();
+    }
     void refreshLibrary().then(() => renderHeroBanner()).catch(() => {});
     renderHeroBanner();
   } catch (err) {
@@ -3044,7 +3051,9 @@ $('btn-bar-play').textContent = t.paused ? '播放' : '暂停';
   syncTrackSelect('drawer-sub-select', t.subtitle_tracks, '字幕', t.current_sid, true);
 
   // 直播流禁止自动跳台；点播需确认已真正进入活跃播放或缓冲窗口已过后再响应片尾跳过/EOF连播
-  updatePlayerStatusFromTelemetry(t); const isLive = state.playerContext?.req?.source_id === 'live';
+  updatePlayerStatusFromTelemetry(t);
+  updateMusicVisualFromTelemetry(t);
+  const isLive = state.playerContext?.req?.source_id === 'live';
   if (!t.eof && (t.playing || t.time_pos > 0.5 || t.video_width > 0)) {
     state.playbackSeenActive = true;
   }
@@ -6327,3 +6336,183 @@ function openSpiderActionDialog(sourceId, fallbackTitle, initialDialog, initialT
       .catch(() => {});
   }, true);
 })();
+
+// =========================================================
+// 自动音频线路识别 + 高清专辑海报 + 同步滚动 LRC 歌词视觉模式
+// =========================================================
+const AUDIO_EXT_RE = /\.(mp3|flac|m4a|aac|wav|ogg|ape|wma)(?:$|[?#&])/i;
+const AUDIO_HINT_RE = /(音乐|易听|酷我|网易云|qq音乐|酷狗|听书|有声|电台|戏曲|评书|相声|dj|music|audio)/i;
+const VIDEO_OVERRIDE_RE = /(mv|演唱会|现场版视频|4k|1080p|蓝光|mkv|mp4)/i;
+
+function isLikelyAudioRoute(req, resolvedUrl = '') {
+  if (!req || req.source_id === 'live') return false;
+  const url = String(resolvedUrl || req.url || '');
+  const metaText = `${req.source_name || ''} ${req.route_name || ''} ${req.vod_name || ''} ${req.episode_name || ''}`;
+  if (AUDIO_EXT_RE.test(url)) return true;
+  if (VIDEO_OVERRIDE_RE.test(`${req.route_name || ''} ${req.episode_name || ''}`)) return false;
+  return AUDIO_HINT_RE.test(`${req.source_name || ''} ${req.route_name || ''}`);
+}
+
+function setMusicPoster(url) {
+  const posterImg = $('music-poster-img');
+  const bgEl = $('music-visual-bg');
+  const raw = String(url || '').trim();
+  const safeSrc = raw ? (typeof imgProxyUrl === 'function' ? imgProxyUrl(raw) : raw) : '';
+  if (posterImg) {
+    if (safeSrc) {
+      posterImg.src = safeSrc;
+      posterImg.style.visibility = 'visible';
+    } else {
+      posterImg.removeAttribute('src');
+      posterImg.style.visibility = 'hidden';
+    }
+  }
+  if (bgEl) {
+    bgEl.style.backgroundImage = safeSrc ? `url("${safeSrc.replace(/"/g, '%22')}")` : 'none';
+  }
+}
+
+function renderMusicLyrics(lyrics, emptyMsg = '纯音乐 / 暂无匹配歌词，尽情聆听') {
+  const box = $('music-lyrics-scroll');
+  if (!box) return;
+  state.musicLyrics = Array.isArray(lyrics) ? lyrics : [];
+  state.musicActiveLyricIdx = -1;
+  box.innerHTML = '';
+  if (!state.musicLyrics.length) {
+    const ph = document.createElement('div');
+    ph.className = 'music-lyric-placeholder';
+    ph.textContent = emptyMsg;
+    box.appendChild(ph);
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  state.musicLyrics.forEach((line, idx) => {
+    const row = document.createElement('div');
+    row.className = 'music-lyric-line';
+    row.dataset.idx = String(idx);
+    row.textContent = line.text || '';
+    if (line.translation) {
+      const tr = document.createElement('div');
+      tr.className = 'music-lyric-trans';
+      tr.textContent = line.translation;
+      row.appendChild(tr);
+    }
+    row.addEventListener('click', () => {
+      if (typeof line.time_secs === 'number' && Number.isFinite(line.time_secs)) {
+        invoke('player_seek', { position: line.time_secs }).catch(() => {});
+      }
+    });
+    frag.appendChild(row);
+  });
+  box.appendChild(frag);
+}
+
+function enterMusicVisualMode(req) {
+  if (!req) return;
+  const token = `${req.source_id || ''}:${req.vod_id || ''}:${req.episode_index || 0}:${req.episode_name || ''}`;
+  const alreadySame = state.audioVisualMode && state.musicVisualToken === token;
+  state.audioVisualMode = true;
+  state.musicVisualToken = token;
+  const stage = $('music-visual-stage');
+  if (stage) stage.classList.remove('hidden');
+  syncViewportToNative();
+  if (alreadySame) return;
+
+  const titleEl = $('music-song-title');
+  const artistEl = $('music-song-artist');
+  const badgeEl = $('music-song-badge');
+  if (titleEl) titleEl.textContent = req.episode_name || req.vod_name || '正在播放音频';
+  if (artistEl) artistEl.textContent = req.vod_name || req.source_name || '';
+  if (badgeEl) badgeEl.textContent = '音频模式 · 匹配歌词中';
+  setMusicPoster(req.vod_pic || '');
+  renderMusicLyrics([], '正在匹配专辑海报与同步歌词...');
+
+  const fetchSeq = (state.musicFetchSeq = (state.musicFetchSeq || 0) + 1);
+  invoke('player_fetch_music_visuals', {
+    vodName: req.vod_name || '',
+    episodeName: req.episode_name || '',
+    fallbackPoster: req.vod_pic || '',
+  })
+    .then((res) => {
+      if (fetchSeq !== state.musicFetchSeq || !state.audioVisualMode || !res) return;
+      if (titleEl && res.song_name) titleEl.textContent = res.song_name;
+      if (artistEl) {
+        const meta = [res.artist, res.album].filter(Boolean).join(' · ');
+        artistEl.textContent = meta || req.vod_name || '';
+      }
+      if (res.poster_url) setMusicPoster(res.poster_url);
+      if (badgeEl) {
+        badgeEl.textContent =
+          res.lyrics && res.lyrics.length
+            ? `音频模式 · ${res.source === 'netease' ? '网易云歌词' : '同步歌词'}`
+            : '音频模式 · 纯音乐';
+      }
+      renderMusicLyrics(res.lyrics || []);
+    })
+    .catch(() => {
+      if (fetchSeq !== state.musicFetchSeq || !state.audioVisualMode) return;
+      if (badgeEl) badgeEl.textContent = '音频模式';
+      renderMusicLyrics([], '暂无在线歌词，尽情聆听');
+    });
+}
+
+function exitMusicVisualMode() {
+  const wasActive = Boolean(state.audioVisualMode);
+  state.audioVisualMode = false;
+  state.musicVisualToken = '';
+  state.musicLyrics = [];
+  state.musicActiveLyricIdx = -1;
+  const stage = $('music-visual-stage');
+  if (stage) stage.classList.add('hidden');
+  if (wasActive && state.currentView === 'player') {
+    syncViewportToNative();
+  }
+}
+
+function updateMusicVisualFromTelemetry(t) {
+  if (!t || state.currentView !== 'player') return;
+  const hasVideo = Number(t.video_width || 0) > 0 && Number(t.video_height || 0) > 0;
+  if (hasVideo) {
+    if (state.audioVisualMode) exitMusicVisualMode();
+    return;
+  }
+  const req = state.playerContext?.req;
+  const isPureAudioTrack =
+    !hasVideo &&
+    !String(t.video_codec || '').trim() &&
+    Number(t.duration || 0) > 5 &&
+    Number(t.time_pos || 0) > 0.3 &&
+    req &&
+    req.source_id !== 'live';
+  if (isPureAudioTrack && !state.audioVisualMode) {
+    enterMusicVisualMode(req);
+  }
+  if (!state.audioVisualMode) return;
+
+  const disc = $('music-disc-wrap');
+  if (disc) disc.classList.toggle('paused', Boolean(t.paused));
+
+  const lyrics = state.musicLyrics;
+  if (!lyrics || !lyrics.length) return;
+  const pos = Number(t.time_pos || 0) + 0.15;
+  let activeIdx = -1;
+  for (let i = 0; i < lyrics.length; i++) {
+    if (lyrics[i].time_secs <= pos) activeIdx = i;
+    else break;
+  }
+  if (activeIdx !== state.musicActiveLyricIdx) {
+    const box = $('music-lyrics-scroll');
+    if (box) {
+      const prev = box.querySelector('.music-lyric-line.active');
+      if (prev) prev.classList.remove('active');
+      if (activeIdx >= 0) {
+        const cur = box.querySelector(`.music-lyric-line[data-idx="${activeIdx}"]`);
+        if (cur) {
+          cur.classList.add('active');
+          cur.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }
+    }
+    state.musicActiveLyricIdx = activeIdx;
+  }
+}

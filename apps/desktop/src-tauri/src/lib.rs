@@ -1075,6 +1075,23 @@ async fn player_load_external_subtitle(
 }
 
 #[tauri::command]
+async fn player_fetch_music_visuals(
+    state: State<'_, AppState>,
+    vod_name: String,
+    episode_name: Option<String>,
+    fallback_poster: Option<String>,
+) -> Result<solis_core::media_extras::MusicVisualResult, String> {
+    let res = solis_core::media_extras::fetch_music_visuals(
+        &state.core.client,
+        &vod_name,
+        episode_name.as_deref().unwrap_or(""),
+        fallback_poster.as_deref().unwrap_or(""),
+    )
+    .await;
+    Ok(res)
+}
+
+#[tauri::command]
 async fn player_fetch_danmaku(
     state: State<'_, AppState>,
     danmaku_url: Option<String>,
@@ -3838,6 +3855,7 @@ sync_all_drive_cookies_to_desktop_disk(data_dir, &startup_cookies);
             open_in_external_player,
             open_in_external_downloader,
             player_fetch_danmaku,
+            player_fetch_music_visuals,
             subtitle_search_online,
             subtitle_download_and_load,
             dlna_discover,

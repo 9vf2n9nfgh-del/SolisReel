@@ -717,6 +717,374 @@ pub async fn dlna_cast(
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LyricLine {
+    pub time_secs: f64,
+    pub text: String,
+    pub translation: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicVisualResult {
+    pub song_name: String,
+    pub artist: String,
+    pub album: String,
+    pub poster_url: String,
+    pub source: String,
+    pub lyrics: Vec<LyricLine>,
+}
+
+fn clean_music_token(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    // 去掉常见音频文件后缀
+    for ext in [".flac", ".mp3", ".m4a", ".wav", ".aac", ".ogg", ".ape", ".wma"] {
+        if s.to_ascii_lowercase().ends_with(ext) {
+            let keep = s.len().saturating_sub(ext.len());
+            s.truncate(keep);
+        }
+    }
+    // 去掉 [无损] / 【FLAC】 / [SQ] 等中括号音质标签
+    let mut out = String::with_capacity(s.len());
+    let mut depth_sq = 0usize;
+    let mut depth_cn = 0usize;
+    for ch in s.chars() {
+        match ch {
+            '[' => depth_sq += 1,
+            ']' => depth_sq = depth_sq.saturating_sub(1),
+            '【' => depth_cn += 1,
+            '】' => depth_cn = depth_cn.saturating_sub(1),
+            _ if depth_sq == 0 && depth_cn == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    let mut cleaned = out.trim().to_string();
+    // 去掉开头序号，如 "01." / "1、" / "02 "
+    if let Some(idx) = cleaned.find(|c: char| !c.is_ascii_digit()) {
+        if idx > 0 && idx <= 3 {
+            let rest = &cleaned[idx..];
+            if let Some(stripped) = rest
+                .strip_prefix('.')
+                .or_else(|| rest.strip_prefix('、'))
+                .or_else(|| rest.strip_prefix(' '))
+            {
+                let t = stripped.trim();
+                if !t.is_empty() {
+                    cleaned = t.to_string();
+                }
+            }
+        }
+    }
+    cleaned
+}
+
+fn clean_artist_from_vod(vod_name: &str) -> String {
+    let mut s = clean_music_token(vod_name);
+    for suffix in [
+        "热门歌曲",
+        "精选歌曲",
+        "经典歌曲",
+        "代表作",
+        "歌单",
+        "专辑",
+        "音乐",
+        "合集",
+        "全集",
+        "金曲",
+        "单曲",
+    ] {
+        if let Some(head) = s.strip_suffix(suffix) {
+            let t = head.trim();
+            if !t.is_empty() {
+                s = t.to_string();
+            }
+        }
+    }
+    s
+}
+
+/// 从剧名（歌手/歌单）与集名（单曲名）中智能提取 (歌名, 歌手)
+pub fn extract_song_and_artist(vod_name: &str, episode_name: &str) -> (String, String) {
+    let ep = clean_music_token(episode_name);
+    let vod_artist = clean_artist_from_vod(vod_name);
+    let source = if !ep.is_empty() { ep } else { clean_music_token(vod_name) };
+    // 优先按 " - " / "－" / "—" 拆分
+    for sep in [" - ", " － ", " — ", "-", "－", "—"] {
+        if let Some((left, right)) = source.split_once(sep) {
+            let l = left.trim();
+            let r = right.trim();
+            if !l.is_empty() && !r.is_empty() {
+                // 如果左侧和 vod_artist 一致或包含，说明格式是 "歌手 - 歌名"
+                if !vod_artist.is_empty()
+                    && (l.eq_ignore_ascii_case(&vod_artist)
+                        || vod_artist.contains(l)
+                        || l.contains(&vod_artist))
+                {
+                    return (r.to_string(), l.to_string());
+                }
+                // 如果右侧和 vod_artist 一致，说明格式是 "歌名 - 歌手"
+                if !vod_artist.is_empty()
+                    && (r.eq_ignore_ascii_case(&vod_artist)
+                        || vod_artist.contains(r)
+                        || r.contains(&vod_artist))
+                {
+                    return (l.to_string(), r.to_string());
+                }
+                // 常见中文音乐源默认 "歌手 - 歌名"（如 "徐佳莹 - 一样的月光"）
+                return (r.to_string(), l.to_string());
+            }
+        }
+    }
+    (source, vod_artist)
+}
+
+fn parse_lrc_timestamp(tag: &str) -> Option<f64> {
+    let (min_s, sec_s) = tag.split_once(':')?;
+    let mins: f64 = min_s.trim().parse().ok()?;
+    let secs: f64 = sec_s.trim().parse().ok()?;
+    if mins < 0.0 || secs < 0.0 || secs >= 60.0 {
+        return None;
+    }
+    Some(mins * 60.0 + secs)
+}
+
+fn parse_single_lrc(raw: &str) -> Vec<(f64, String)> {
+    let mut rows = Vec::new();
+    for line in raw.lines() {
+        let mut rest = line.trim();
+        let mut times = Vec::new();
+        while rest.starts_with('[') {
+            let Some(end) = rest.find(']') else { break };
+            let tag = &rest[1..end];
+            if let Some(t) = parse_lrc_timestamp(tag) {
+                times.push(t);
+            }
+            rest = rest[end + 1..].trim_start();
+        }
+        let text = rest.trim();
+        if times.is_empty() || text.is_empty() {
+            continue;
+        }
+        for t in times {
+            rows.push((t, text.to_string()));
+        }
+    }
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows
+}
+
+/// 解析标准 LRC 歌词（可选合并中文翻译歌词）
+pub fn parse_lrc_lines(lrc_raw: &str, tlyric_raw: Option<&str>) -> Vec<LyricLine> {
+    let main_rows = parse_single_lrc(lrc_raw);
+    if main_rows.is_empty() {
+        return Vec::new();
+    }
+    let trans_rows = tlyric_raw.map(parse_single_lrc).unwrap_or_default();
+    main_rows
+        .into_iter()
+        .map(|(t, text)| {
+            let translation = trans_rows
+                .iter()
+                .find(|(tt, _)| (tt - t).abs() <= 0.35)
+                .map(|(_, s)| s.clone())
+                .filter(|s| s != &text);
+            LyricLine {
+                time_secs: t,
+                text,
+                translation,
+            }
+        })
+        .collect()
+}
+
+/// 自动匹配音频曲目的高清专辑封面与逐句 LRC 歌词（网易云公开 API 优先，LrcLib 兜底）
+pub async fn fetch_music_visuals(
+    client: &Client,
+    vod_name: &str,
+    episode_name: &str,
+    fallback_poster: &str,
+) -> MusicVisualResult {
+    let (song_name, artist) = extract_song_and_artist(vod_name, episode_name);
+    let mut result = MusicVisualResult {
+        song_name: song_name.clone(),
+        artist: artist.clone(),
+        album: String::new(),
+        poster_url: fallback_poster.trim().to_string(),
+        source: "fallback".to_string(),
+        lyrics: Vec::new(),
+    };
+
+    let query = if !artist.is_empty() && !song_name.is_empty() && artist != song_name {
+        format!("{artist} {song_name}")
+    } else if !song_name.is_empty() {
+        song_name.clone()
+    } else {
+        artist.clone()
+    };
+    if query.trim().is_empty() {
+        return result;
+    }
+
+    let encoded_q: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+    let ne_search_url =
+        format!("https://music.163.com/api/search/get?s={encoded_q}&type=1&limit=5");
+
+    // 1. 网易云音乐公开接口（国内直连秒回）
+    if let Ok(resp) = client
+        .get(&ne_search_url)
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+        .header("Referer", "https://music.163.com/")
+        .timeout(Duration::from_secs(6))
+        .send()
+        .await
+    {
+        if let Ok(json) = resp.json::<serde_json::Value>().await {
+            if let Some(songs) = json
+                .get("result")
+                .and_then(|r| r.get("songs"))
+                .and_then(|s| s.as_array())
+            {
+                let chosen = songs
+                    .iter()
+                    .find(|s| {
+                        let s_name = s.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        let s_artists: String = s
+                            .get("artists")
+                            .and_then(|a| a.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|x| x.get("name").and_then(|v| v.as_str()))
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            })
+                            .unwrap_or_default();
+                        !song_name.is_empty()
+                            && s_name.to_ascii_lowercase().contains(&song_name.to_ascii_lowercase())
+                            && (artist.is_empty()
+                                || s_artists.to_ascii_lowercase().contains(&artist.to_ascii_lowercase()))
+                    })
+                    .or_else(|| songs.first());
+
+                if let Some(song) = chosen {
+                    if let Some(sid) = song.get("id").and_then(|v| v.as_i64()) {
+                        if let Some(n) = song.get("name").and_then(|v| v.as_str()) {
+                            if !n.trim().is_empty() {
+                                result.song_name = n.trim().to_string();
+                            }
+                        }
+                        let art_joined = song
+                            .get("artists")
+                            .and_then(|a| a.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|x| x.get("name").and_then(|v| v.as_str()))
+                                    .collect::<Vec<_>>()
+                                    .join(" / ")
+                            })
+                            .unwrap_or_default();
+                        if !art_joined.is_empty() {
+                            result.artist = art_joined;
+                        }
+                        if let Some(alb) = song
+                            .get("album")
+                            .and_then(|a| a.get("name"))
+                            .and_then(|v| v.as_str())
+                        {
+                            result.album = alb.trim().to_string();
+                        }
+
+                        // 并发拉取单曲高清封面与 LRC 歌词
+                        let detail_url =
+                            format!("https://music.163.com/api/song/detail/?ids=[{sid}]");
+                        let lyric_url = format!(
+                            "https://music.163.com/api/song/lyric?id={sid}&lv=1&tv=1"
+                        );
+                        let (detail_res, lyric_res) = tokio::join!(
+                            client
+                                .get(&detail_url)
+                                .header("User-Agent", "Mozilla/5.0")
+                                .header("Referer", "https://music.163.com/")
+                                .timeout(Duration::from_secs(5))
+                                .send(),
+                            client
+                                .get(&lyric_url)
+                                .header("User-Agent", "Mozilla/5.0")
+                                .header("Referer", "https://music.163.com/")
+                                .timeout(Duration::from_secs(5))
+                                .send()
+                        );
+
+                        if let Ok(dr) = detail_res {
+                            if let Ok(dj) = dr.json::<serde_json::Value>().await {
+                                if let Some(pic) = dj
+                                    .get("songs")
+                                    .and_then(|s| s.as_array())
+                                    .and_then(|arr| arr.first())
+                                    .and_then(|s| s.get("album"))
+                                    .and_then(|a| a.get("picUrl"))
+                                    .and_then(|v| v.as_str())
+                                {
+                                    let p = pic.trim().replace("http://", "https://");
+                                    if !p.is_empty() {
+                                        result.poster_url = p;
+                                    }
+                                }
+                            }
+                        }
+
+                        if let Ok(lr) = lyric_res {
+                            if let Ok(lj) = lr.json::<serde_json::Value>().await {
+                                let lrc = lj
+                                    .get("lrc")
+                                    .and_then(|v| v.get("lyric"))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                let tlyric = lj
+                                    .get("tlyric")
+                                    .and_then(|v| v.get("lyric"))
+                                    .and_then(|v| v.as_str());
+                                let parsed = parse_lrc_lines(lrc, tlyric);
+                                if !parsed.is_empty() {
+                                    result.lyrics = parsed;
+                                    result.source = "netease".to_string();
+                                    return result;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. LrcLib 公开歌词兜底
+    let lrclib_url = format!("https://lrclib.net/api/search?q={encoded_q}");
+    if let Ok(resp) = client
+        .get(&lrclib_url)
+        .header("User-Agent", "SolisReel/0.1 (https://github.com/zxb691222238/SolisReel)")
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+    {
+        if let Ok(arr) = resp.json::<Vec<serde_json::Value>>().await {
+            if let Some(best) = arr.iter().find(|item| {
+                item.get("syncedLyrics")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.trim().is_empty())
+            }) {
+                if let Some(synced) = best.get("syncedLyrics").and_then(|v| v.as_str()) {
+                    let parsed = parse_lrc_lines(synced, None);
+                    if !parsed.is_empty() {
+                        result.lyrics = parsed;
+                        result.source = "lrclib".to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
