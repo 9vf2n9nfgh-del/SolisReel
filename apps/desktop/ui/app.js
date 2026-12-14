@@ -6491,6 +6491,12 @@ function updateMusicVisualFromTelemetry(t) {
 
   const disc = $('music-disc-wrap');
   if (disc) disc.classList.toggle('paused', Boolean(t.paused));
+  const iconPause = $('music-icon-pause');
+  const iconPlay = $('music-icon-play');
+  if (iconPause && iconPlay) {
+    iconPause.classList.toggle('hidden', Boolean(t.paused));
+    iconPlay.classList.toggle('hidden', !Boolean(t.paused));
+  }
 
   const lyrics = state.musicLyrics;
   if (!lyrics || !lyrics.length) return;
@@ -6516,3 +6522,20 @@ function updateMusicVisualFromTelemetry(t) {
     state.musicActiveLyricIdx = activeIdx;
   }
 }
+
+(() => {
+  $('music-btn-prev')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (typeof playPrevEpisode === 'function') playPrevEpisode();
+    else $('btn-prev-ep')?.click();
+  });
+  $('music-btn-toggle')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    invoke('player_toggle_pause').catch(() => {});
+  });
+  $('music-btn-next')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (typeof playNextEpisode === 'function') playNextEpisode();
+    else $('btn-next-ep')?.click();
+  });
+})();

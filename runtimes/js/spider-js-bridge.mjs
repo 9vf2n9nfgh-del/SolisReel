@@ -1226,10 +1226,11 @@ async function tryLoadLxMusicSpider(localPath, code) {
   const hasPlatform = (p) => supportedSet.size === 0 || supportedSet.has(p);
 
   const trackCache = new Map();
-  const rememberTrack = (t) => {
+  const listTracksMap = new Map();
+  const rememberTrack = (t, listKey = '') => {
     const plat = t.platform || 'wy';
     const fullId = `lx_${plat}_${t.id}`;
-    trackCache.set(fullId, { ...t, platform: plat });
+    trackCache.set(fullId, { ...t, platform: plat, _listKey: listKey });
     const tag = PLATFORM_TAG[plat] || plat.toUpperCase();
     return {
       vod_id: fullId,
@@ -1325,7 +1326,8 @@ async function tryLoadLxMusicSpider(localPath, code) {
       try {
         const defaultTid = hasPlatform('wy') ? 'wy:3778678' : (CATEGORIES[0]?.type_id || 'wy:3778678');
         const tracks = await loadCategoryTracks(defaultTid);
-        list = tracks.slice(0, 30).map(rememberTrack);
+        listTracksMap.set(defaultTid, tracks);
+        list = tracks.slice(0, 30).map((t) => rememberTrack(t, defaultTid));
       } catch (_) {}
       return { class: CATEGORIES, list };
     },
@@ -1336,6 +1338,7 @@ async function tryLoadLxMusicSpider(localPath, code) {
       let allTracks = [];
       try {
         allTracks = await loadCategoryTracks(idStr);
+        listTracksMap.set(idStr, allTracks);
       } catch (_) {}
       const slice = allTracks.slice((page - 1) * pageSize, page * pageSize);
       return {
@@ -1343,7 +1346,7 @@ async function tryLoadLxMusicSpider(localPath, code) {
         pagecount: Math.max(1, Math.ceil(allTracks.length / pageSize)),
         limit: pageSize,
         total: allTracks.length,
-        list: slice.map(rememberTrack),
+        list: slice.map((t) => rememberTrack(t, idStr)),
       };
     },
     async searchContent(wdOrParams) {
@@ -1365,7 +1368,9 @@ async function tryLoadLxMusicSpider(localPath, code) {
           if (arr[i]) merged.push(arr[i]);
         }
       }
-      return { list: merged.map(rememberTrack) };
+      const skey = `search:${wd}`;
+      listTracksMap.set(skey, merged);
+      return { list: merged.map((t) => rememberTrack(t, skey)) };
     },
     async detailContent(idsArg) {
       const rawId = Array.isArray(idsArg) ? String(idsArg[0] || '') : String(idsArg || '');
@@ -1399,29 +1404,51 @@ async function tryLoadLxMusicSpider(localPath, code) {
       if (!t) {
         t = { platform: plat, id: songId, name: songId, singer: '', albumName: '', pic: '', interval: '' };
       }
+
+      // 组装整张榜单/歌单连播队列：将当前点击曲目排在第 1 首，同榜单其余歌曲紧随其后（最多 80 首），方便上一曲/下一曲连续播放
+      const listKey = t._listKey || '';
+      const rawQueue = (listKey && listTracksMap.get(listKey)) || [];
+      const queue = [t];
+      const seenIds = new Set([`${plat}:${t.id}`]);
+      for (const item of rawQueue) {
+        const ip = item.platform || plat;
+        const k = `${ip}:${item.id}`;
+        if (!seenIds.has(k)) {
+          seenIds.add(k);
+          queue.push({ ...item, platform: ip });
+          if (queue.length >= 80) break;
+        }
+      }
+
       const qualities = getAvailableQualities(plat);
       const platLabel = PLATFORM_TAG[plat] || plat.toUpperCase();
-      const epDisplay = t.singer ? `${t.singer} - ${t.name}` : t.name;
+      const sanitizeEp = (s) => String(s || '').replace(/[$#]/g, ' ').trim();
       const playFrom = qualities.map((q) => `音乐·${platLabel}·${QUALITY_LABELS[q] || q}`).join('$$$');
       const playUrl = qualities
         .map((q) => {
-          const musicInfo = {
-            id: t.id,
-            songmid: t.songmid || t.id,
-            name: t.name,
-            singer: t.singer,
-            albumName: t.albumName,
-            interval: t.interval,
-          };
-          if (t.hash) musicInfo.hash = t.hash;
-          if (t.albumId) musicInfo.albumId = t.albumId;
-          if (t._types) musicInfo._types = t._types;
-          const payload = Buffer.from(JSON.stringify({
-            source: plat,
-            quality: q,
-            musicInfo,
-          }), 'utf8').toString('base64url');
-          return `${epDisplay}$lxplay://${payload}`;
+          return queue
+            .map((item) => {
+              const itemPlat = item.platform || plat;
+              const epDisplay = sanitizeEp(item.singer ? `${item.singer} - ${item.name}` : item.name);
+              const musicInfo = {
+                id: item.id,
+                songmid: item.songmid || item.id,
+                name: item.name,
+                singer: item.singer,
+                albumName: item.albumName,
+                interval: item.interval,
+              };
+              if (item.hash) musicInfo.hash = item.hash;
+              if (item.albumId) musicInfo.albumId = item.albumId;
+              if (item._types) musicInfo._types = item._types;
+              const payload = Buffer.from(JSON.stringify({
+                source: itemPlat,
+                quality: q,
+                musicInfo,
+              }), 'utf8').toString('base64url');
+              return `${epDisplay}$lxplay://${payload}`;
+            })
+            .join('#');
         })
         .join('$$$');
 
@@ -1430,8 +1457,8 @@ async function tryLoadLxMusicSpider(localPath, code) {
           vod_id: rawId,
           vod_name: t.singer ? `${t.singer} - ${t.name}` : t.name,
           vod_pic: t.pic,
-          vod_remarks: `[${platLabel}] ${t.albumName || meta.name}`,
-          vod_content: `${meta.name} ${meta.version} · [${platLabel}音乐] ${t.singer || '未知歌手'}《${t.name}》${t.albumName ? `（专辑：${t.albumName}）` : ''}`,
+          vod_remarks: `[${platLabel}] 共${queue.length}首连播`,
+          vod_content: `${meta.name} ${meta.version} · [${platLabel}音乐] 当前曲目：${t.singer || '未知歌手'}《${t.name}》，已自动载入同榜单共 ${queue.length} 首曲目，支持上一曲/下一曲连续播放。`,
           vod_play_from: playFrom,
           vod_play_url: playUrl,
         }],

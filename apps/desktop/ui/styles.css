@@ -1139,6 +1139,48 @@ text-overflow: ellipsis;
   background: rgba(16, 185, 129, 0.16);
   border: 1px solid rgba(52, 211, 153, 0.32);
 }
+.music-transport-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  margin-top: 6px;
+}
+.music-ctrl-btn {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.1);
+  color: #f3f9ff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+  transition: transform 0.16s ease, background 0.18s ease, border-color 0.18s ease;
+}
+.music-ctrl-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(126, 232, 200, 0.55);
+  transform: scale(1.06);
+}
+.music-ctrl-btn:active {
+  transform: scale(0.95);
+}
+.music-ctrl-btn.primary {
+  width: 56px;
+  height: 56px;
+  background: rgba(16, 185, 129, 0.28);
+  border-color: rgba(110, 231, 183, 0.6);
+  box-shadow: 0 8px 24px rgba(16, 185, 129, 0.28);
+}
+.music-ctrl-btn.primary:hover {
+  background: rgba(16, 185, 129, 0.42);
+}
+.music-ctrl-btn .hidden {
+  display: none !important;
+}
 .music-visual-right {
   flex: 1 1 auto;
   height: 100%;
