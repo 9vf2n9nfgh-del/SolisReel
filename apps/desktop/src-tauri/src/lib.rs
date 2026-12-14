@@ -1332,6 +1332,90 @@ if custom_name
     custom_name = Some(zip_stem.to_string());
 }
 }
+
+    // 本地单个源文件（.py / .js / .json / .txt / .m3u / .m3u8 / .jar）自动复制到 solis_data/local_sources/，避免原文件被删除或移动后失效
+    let lower_input = normalized_input.to_ascii_lowercase();
+    let is_remote_url = lower_input.starts_with("http://") || lower_input.starts_with("https://");
+    if !is_remote_url {
+        let mut local_str = normalized_input.as_str();
+        if local_str
+            .get(..7)
+            .map(|p| p.eq_ignore_ascii_case("file://"))
+            .unwrap_or(false)
+        {
+            local_str = &local_str[7..];
+            let bytes = local_str.as_bytes();
+            if bytes.len() >= 3
+                && bytes[0] == b'/'
+                && bytes[1].is_ascii_alphabetic()
+                && bytes[2] == b':'
+            {
+                local_str = &local_str[1..];
+            }
+        }
+        let src_path = std::path::PathBuf::from(local_str);
+        let is_local_source_file = src_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| {
+                matches!(
+                    e.to_ascii_lowercase().as_str(),
+                    "py" | "js" | "json" | "txt" | "m3u" | "m3u8" | "jar"
+                )
+            })
+            .unwrap_or(false);
+        if is_local_source_file && src_path.is_file() {
+            let store_parent = state
+                .core
+                .store
+                .file_path()
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            let local_sources_dir = store_parent.join("local_sources");
+            std::fs::create_dir_all(&local_sources_dir)
+                .map_err(|e| format!("创建本地源目录失败: {e}"))?;
+            let already_in_local_sources = std::fs::canonicalize(&src_path)
+                .ok()
+                .zip(std::fs::canonicalize(&local_sources_dir).ok())
+                .map(|(s, d)| s.starts_with(&d))
+                .unwrap_or(false);
+            if !already_in_local_sources {
+                let orig_name = src_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("local_source");
+                let safe_file_name: String = orig_name
+                    .chars()
+                    .map(|c| {
+                        if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                            '_'
+                        } else {
+                            c
+                        }
+                    })
+                    .collect();
+                let dest_path = local_sources_dir.join(&safe_file_name);
+                std::fs::copy(&src_path, &dest_path)
+                    .map_err(|e| format!("复制本地源文件到软件目录失败: {e}"))?;
+                if custom_name
+                    .as_deref()
+                    .map(|s| s.trim().is_empty())
+                    .unwrap_or(true)
+                {
+                    if let Some(stem) = src_path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        custom_name = Some(stem.to_string());
+                    }
+                }
+                normalized_input = dest_path.to_string_lossy().into_owned();
+            }
+        }
+    }
     let clean_path = normalized_input
         .split(['?', '#'])
         .next()
