@@ -56,6 +56,7 @@ impl SnifferState {
         &self,
         app: &AppHandle,
         logs: &solis_core::AppLogBuffer,
+        relay: &solis_core::RelayServer,
         target_url: &str,
         timeout_secs: u64,
     ) -> Result<SniffResult> {
@@ -66,13 +67,16 @@ impl SnifferState {
         let session_id = format!("sniff-{}-{}", chrono::Utc::now().timestamp_millis(), seq);
         let label = format!("sniffer-{session_id}");
 
-        let (tx, rx) = oneshot::channel::<SniffResult>();
+        let (tx, mut ipc_rx) = oneshot::channel::<SniffResult>();
         self.pending.lock().await.insert(session_id.clone(), tx);
+        let mut http_rx = relay.register_sniff_session(session_id.clone()).await;
 
-        let script = match build_sniffer_script(&session_id) {
+        let callback_base = format!("{}/__sniff_cb", relay.base_url());
+        let script = match build_sniffer_script(&session_id, &callback_base) {
             Ok(script) => script,
             Err(err) => {
                 self.pending.lock().await.remove(&session_id);
+                relay.cancel_sniff_session(&session_id).await;
                 return Err(err);
             }
         };
@@ -86,12 +90,13 @@ impl SnifferState {
         let win = match WebviewWindowBuilder::new(app, &label, WebviewUrl::External(parsed))
             .visible(false)
             .inner_size(1280.0, 720.0)
-            .initialization_script(&script)
+            .initialization_script_for_all_frames(&script)
             .build()
         {
             Ok(win) => win,
             Err(err) => {
                 self.pending.lock().await.remove(&session_id);
+                relay.cancel_sniff_session(&session_id).await;
                 logs.push(
                     "error",
                     "sniffer",
@@ -101,10 +106,30 @@ impl SnifferState {
             }
         };
 
-        let wait_result =
-            tokio::time::timeout(Duration::from_secs(timeout_secs.clamp(4, 25)), rx).await;
+        let wait_result = tokio::time::timeout(
+            Duration::from_secs(timeout_secs.clamp(4, 25)),
+            async {
+                tokio::select! {
+                    res = &mut http_rx => {
+                        res.map(|payload| {
+                            let mut headers = HashMap::new();
+                            if let Some(referer) = payload.referer {
+                                headers.insert("Referer".to_string(), referer);
+                            }
+                            if let Some(ua) = payload.user_agent {
+                                headers.insert("User-Agent".to_string(), ua);
+                            }
+                            SniffResult { url: payload.url, headers }
+                        })
+                    }
+                    res = &mut ipc_rx => res,
+                }
+            },
+        )
+        .await;
 
         self.pending.lock().await.remove(&session_id);
+        relay.cancel_sniff_session(&session_id).await;
         let _ = win.close();
 
         match wait_result {
@@ -136,15 +161,18 @@ impl SnifferState {
     }
 }
 
-fn build_sniffer_script(session_id: &str) -> Result<String> {
+fn build_sniffer_script(session_id: &str, callback_base: &str) -> Result<String> {
     let session_json = serde_json::to_string(session_id)?;
+    let cb_json = serde_json::to_string(callback_base)?;
     Ok(format!(
         r#"(function() {{
   if (window.__solisSnifferInstalled) return;
   window.__solisSnifferInstalled = true;
 
   const SESSION_ID = {session_json};
-  const MEDIA_RE = /\.(m3u8|mp4|flv|mpd)(?:$|[?#&])/i;
+  const CALLBACK_BASE = {cb_json};
+  const MEDIA_RE = /\.(m3u8|mp4|flv|mpd|mkv)(?:$|[?#&])|\/(hls|m3u8)\b|[?&](type=m3u8|mime=video)/i;
+  const IGNORE_RE = /\.(js|css|png|jpg|jpeg|gif|webp|svg|ico|woff2?|ttf|json)(?:$|[?#])|doubleclick|googlesyndication|cnzz|hm\.baidu/i;
   let reported = false;
 
   function normalizeMediaUrl(raw) {{
@@ -155,6 +183,7 @@ fn build_sniffer_script(session_id: &str) -> Result<String> {
     }}
     try {{
       const resolved = new URL(trimmed, location.href).href;
+      if (IGNORE_RE.test(resolved)) return null;
       if (MEDIA_RE.test(resolved)) {{
         return resolved;
       }}
@@ -167,14 +196,24 @@ fn build_sniffer_script(session_id: &str) -> Result<String> {
     const mediaUrl = normalizeMediaUrl(raw);
     if (!mediaUrl) return;
     reported = true;
+    const ref = document.referrer || location.href;
+    const ua = navigator.userAgent;
+    try {{
+      const qs = '?sid=' + encodeURIComponent(SESSION_ID)
+        + '&url=' + encodeURIComponent(mediaUrl)
+        + '&ref=' + encodeURIComponent(ref)
+        + '&ua=' + encodeURIComponent(ua);
+      const img = new Image();
+      img.src = CALLBACK_BASE + qs;
+    }} catch (_) {{}}
     try {{
       const internals = window.__TAURI_INTERNALS__;
       if (internals && typeof internals.invoke === 'function') {{
         const res = internals.invoke('report_sniffed_url', {{
           sessionId: SESSION_ID,
           mediaUrl: mediaUrl,
-          referer: document.referrer || location.href,
-          userAgent: navigator.userAgent
+          referer: ref,
+          userAgent: ua
         }});
         if (res && typeof res.catch === 'function') {{
           res.catch(function() {{}});

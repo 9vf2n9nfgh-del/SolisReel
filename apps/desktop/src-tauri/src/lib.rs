@@ -216,6 +216,23 @@ fn parse_hongguo_proxy_url(url: &str) -> Option<(String, String)> {
     Some((src, key_hex))
 }
 
+fn extract_m3u8_proxy_inner_url(url: &str) -> Option<String> {
+    let lower = url.to_ascii_lowercase();
+    if !lower.contains("/proxy") || !lower.contains("do=m3u8") {
+        return None;
+    }
+    let parsed = tauri::Url::parse(url).ok()?;
+    for (k, v) in parsed.query_pairs() {
+        if k.eq_ignore_ascii_case("url") {
+            let trimmed = v.trim();
+            if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                return Some(solis_core::relay::encode_non_ascii_url(trimmed));
+            }
+        }
+    }
+    None
+}
+
 fn unwrap_local_spider_proxy_url(url: &str) -> Option<(String, HashMap<String, String>)> {
     let lower = url.to_ascii_lowercase();
     let http_prefix = concat!("http", "://");
@@ -625,7 +642,7 @@ async fn player_play(
                         if resolved.needs_sniff && (req.url.starts_with("http://") || req.url.starts_with("https://")) {
                             if !parses.is_empty() {
                                 if let Some(parsed) =
-                                    cms::resolve_via_parses(&state.core.client, &parses, &req.url).await
+                                    cms::resolve_via_parses_ex(&state.core.client, &parses, &req.url, true).await
                                 {
                                     req.url = parsed.url;
                                     for (k, v) in parsed.headers {
@@ -635,15 +652,44 @@ async fn player_play(
                                 }
                             }
                             if !resolved_via_parses {
-                                match state.sniffer.sniff_media_url(&app, &state.core.logs, &req.url, 12).await {
-                                    Ok(sniffed) => {
+                                let mut sniffed_ok = None;
+                                let mut last_err = String::new();
+                                let web_candidates = cms::build_web_parse_candidates(&parses, &req.url);
+                                for cand in web_candidates {
+                                    match state
+                                        .sniffer
+                                        .sniff_media_url(&app, &state.core.logs, &state.core.relay, &cand, 8)
+                                        .await
+                                    {
+                                        Ok(s) => {
+                                            sniffed_ok = Some(s);
+                                            break;
+                                        }
+                                        Err(e) => {
+                                            last_err = e.to_string();
+                                        }
+                                    }
+                                }
+                                if sniffed_ok.is_none() {
+                                    match state
+                                        .sniffer
+                                        .sniff_media_url(&app, &state.core.logs, &state.core.relay, &req.url, 12)
+                                        .await
+                                    {
+                                        Ok(s) => sniffed_ok = Some(s),
+                                        Err(e) => last_err = e.to_string(),
+                                    }
+                                }
+                                match sniffed_ok {
+                                    Some(sniffed) => {
                                         req.url = sniffed.url;
                                         for (k, v) in sniffed.headers {
                                             req.custom_headers.entry(k).or_insert(v);
                                         }
+                                        resolved_via_parses = true;
                                     }
-                                    Err(sniff_err) => {
-                                        return Err(format!("该线路网页嗅探未捕获到有效视频流，请切换其他线路或稍后重试 ({sniff_err})"));
+                                    None => {
+                                        return Err(format!("该线路网页嗅探未捕获到有效视频流，请切换其他线路或稍后重试 ({last_err})"));
                                     }
                                 }
                             }
@@ -660,11 +706,25 @@ async fn player_play(
         }
         if !resolved_via_parses && !parses.is_empty() {
             if let Some(resolved) =
-                cms::resolve_via_parses(&state.core.client, &parses, &req.url).await
+                cms::resolve_via_parses_ex(&state.core.client, &parses, &req.url, false).await
             {
                 req.url = resolved.url;
                 for (k, v) in resolved.headers {
                     req.custom_headers.entry(k).or_insert(v);
+                }
+            } else if cms::is_web_vip_url(&req.url) {
+                for cand in cms::build_web_parse_candidates(&parses, &req.url) {
+                    if let Ok(sniffed) = state
+                        .sniffer
+                        .sniff_media_url(&app, &state.core.logs, &state.core.relay, &cand, 8)
+                        .await
+                    {
+                        req.url = sniffed.url;
+                        for (k, v) in sniffed.headers {
+                            req.custom_headers.entry(k).or_insert(v);
+                        }
+                        break;
+                    }
                 }
             }
         }
@@ -770,26 +830,73 @@ if lower_final.contains("mpvideo") && lower_final.contains("qpic") && !req.custo
         unwrapped_spider_proxy = true;
     }
 
+    req.url = solis_core::relay::encode_non_ascii_url(&req.url);
     let lower_url = req.url.to_ascii_lowercase();
     let lower_ep = req.episode_name.to_ascii_lowercase();
-    let is_live_or_hls = req.source_id == "live" || lower_url.contains(".m3u8") || lower_url.contains(".mpd") || lower_url.contains("type=mpd") || lower_url.contains("/live.") || lower_url.contains("live.php");
+    let is_live_or_hls = req.source_id == "live" || lower_url.contains(".m3u8") || lower_url.contains("do=m3u8") || lower_url.contains(".mpd") || lower_url.contains("type=mpd") || lower_url.contains("/live.") || lower_url.contains("live.php");
     let is_loopback = ["127.0.0.1", "localhost", "[::1]"].iter().any(|h| lower_url.starts_with(&format!("http://{h}")) || lower_url.starts_with(&format!("https://{h}")));
     let is_cloud_drive = req.is_quark || unwrapped_spider_proxy || ["quark", "ucweb", "pds.uc.cn", "drive.uc.cn", "uc.cn", "drive-pc", "alipan", "aliyundrive", "115cdn", "115", "189", "xunlei", "baidupcs", "123pan"].iter().any(|kw| lower_url.contains(kw));
     let is_iso_media = lower_url.contains(".iso") || lower_ep.contains(".iso");
+    let is_vod_hls_candidate = req.source_id != "live"
+        && (lower_url.contains(".m3u8") || lower_url.contains("do=m3u8"))
+        && !lower_url.contains("/baidu_concat/")
+        && !lower_url.contains("/range_proxy")
+        && !lower_url.contains("/live.")
+        && !lower_url.contains("live.php");
     let should_relay = !is_live_or_hls && !is_loopback && (is_iso_media || (is_cloud_drive && (req.use_relay || req.is_quark)));
 
+    let mut used_local_relay = false;
     let playback_url = if should_relay {
+        used_local_relay = true;
         state
             .core
             .relay
             .register_stream_with_hint(req.url.clone(), req.custom_headers.clone(), is_iso_media)
             .await
+    } else if is_vod_hls_candidate {
+        match state
+            .core
+            .relay
+            .register_hls_stream(req.url.clone(), req.custom_headers.clone())
+            .await
+        {
+            Ok(hls_url) => {
+                used_local_relay = true;
+                hls_url
+            }
+            Err(first_err) => {
+                // 若蜘蛛内置 /proxy?do=m3u8&url=... 返回空或超时，自动拆包原始上游 M3U8 再次注册
+                let mut fallback_url = None;
+                if let Some(inner_url) = extract_m3u8_proxy_inner_url(&req.url) {
+                    if let Ok(hls_url) = state
+                        .core
+                        .relay
+                        .register_hls_stream(inner_url.clone(), req.custom_headers.clone())
+                        .await
+                    {
+                        state.core.logs.push(
+                            "info",
+                            "player",
+                            format!("unwrapped dead /proxy?do=m3u8 to local HLS prefetch ({first_err})"),
+                        );
+                        used_local_relay = true;
+                        fallback_url = Some(hls_url);
+                    }
+                }
+                if let Some(u) = fallback_url {
+                    u
+                } else {
+                    state.core.relay.clear_session().await;
+                    req.url.clone()
+                }
+            }
+        }
     } else {
         state.core.relay.clear_session().await;
         req.url.clone()
     };
 
-    let pass_headers = if should_relay {
+    let pass_headers = if used_local_relay {
         HashMap::new()
     } else {
         req.custom_headers.clone()

@@ -231,10 +231,11 @@ impl RawMpvInstance {
             set_opt("cursor-autohide", "no");
             set_opt("osc", "no");
             set_opt("osd-level", "0");
-set_opt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5");
-set_opt("network-timeout", "30");
-set_opt("cache-pause-initial", "no");
-set_opt("cache-pause-wait", "0.5");
+            set_opt("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5");
+            set_opt("network-timeout", "30");
+            set_opt("tls-verify", "no");
+            set_opt("cache-pause-initial", "no");
+            set_opt("cache-pause-wait", "2.0");
 
             if settings.interpolation_240hz {
                 set_opt("video-sync", "display-resample");
@@ -1219,10 +1220,9 @@ impl MpvHost {
             })
             .map(|(k, v)| format!("{}: {}", k.trim(), v.trim()))
             .collect();
-        if !extra_headers.is_empty() {
-            inst.set_prop_str("http-header-fields", &extra_headers.join(","));
-        } else {
-            inst.set_prop_str("http-header-fields", "");
+        let _ = inst.run_command(&["change-list", "http-header-fields", "clr", ""]);
+        for hdr in &extra_headers {
+            let _ = inst.run_command(&["change-list", "http-header-fields", "append", hdr]);
         }
 
         if start_pos_secs > 1.0 {

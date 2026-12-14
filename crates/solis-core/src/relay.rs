@@ -16,7 +16,7 @@ use std::sync::{
     Arc,
 };
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, Notify, RwLock};
+use tokio::sync::{Mutex, Notify, RwLock, Semaphore};
 use uuid::Uuid;
 
 /// 首段 2MB：边下边吐，覆盖 4K MP4 moov 头与首帧关键帧，避免首帧被后台整片预读阻塞
@@ -579,14 +579,78 @@ pub struct RelayStats {
     pub cached_bytes: usize,
 }
 
+#[derive(Clone, Debug)]
+pub struct SniffCallbackPayload {
+    pub url: String,
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
+}
+
+const HLS_PREFETCH_AHEAD: usize = 6;
+const HLS_MAX_CACHED_SEGS: usize = 16;
+const HLS_MAX_SEG_BYTES: usize = 20 * 1024 * 1024;
+
+#[derive(Clone)]
+struct HlsSession {
+    playlist_body: String,
+    seg_urls: Arc<Vec<String>>,
+    key_urls: Arc<Vec<String>>,
+    headers: HashMap<String, String>,
+}
+
+#[derive(Default)]
+struct HlsSegCache {
+    order: VecDeque<(String, usize)>,
+    entries: HashMap<(String, usize), (Bytes, String)>,
+}
+
+impl HlsSegCache {
+    fn get(&self, token: &str, idx: usize) -> Option<(Bytes, String)> {
+        self.entries.get(&(token.to_string(), idx)).cloned()
+    }
+
+    fn contains(&self, token: &str, idx: usize) -> bool {
+        self.entries.contains_key(&(token.to_string(), idx))
+    }
+
+    fn insert(&mut self, token: String, idx: usize, data: Bytes, ct: String) {
+        if data.len() > HLS_MAX_SEG_BYTES {
+            return;
+        }
+        let key = (token, idx);
+        if self.entries.contains_key(&key) {
+            return;
+        }
+        while self.order.len() >= HLS_MAX_CACHED_SEGS {
+            if let Some(old) = self.order.pop_front() {
+                self.entries.remove(&old);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, (data, ct));
+    }
+
+    fn clear(&mut self) {
+        self.order.clear();
+        self.entries.clear();
+    }
+}
+
 #[derive(Clone)]
 struct RelayState {
     client: Client,
+    hls_client: Client,
     targets: Arc<RwLock<HashMap<String, StreamTarget>>>,
     cache: Arc<Mutex<PrefetchCache>>,
     inflight_prefetch: Arc<Mutex<HashSet<(String, u64)>>>,
     prefetch_notify: Arc<Notify>,
     meter: Arc<SpeedMeter>,
+    hls_sessions: Arc<RwLock<HashMap<String, HlsSession>>>,
+    hls_cache: Arc<Mutex<HlsSegCache>>,
+    hls_inflight: Arc<Mutex<HashSet<(String, usize)>>>,
+    hls_notify: Arc<Notify>,
+    hls_sem: Arc<Semaphore>,
+    sniff_waiters: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<SniffCallbackPayload>>>>,
 }
 
 /// 本机 Axum HTTP Range 中继服务器
@@ -602,19 +666,39 @@ impl RelayServer {
         let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await?;
         let port = listener.local_addr()?.port();
 
+        let hls_client = Client::builder()
+            .danger_accept_invalid_certs(true)
+            .pool_max_idle_per_host(16)
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(18))
+            .redirect(reqwest::redirect::Policy::limited(8))
+            .build()
+            .unwrap_or_else(|_| client.clone());
+
         let state = RelayState {
             client,
+            hls_client,
             targets: Arc::new(RwLock::new(HashMap::new())),
             cache: Arc::new(Mutex::new(PrefetchCache::default())),
             inflight_prefetch: Arc::new(Mutex::new(HashSet::new())),
             prefetch_notify: Arc::new(Notify::new()),
             meter: Arc::new(SpeedMeter::default()),
+            hls_sessions: Arc::new(RwLock::new(HashMap::new())),
+            hls_cache: Arc::new(Mutex::new(HlsSegCache::default())),
+            hls_inflight: Arc::new(Mutex::new(HashSet::new())),
+            hls_notify: Arc::new(Notify::new()),
+            hls_sem: Arc::new(Semaphore::new(HLS_PREFETCH_AHEAD)),
+            sniff_waiters: Arc::new(Mutex::new(HashMap::new())),
         };
 
         let app = Router::new()
             .route("/health", get(|| async { "ok" }))
             .route("/img", get(handle_image_proxy))
             .route("/stream/:token", get(handle_stream).head(handle_head))
+            .route("/hls/:token/index.m3u8", get(handle_hls_playlist))
+            .route("/hls/:token/seg/:idx", get(handle_hls_seg))
+            .route("/hls/:token/key/:idx", get(handle_hls_key))
+            .route("/__sniff_cb", get(handle_sniff_cb).post(handle_sniff_cb))
             .with_state(state.clone());
 
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
@@ -691,12 +775,73 @@ impl RelayServer {
         format!("http://127.0.0.1:{}/stream/{}", self.port, token)
     }
 
+    /// 注册点播 HLS 并发预读会话（自动处理中文 URL、无效 TLS 证书、Master Playlist、403 Referer 重试与 6 并发预拉）
+    pub async fn register_hls_stream(
+        &self,
+        url: String,
+        headers: HashMap<String, String>,
+    ) -> Result<String> {
+        let safe_url = encode_non_ascii_url(&url);
+        let (final_url, playlist_raw, effective_headers) =
+            fetch_hls_playlist_recursive(&self.state.hls_client, &safe_url, &headers, 0).await?;
+
+        let (rewritten, seg_urls, key_urls, is_vod) =
+            rewrite_hls_playlist(&final_url, &playlist_raw)?;
+        if !is_vod || seg_urls.is_empty() {
+            return Err(anyhow::anyhow!("not a VOD HLS playlist"));
+        }
+
+        self.clear_session().await;
+        let token = Uuid::new_v4().simple().to_string();
+        let session = HlsSession {
+            playlist_body: rewritten,
+            seg_urls: Arc::new(seg_urls),
+            key_urls: Arc::new(key_urls),
+            headers: effective_headers,
+        };
+        self.state.hls_sessions.write().await.insert(token.clone(), session);
+
+        // 异步预拉前 3 片，加速起播首帧
+        let warm_count = 3usize.min(
+            self.state
+                .hls_sessions
+                .read()
+                .await
+                .get(&token)
+                .map(|s| s.seg_urls.len())
+                .unwrap_or(0),
+        );
+        for idx in 0..warm_count {
+            spawn_hls_prefetch(self.state.clone(), token.clone(), idx);
+        }
+
+        Ok(format!("http://127.0.0.1:{}/hls/{}/index.m3u8", self.port, token))
+    }
+
+    /// 注册 WebView 嗅探本地 HTTP 回调会话（绕过外部网页 Tauri ACL / CORS）
+    pub async fn register_sniff_session(
+        &self,
+        session_id: String,
+    ) -> tokio::sync::oneshot::Receiver<SniffCallbackPayload> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.state.sniff_waiters.lock().await.insert(session_id, tx);
+        rx
+    }
+
+    pub async fn cancel_sniff_session(&self, session_id: &str) {
+        self.state.sniff_waiters.lock().await.remove(session_id);
+    }
+
     /// 停止或切集时立即释放所有预读内存与目标
     pub async fn clear_session(&self) {
         self.state.targets.write().await.clear();
         self.state.cache.lock().await.clear_all();
         self.state.inflight_prefetch.lock().await.clear();
         self.state.prefetch_notify.notify_waiters();
+        self.state.hls_sessions.write().await.clear();
+        self.state.hls_cache.lock().await.clear();
+        self.state.hls_inflight.lock().await.clear();
+        self.state.hls_notify.notify_waiters();
         self.state.meter.reset().await;
     }
 
@@ -1475,6 +1620,464 @@ fn spawn_prefetch(
         state.inflight_prefetch.lock().await.remove(&(token, offset));
         state.prefetch_notify.notify_waiters();
     });
+}
+
+/// 将 URL 中的非 ASCII 字符（如中文路径）及空格安全 percent-encode，保留合法 ASCII 结构与已编码序列
+pub fn encode_non_ascii_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_ascii() && !trimmed.contains(' ') {
+        return trimmed.to_string();
+    }
+    let mut out = String::with_capacity(trimmed.len() + 32);
+    for ch in trimmed.chars() {
+        if ch == ' ' {
+            out.push_str("%20");
+        } else if ch.is_ascii() {
+            out.push(ch);
+        } else {
+            let mut buf = [0u8; 4];
+            for b in ch.encode_utf8(&mut buf).as_bytes() {
+                out.push_str(&format!("%{:02X}", b));
+            }
+        }
+    }
+    out
+}
+
+fn origin_from_url(raw: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw).ok()?;
+    let host = parsed.host_str()?;
+    let mut origin = format!("{}://{}", parsed.scheme(), host);
+    if let Some(port) = parsed.port() {
+        origin.push_str(&format!(":{port}"));
+    }
+    Some(origin)
+}
+
+fn apply_hls_headers(
+    mut req: reqwest::RequestBuilder,
+    headers: &HashMap<String, String>,
+) -> reqwest::RequestBuilder {
+    let mut has_ua = false;
+    for (k, v) in headers {
+        let kt = k.trim();
+        let vt = v.trim();
+        if kt.is_empty() || vt.is_empty() {
+            continue;
+        }
+        if kt.eq_ignore_ascii_case("user-agent") {
+            has_ua = true;
+        }
+        if let (Ok(name), Ok(val)) = (
+            reqwest::header::HeaderName::from_bytes(kt.as_bytes()),
+            reqwest::header::HeaderValue::from_str(vt),
+        ) {
+            req = req.header(name, val);
+        }
+    }
+    if !has_ua {
+        req = req.header(reqwest::header::USER_AGENT, DEFAULT_IMG_UA);
+    }
+    req
+}
+
+async fn hls_get_with_403_retry(
+    client: &Client,
+    url: &str,
+    headers: &HashMap<String, String>,
+) -> Result<(reqwest::Response, HashMap<String, String>)> {
+    let resp = apply_hls_headers(client.get(url), headers).send().await?;
+    if resp.status() == reqwest::StatusCode::FORBIDDEN
+        && !headers.keys().any(|k| k.eq_ignore_ascii_case("referer"))
+    {
+        if let Some(origin) = origin_from_url(url) {
+            let mut retry_headers = headers.clone();
+            retry_headers.insert("Referer".to_string(), format!("{origin}/"));
+            retry_headers
+                .entry("Origin".to_string())
+                .or_insert_with(|| origin.clone());
+            let resp2 = apply_hls_headers(client.get(url), &retry_headers)
+                .send()
+                .await?;
+            return Ok((resp2, retry_headers));
+        }
+    }
+    Ok((resp, headers.clone()))
+}
+
+fn fetch_hls_playlist_recursive<'a>(
+    client: &'a Client,
+    url: &'a str,
+    headers: &'a HashMap<String, String>,
+    depth: u8,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(String, String, HashMap<String, String>)>> + Send + 'a>,
+> {
+    Box::pin(async move {
+        if depth > 3 {
+            return Err(anyhow::anyhow!("HLS master playlist recursion depth exceeded"));
+        }
+        let (resp, eff_headers) = hls_get_with_403_retry(client, url, headers).await?;
+        let status = resp.status();
+        let final_url = resp.url().to_string();
+        if !status.is_success() {
+            return Err(anyhow::anyhow!("HLS playlist HTTP {status}"));
+        }
+        let text = resp.text().await?;
+        if !text.contains("#EXTM3U") {
+            return Err(anyhow::anyhow!("response is not #EXTM3U"));
+        }
+
+        // 若为 Master Playlist，挑选最高带宽子流递归展开
+        if text.contains("#EXT-X-STREAM-INF") {
+            let mut best_bw: i64 = -1;
+            let mut best_uri: Option<String> = None;
+            let mut pending_bw: Option<i64> = None;
+            for line in text.lines() {
+                let l = line.trim();
+                if l.starts_with("#EXT-X-STREAM-INF") {
+                    let bw = l
+                        .split(',')
+                        .find_map(|part| {
+                            let p = part.trim();
+                            p.strip_prefix("BANDWIDTH=")
+                                .and_then(|v| v.trim().parse::<i64>().ok())
+                        })
+                        .unwrap_or(0);
+                    pending_bw = Some(bw);
+                } else if !l.is_empty() && !l.starts_with('#') {
+                    if let Some(bw) = pending_bw.take() {
+                        if bw > best_bw || best_uri.is_none() {
+                            best_bw = bw;
+                            best_uri = Some(l.to_string());
+                        }
+                    }
+                }
+            }
+            if let Some(sub_rel) = best_uri {
+                let base = url::Url::parse(&final_url)?;
+                let sub_url = encode_non_ascii_url(base.join(&sub_rel)?.as_str());
+                return fetch_hls_playlist_recursive(client, &sub_url, &eff_headers, depth + 1)
+                    .await;
+            }
+        }
+
+        Ok((final_url, text, eff_headers))
+    })
+}
+
+fn rewrite_hls_tag_uri(
+    line: &str,
+    base: &url::Url,
+    key_urls: &mut Vec<String>,
+) -> String {
+    let Some(start) = line.find("URI=\"") else {
+        return line.to_string();
+    };
+    let rest = &line[start + 5..];
+    let Some(end) = rest.find('"') else {
+        return line.to_string();
+    };
+    let raw_uri = &rest[..end];
+    let resolved = base
+        .join(raw_uri)
+        .map(|u| encode_non_ascii_url(u.as_str()))
+        .unwrap_or_else(|_| encode_non_ascii_url(raw_uri));
+    let idx = key_urls.len();
+    key_urls.push(resolved);
+    format!("{}URI=\"key/{}\"{}", &line[..start], idx, &rest[end + 1..])
+}
+
+fn rewrite_hls_playlist(
+    base_url: &str,
+    raw: &str,
+) -> Result<(String, Vec<String>, Vec<String>, bool)> {
+    let base = url::Url::parse(base_url)?;
+    let mut out = String::with_capacity(raw.len() + 256);
+    let mut seg_urls: Vec<String> = Vec::new();
+    let mut key_urls: Vec<String> = Vec::new();
+    let mut has_endlist = false;
+    let mut is_vod_tag = false;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("#EXT-X-ENDLIST") {
+            has_endlist = true;
+            out.push_str(trimmed);
+            out.push('\n');
+        } else if trimmed.starts_with("#EXT-X-PLAYLIST-TYPE:VOD") {
+            is_vod_tag = true;
+            out.push_str(trimmed);
+            out.push('\n');
+        } else if (trimmed.starts_with("#EXT-X-KEY:") || trimmed.starts_with("#EXT-X-MAP:"))
+            && trimmed.contains("URI=\"")
+        {
+            out.push_str(&rewrite_hls_tag_uri(trimmed, &base, &mut key_urls));
+            out.push('\n');
+        } else if trimmed.starts_with('#') {
+            out.push_str(trimmed);
+            out.push('\n');
+        } else {
+            let abs = base
+                .join(trimmed)
+                .map(|u| encode_non_ascii_url(u.as_str()))
+                .unwrap_or_else(|_| encode_non_ascii_url(trimmed));
+            let idx = seg_urls.len();
+            seg_urls.push(abs);
+            out.push_str(&format!("seg/{idx}\n"));
+        }
+    }
+
+    // 区分点播与直播：含 ENDLIST / VOD 标记或分片数 >= 12 视为点播
+    let is_vod = has_endlist || is_vod_tag || seg_urls.len() >= 12;
+    Ok((out, seg_urls, key_urls, is_vod))
+}
+
+async fn fetch_hls_segment_bytes(
+    client: &Client,
+    url: &str,
+    headers: &HashMap<String, String>,
+) -> Result<(Bytes, String)> {
+    let mut last_err = None;
+    for attempt in 0..2 {
+        match hls_get_with_403_retry(client, url, headers).await {
+            Ok((resp, _)) => {
+                if resp.status().is_success() {
+                    let ct = resp
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("video/mp2t")
+                        .to_string();
+                    match resp.bytes().await {
+                        Ok(bytes) if !bytes.is_empty() => return Ok((bytes, ct)),
+                        Ok(_) => last_err = Some(anyhow::anyhow!("empty segment body")),
+                        Err(e) => last_err = Some(e.into()),
+                    }
+                } else {
+                    last_err = Some(anyhow::anyhow!("segment HTTP {}", resp.status()));
+                }
+            }
+            Err(e) => last_err = Some(e),
+        }
+        if attempt == 0 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("segment fetch failed")))
+}
+
+fn spawn_hls_prefetch(state: RelayState, token: String, idx: usize) {
+    tokio::spawn(async move {
+        {
+            let cache = state.hls_cache.lock().await;
+            if cache.contains(&token, idx) {
+                return;
+            }
+        }
+        {
+            let mut inflight = state.hls_inflight.lock().await;
+            if !inflight.insert((token.clone(), idx)) {
+                return;
+            }
+        }
+
+        let _permit = match state.hls_sem.clone().acquire_owned().await {
+            Ok(p) => p,
+            Err(_) => {
+                state.hls_inflight.lock().await.remove(&(token, idx));
+                state.hls_notify.notify_waiters();
+                return;
+            }
+        };
+
+        let target = {
+            let sessions = state.hls_sessions.read().await;
+            sessions.get(&token).and_then(|s| {
+                s.seg_urls
+                    .get(idx)
+                    .map(|u| (u.clone(), s.headers.clone()))
+            })
+        };
+
+        if let Some((seg_url, headers)) = target {
+            if let Ok((bytes, ct)) =
+                fetch_hls_segment_bytes(&state.hls_client, &seg_url, &headers).await
+            {
+                state.meter.record_bytes(bytes.len()).await;
+                state
+                    .hls_cache
+                    .lock()
+                    .await
+                    .insert(token.clone(), idx, bytes, ct);
+            }
+        }
+
+        state.hls_inflight.lock().await.remove(&(token, idx));
+        state.hls_notify.notify_waiters();
+    });
+}
+
+async fn handle_hls_playlist(
+    State(state): State<RelayState>,
+    Path(token): Path<String>,
+) -> Response {
+    let body = {
+        let sessions = state.hls_sessions.read().await;
+        sessions.get(&token).map(|s| s.playlist_body.clone())
+    };
+    let Some(body) = body else {
+        return (StatusCode::NOT_FOUND, "HLS session expired").into_response();
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/vnd.apple.mpegurl; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    (StatusCode::OK, headers, body).into_response()
+}
+
+async fn handle_hls_key(
+    State(state): State<RelayState>,
+    Path((token, idx)): Path<(String, usize)>,
+) -> Response {
+    let target = {
+        let sessions = state.hls_sessions.read().await;
+        sessions.get(&token).and_then(|s| {
+            s.key_urls
+                .get(idx)
+                .map(|u| (u.clone(), s.headers.clone()))
+        })
+    };
+    let Some((key_url, headers)) = target else {
+        return (StatusCode::NOT_FOUND, "HLS key not found").into_response();
+    };
+    match fetch_hls_segment_bytes(&state.hls_client, &key_url, &headers).await {
+        Ok((bytes, ct)) => {
+            let mut h = HeaderMap::new();
+            if let Ok(val) = HeaderValue::from_str(&ct) {
+                h.insert(header::CONTENT_TYPE, val);
+            }
+            (StatusCode::OK, h, bytes).into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("HLS key error: {e}")).into_response(),
+    }
+}
+
+async fn handle_hls_seg(
+    State(state): State<RelayState>,
+    Path((token, idx)): Path<(String, usize)>,
+) -> Response {
+    let session_info = {
+        let sessions = state.hls_sessions.read().await;
+        sessions.get(&token).map(|s| {
+            (
+                s.seg_urls.get(idx).cloned(),
+                s.seg_urls.len(),
+                s.headers.clone(),
+            )
+        })
+    };
+    let Some((Some(seg_url), total_segs, headers)) = session_info else {
+        return (StatusCode::NOT_FOUND, "HLS segment not found").into_response();
+    };
+
+    // 立即触发后续 6 片并发预读
+    let end_idx = (idx + 1 + HLS_PREFETCH_AHEAD).min(total_segs);
+    for ahead in (idx + 1)..end_idx {
+        spawn_hls_prefetch(state.clone(), token.clone(), ahead);
+    }
+
+    // 1. 命中内存预读缓存则 0ms 直出
+    if let Some((bytes, ct)) = state.hls_cache.lock().await.get(&token, idx) {
+        state.meter.record_prefetch_hit();
+        let mut h = HeaderMap::new();
+        if let Ok(val) = HeaderValue::from_str(&ct) {
+            h.insert(header::CONTENT_TYPE, val);
+        }
+        return (StatusCode::OK, h, bytes).into_response();
+    }
+
+    // 2. 若该分片正在后台预读，等待其完成（最多 15s）
+    let is_inflight = state.hls_inflight.lock().await.contains(&(token.clone(), idx));
+    if is_inflight {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            if let Some((bytes, ct)) = state.hls_cache.lock().await.get(&token, idx) {
+                state.meter.record_prefetch_hit();
+                let mut h = HeaderMap::new();
+                if let Ok(val) = HeaderValue::from_str(&ct) {
+                    h.insert(header::CONTENT_TYPE, val);
+                }
+                return (StatusCode::OK, h, bytes).into_response();
+            }
+            if !state.hls_inflight.lock().await.contains(&(token.clone(), idx)) {
+                break;
+            }
+            let _ = tokio::time::timeout(
+                Duration::from_millis(200),
+                state.hls_notify.notified(),
+            )
+            .await;
+        }
+    }
+
+    // 3. 按需拉取当前分片
+    match fetch_hls_segment_bytes(&state.hls_client, &seg_url, &headers).await {
+        Ok((bytes, ct)) => {
+            state.meter.record_bytes(bytes.len()).await;
+            state
+                .hls_cache
+                .lock()
+                .await
+                .insert(token, idx, bytes.clone(), ct.clone());
+            let mut h = HeaderMap::new();
+            if let Ok(val) = HeaderValue::from_str(&ct) {
+                h.insert(header::CONTENT_TYPE, val);
+            }
+            (StatusCode::OK, h, bytes).into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("HLS segment error: {e}")).into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct SniffCbQuery {
+    sid: String,
+    url: String,
+    #[serde(default)]
+    r#ref: Option<String>,
+    #[serde(default)]
+    ua: Option<String>,
+}
+
+async fn handle_sniff_cb(
+    State(state): State<RelayState>,
+    Query(q): Query<SniffCbQuery>,
+) -> Response {
+    if !q.sid.trim().is_empty() && !q.url.trim().is_empty() {
+        if let Some(tx) = state.sniff_waiters.lock().await.remove(q.sid.trim()) {
+            let _ = tx.send(SniffCallbackPayload {
+                url: q.url.trim().to_string(),
+                referer: q.r#ref.filter(|s| !s.trim().is_empty()),
+                user_agent: q.ua.filter(|s| !s.trim().is_empty()),
+            });
+        }
+    }
+    let mut h = HeaderMap::new();
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    h.insert(
+        header::HeaderName::from_static("access-control-allow-private-network"),
+        HeaderValue::from_static("true"),
+    );
+    (StatusCode::NO_CONTENT, h).into_response()
 }
 
 #[cfg(test)]

@@ -2074,21 +2074,178 @@ pub async fn resolve_t4_play(
     })
 }
 
+fn failed_parse_cache() -> &'static std::sync::Mutex<HashMap<String, std::time::Instant>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, std::time::Instant>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn is_parse_cooled_down(url: &str) -> bool {
+    let Ok(mut map) = failed_parse_cache().lock() else {
+        return false;
+    };
+    if let Some(ts) = map.get(url) {
+        if ts.elapsed() < Duration::from_secs(600) {
+            return true;
+        }
+        map.remove(url);
+    }
+    false
+}
+
+fn mark_parse_failed(url: &str) {
+    if let Ok(mut map) = failed_parse_cache().lock() {
+        map.insert(url.to_string(), std::time::Instant::now());
+    }
+}
+
+fn mark_parse_ok(url: &str) {
+    if let Ok(mut map) = failed_parse_cache().lock() {
+        map.remove(url);
+    }
+}
+
+pub fn is_web_vip_url(raw_url: &str) -> bool {
+    let lower = raw_url.to_ascii_lowercase();
+    [
+        "v.qq.com",
+        "iqiyi.com",
+        "youku.com",
+        "mgtv.com",
+        "bilibili.com",
+        "tv.sohu.com",
+        "le.com",
+        "1905.com",
+        "pptv.com",
+        "ixigua.com",
+    ]
+    .iter()
+    .any(|d| lower.contains(d))
+}
+
 /// 官采网页地址尝试使用 `parses` (`type == 1`) JSON 接口解析直链
 pub async fn resolve_via_parses(
     client: &Client,
     parses: &[ParseEndpoint],
     raw_url: &str,
 ) -> Option<ResolvedStream> {
-    let is_web_vip = ["v.qq.com", "iqiyi.com", "youku.com", "mgtv.com", "bilibili.com"]
-        .iter()
-        .any(|d| raw_url.contains(d));
-    if !is_web_vip {
+    resolve_via_parses_ex(client, parses, raw_url, false).await
+}
+
+/// 增强版 JSON 解析：支持失败接口 10 分钟熔断、8 并发竞速、总超时 5 秒，避免 30+ 死接口拖垮起播
+pub async fn resolve_via_parses_ex(
+    client: &Client,
+    parses: &[ParseEndpoint],
+    raw_url: &str,
+    force_parse: bool,
+) -> Option<ResolvedStream> {
+    if !force_parse && !is_web_vip_url(raw_url) {
         return None;
     }
 
-   let encoded: String = url::form_urlencoded::byte_serialize(raw_url.as_bytes()).collect(); let endpoints: Vec<String> = parses.iter().filter(|x| x.parse_type == 1).map(|x| x.url.clone()).collect(); for chunk in endpoints.chunks(4) { let mut join_set: JoinSet<Option<ResolvedStream>> = JoinSet::new(); for parse_url in chunk { let client = client.clone(); let req_url = format!("{}{}", parse_url, encoded); join_set.spawn(async move { let fut = async { let resp = client.get(&req_url).header("User-Agent", TVBOX_USER_AGENT).timeout(Duration::from_millis(4500)).send().await.ok()?; let val = resp.json::<Value>().await.ok()?; let u = val.get("url").and_then(|v| v.as_str()).filter(|s| s.starts_with("http://") || s.starts_with("https://"))?; Some(ResolvedStream { url: u.to_string(), headers: extract_headers_from_json(val.get("header")) }) }; tokio::time::timeout(Duration::from_millis(4500), fut).await.ok().flatten() }); } while let Some(res) = join_set.join_next().await { if let Ok(Some(resolved)) = res { join_set.abort_all(); return Some(resolved); } } }
+    let encoded: String = url::form_urlencoded::byte_serialize(raw_url.as_bytes()).collect();
+    let mut endpoints: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for p in parses.iter().filter(|x| x.parse_type == 1) {
+        let u = p.url.trim();
+        if !u.starts_with("http://") && !u.starts_with("https://") {
+            continue;
+        }
+        // 跳过本地空占位解析（如 127.0.0.1:9978/proxy?do=jxp）
+        if u.contains("127.0.0.1") || u.contains("localhost") {
+            continue;
+        }
+        if is_parse_cooled_down(u) {
+            continue;
+        }
+        if seen.insert(u.to_string()) {
+            endpoints.push(u.to_string());
+        }
+    }
+    if endpoints.is_empty() {
+        return None;
+    }
+
+    let total_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    for chunk in endpoints.chunks(8) {
+        if tokio::time::Instant::now() >= total_deadline {
+            break;
+        }
+        let mut join_set: JoinSet<(String, Option<ResolvedStream>)> = JoinSet::new();
+        for parse_url in chunk {
+            let client = client.clone();
+            let base = parse_url.clone();
+            let req_url = format!("{}{}", parse_url, encoded);
+            join_set.spawn(async move {
+                let fut = async {
+                    let resp = client
+                        .get(&req_url)
+                        .header("User-Agent", TVBOX_USER_AGENT)
+                        .timeout(Duration::from_millis(3200))
+                        .send()
+                        .await
+                        .ok()?;
+                    if !resp.status().is_success() {
+                        return None;
+                    }
+                    let val = resp.json::<Value>().await.ok()?;
+                    let u = val
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| s.starts_with("http://") || s.starts_with("https://"))?;
+                    Some(ResolvedStream {
+                        url: u.to_string(),
+                        headers: extract_headers_from_json(val.get("header")),
+                    })
+                };
+                let res = tokio::time::timeout(Duration::from_millis(3500), fut)
+                    .await
+                    .ok()
+                    .flatten();
+                (base, res)
+            });
+        }
+        while let Ok(Some(joined)) =
+            tokio::time::timeout_at(total_deadline, join_set.join_next()).await
+        {
+            if let Ok((base, Some(resolved))) = joined {
+                mark_parse_ok(&base);
+                join_set.abort_all();
+                return Some(resolved);
+            } else if let Ok((base, None)) = joined {
+                mark_parse_failed(&base);
+            }
+        }
+        join_set.abort_all();
+    }
     None
+}
+
+/// 当 JSON 解析全部失效时，为官媒 VIP 链接生成最多 3 个 `parse_type == 0` 网页解析地址用于 WebView 嗅探兜底
+pub fn build_web_parse_candidates(parses: &[ParseEndpoint], raw_url: &str) -> Vec<String> {
+    if !is_web_vip_url(raw_url) {
+        return Vec::new();
+    }
+    let encoded: String = url::form_urlencoded::byte_serialize(raw_url.as_bytes()).collect();
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for p in parses.iter().filter(|x| x.parse_type == 0) {
+        let u = p.url.trim();
+        if (!u.starts_with("http://") && !u.starts_with("https://"))
+            || u.contains("127.0.0.1")
+            || u.contains("localhost")
+        {
+            continue;
+        }
+        if seen.insert(u.to_string()) {
+            out.push(format!("{u}{encoded}"));
+            if out.len() >= 3 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// 解析 IPTV 直播列表（兼容 M3U `#EXTM3U/#EXTINF` 与 TVBox `分组,#genre#` TXT）
