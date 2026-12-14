@@ -420,9 +420,13 @@ impl RuntimeHost {
                     let _ = tokio::fs::remove_dir_all(&jre_tmp).await;
                 }
 
-                let jre_url = "https://api.adoptium.net/v3/binary/latest/17/ga/windows/x64/jre/hotspot/normal/eclipse";
-                on_progress(5, "准备下载 JRE...");
-                download_to_file_with_progress(client, jre_url, &jre_zip, |dl, total| {
+                on_progress(5, "准备下载 JRE 17（优先国内镜像）...");
+                let mut jre_urls: Vec<String> = Vec::new();
+                if let Some(tuna_zip) = resolve_tuna_jre17_url(client).await {
+                    jre_urls.push(tuna_zip);
+                }
+                jre_urls.push("https://api.adoptium.net/v3/binary/latest/17/ga/windows/x64/jre/hotspot/normal/eclipse".to_string());
+                download_with_mirrors_progress(client, &jre_urls, &jre_zip, |dl, total| {
                     let dl_mb = dl as f64 / (1024.0 * 1024.0);
                     if total > 0 {
                         let ratio = (dl as f64 / total as f64).min(1.0);
@@ -503,13 +507,14 @@ impl RuntimeHost {
                         continue;
                     }
                     let tmp = unidbg_dir.join(format!("{filename}.part"));
-                    let aliyun_url = format!("https://maven.aliyun.com/repository/public/{rel}");
-                    let central_url = format!("https://repo1.maven.org/maven2/{rel}");
-                    if download_to_file(client, &aliyun_url, &tmp).await.is_err() {
-                        download_to_file(client, &central_url, &tmp)
-                            .await
-                            .with_context(|| format!("下载 {filename} 失败（阿里云与 Maven Central 均不可达）"))?;
-                    }
+                    let maven_urls = vec![
+                        format!("https://maven.aliyun.com/repository/public/{rel}"),
+                        format!("https://mirrors.huaweicloud.com/repository/maven/{rel}"),
+                        format!("https://repo1.maven.org/maven2/{rel}"),
+                    ];
+                    download_with_mirrors_progress(client, &maven_urls, &tmp, |_, _| {})
+                        .await
+                        .with_context(|| format!("下载 {filename} 失败（阿里云/华为云/Maven Central 均不可达）"))?;
                     if dest.exists() {
                         let _ = tokio::fs::remove_file(&dest).await;
                     }
@@ -527,11 +532,24 @@ impl RuntimeHost {
                 if node_tmp.exists() {
                     let _ = tokio::fs::remove_dir_all(&node_tmp).await;
                 }
-                on_progress(5, "准备安装 Node.js...");
-                
-                let node_url = "https://nodejs.org/dist/v20.18.1/node-v20.18.1-win-x64.zip";
-                on_progress(20, "正在下载 Node.js...");
-                download_to_file(client, node_url, &node_zip).await?;
+                on_progress(5, "准备下载 Node.js（优先国内镜像）...");
+                let node_urls = vec![
+                    "https://mirrors.tuna.tsinghua.edu.cn/nodejs-release/v20.18.1/node-v20.18.1-win-x64.zip".to_string(),
+                    "https://npmmirror.com/mirrors/node/v20.18.1/node-v20.18.1-win-x64.zip".to_string(),
+                    "https://nodejs.org/dist/v20.18.1/node-v20.18.1-win-x64.zip".to_string(),
+                ];
+                download_with_mirrors_progress(client, &node_urls, &node_zip, |dl, total| {
+                    let dl_mb = dl as f64 / (1024.0 * 1024.0);
+                    if total > 0 {
+                        let ratio = (dl as f64 / total as f64).min(1.0);
+                        let pct = (ratio * 100.0).round() as u8;
+                        let overall = 10 + (ratio * 58.0).round() as u8;
+                        let total_mb = total as f64 / (1024.0 * 1024.0);
+                        on_progress(overall.min(68), &format!("下载 Node.js {pct}% ({dl_mb:.1}/{total_mb:.1} MB)"));
+                    } else {
+                        on_progress(35, &format!("下载 Node.js ({dl_mb:.1} MB)"));
+                    }
+                }).await?;
                 on_progress(70, "正在解压 Node.js...");
                 extract_zip(&node_zip, &node_tmp).await?;
                 let _ = tokio::fs::remove_file(&node_zip).await;
@@ -549,10 +567,24 @@ impl RuntimeHost {
             "python" => {
                 let py_dir = runtimes_dir.join("python");
                 let py_zip = py_dir.join("_python.zip");
-                on_progress(10, "准备下载 Python...");
-                let py_url = "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip";
-                on_progress(20, "正在下载 Python...");
-                download_to_file(client, py_url, &py_zip).await?;
+                on_progress(5, "准备下载 Python（优先国内镜像）...");
+                let py_urls = vec![
+                    "https://mirrors.huaweicloud.com/python/3.12.8/python-3.12.8-embed-amd64.zip".to_string(),
+                    "https://npmmirror.com/mirrors/python/3.12.8/python-3.12.8-embed-amd64.zip".to_string(),
+                    "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip".to_string(),
+                ];
+                download_with_mirrors_progress(client, &py_urls, &py_zip, |dl, total| {
+                    let dl_mb = dl as f64 / (1024.0 * 1024.0);
+                    if total > 0 {
+                        let ratio = (dl as f64 / total as f64).min(1.0);
+                        let pct = (ratio * 100.0).round() as u8;
+                        let overall = 10 + (ratio * 52.0).round() as u8;
+                        let total_mb = total as f64 / (1024.0 * 1024.0);
+                        on_progress(overall.min(62), &format!("下载 Python {pct}% ({dl_mb:.1}/{total_mb:.1} MB)"));
+                    } else {
+                        on_progress(35, &format!("下载 Python ({dl_mb:.1} MB)"));
+                    }
+                }).await?;
                 on_progress(65, "正在解压 Python...");
                 extract_zip(&py_zip, &py_dir).await?;
                 let _ = tokio::fs::remove_file(&py_zip).await;
@@ -605,13 +637,14 @@ impl RuntimeHost {
                     let filename = rel.rsplit('/').next().unwrap_or("dep.jar");
                     let dest = unidbg_dir.join(filename);
                     let tmp = unidbg_dir.join(format!("{filename}.part"));
-                    let aliyun_url = format!("https://maven.aliyun.com/repository/public/{rel}");
-                    let central_url = format!("https://repo1.maven.org/maven2/{rel}");
-                    if download_to_file(client, &aliyun_url, &tmp).await.is_err() {
-                        download_to_file(client, &central_url, &tmp)
-                            .await
-                            .with_context(|| format!("下载 {filename} 失败（阿里云与 Maven Central 均不可达）"))?;
-                    }
+                    let maven_urls = vec![
+                        format!("https://maven.aliyun.com/repository/public/{rel}"),
+                        format!("https://mirrors.huaweicloud.com/repository/maven/{rel}"),
+                        format!("https://repo1.maven.org/maven2/{rel}"),
+                    ];
+                    download_with_mirrors_progress(client, &maven_urls, &tmp, |_, _| {})
+                        .await
+                        .with_context(|| format!("下载 {filename} 失败（阿里云/华为云/Maven Central 均不可达）"))?;
                     if dest.exists() {
                         let _ = tokio::fs::remove_file(&dest).await;
                     }
@@ -669,16 +702,39 @@ async fn install_python_spider_deps(
     py_exe: &Path,
 ) -> Result<()> {
     let get_pip = py_dir.join("_get-pip.py");
-    download_to_file(client, "https://bootstrap.pypa.io/get-pip.py", &get_pip).await?;
+    let get_pip_urls = vec![
+        "https://gh-proxy.com/https://raw.githubusercontent.com/pypa/get-pip/main/public/get-pip.py".to_string(),
+        "https://ghfast.top/https://raw.githubusercontent.com/pypa/get-pip/main/public/get-pip.py".to_string(),
+        "https://bootstrap.pypa.io/get-pip.py".to_string(),
+    ];
+    download_with_mirrors_progress(client, &get_pip_urls, &get_pip, |_, _| {}).await?;
 
     let mut pip_cmd = Command::new(py_exe);
     pip_cmd
         .arg(&get_pip)
-        .arg("--no-warn-script-location")
+        .args([
+            "--no-warn-script-location",
+            "-i",
+            "https://mirrors.aliyun.com/pypi/simple/",
+            "--trusted-host",
+            "mirrors.aliyun.com",
+            "--extra-index-url",
+            "https://pypi.tuna.tsinghua.edu.cn/simple",
+            "--trusted-host",
+            "pypi.tuna.tsinghua.edu.cn",
+            "--timeout",
+            "20",
+            "--retries",
+            "2",
+        ])
+        .kill_on_drop(true)
         .current_dir(py_dir);
     #[cfg(windows)]
     pip_cmd.creation_flags(CREATE_NO_WINDOW);
-    let pip_out = pip_cmd.output().await.context("run get-pip.py")?;
+    let pip_out = tokio::time::timeout(Duration::from_secs(90), pip_cmd.output())
+        .await
+        .map_err(|_| anyhow!("get-pip.py timed out after 90s"))?
+        .context("run get-pip.py")?;
     let _ = tokio::fs::remove_file(&get_pip).await;
     if !pip_out.status.success() {
         return Err(anyhow!(
@@ -695,14 +751,30 @@ async fn install_python_spider_deps(
             "pip",
             "install",
             "--no-warn-script-location",
+            "-i",
+            "https://mirrors.aliyun.com/pypi/simple/",
+            "--trusted-host",
+            "mirrors.aliyun.com",
+            "--extra-index-url",
+            "https://pypi.tuna.tsinghua.edu.cn/simple",
+            "--trusted-host",
+            "pypi.tuna.tsinghua.edu.cn",
+            "--timeout",
+            "20",
+            "--retries",
+            "2",
             "requests",
             "pycryptodome",
             "beautifulsoup4",
         ])
+        .kill_on_drop(true)
         .current_dir(py_dir);
     #[cfg(windows)]
     pkg_cmd.creation_flags(CREATE_NO_WINDOW);
-    let pkg_out = pkg_cmd.output().await.context("pip install spider deps")?;
+    let pkg_out = tokio::time::timeout(Duration::from_secs(90), pkg_cmd.output())
+        .await
+        .map_err(|_| anyhow!("pip install spider deps timed out after 90s"))?
+        .context("pip install spider deps")?;
     if !pkg_out.status.success() {
         return Err(anyhow!(
             "pip install failed ({}): {}",
@@ -713,51 +785,81 @@ async fn install_python_spider_deps(
     Ok(())
 }
 
+async fn resolve_tuna_jre17_url(client: &reqwest::Client) -> Option<String> {
+    let dir_url = "https://mirrors.tuna.tsinghua.edu.cn/Adoptium/17/jre/x64/windows/";
+    let resp = tokio::time::timeout(
+        Duration::from_secs(8),
+        client
+            .get(dir_url)
+            .header(reqwest::header::USER_AGENT, "SolisReel")
+            .send(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = tokio::time::timeout(Duration::from_secs(8), resp.text())
+        .await
+        .ok()?
+        .ok()?;
+    let mut best: Option<String> = None;
+    let marker = "href=\"OpenJDK17U-jre_x64_windows_hotspot_";
+    let mut rest = body.as_str();
+    while let Some(pos) = rest.find(marker) {
+        let after = &rest[pos + 6..]; // starts with OpenJDK17U-...
+        if let Some(end) = after.find('"') {
+            let name = &after[..end];
+            if name.ends_with(".zip") {
+                best = Some(format!("{dir_url}{name}"));
+            }
+            rest = &after[end + 1..];
+        } else {
+            break;
+        }
+    }
+    best
+}
+
 async fn install_dex2jar(
     client: &reqwest::Client,
     zip_path: &Path,
     dest_dir: &Path,
 ) -> Result<()> {
-    let release_api = "https://api.github.com/repos/pxb1988/dex2jar/releases/latest";
-    let resp = client
-        .get(release_api)
-        .header(reqwest::header::USER_AGENT, "SolisReel")
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await
-        .context("query pxb1988/dex2jar latest release")?;
-
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(anyhow!("GitHub releases API returned HTTP {status}"));
-    }
-
-    let json: serde_json::Value = resp.json().await.context("parse dex2jar release JSON")?;
-    let zip_url = json
-        .get("assets")
-        .and_then(|v| v.as_array())
-        .and_then(|assets| {
-            assets.iter().find_map(|asset| {
-                let name = asset.get("name").and_then(|n| n.as_str())?;
-                if name.to_ascii_lowercase().ends_with(".zip") {
-                    asset
-                        .get("browser_download_url")
-                        .and_then(|u| u.as_str())
-                        .map(str::to_string)
-                } else {
-                    None
-                }
-            })
-        })
-        .ok_or_else(|| anyhow!("no .zip asset found in pxb1988/dex2jar latest release"))?;
-
-    download_to_file(client, &zip_url, zip_path).await?;
+    let dex2jar_urls = vec![
+        "https://gh-proxy.com/https://github.com/pxb1988/dex2jar/releases/download/v2.4/dex-tools-v2.4.zip".to_string(),
+        "https://ghfast.top/https://github.com/pxb1988/dex2jar/releases/download/v2.4/dex-tools-v2.4.zip".to_string(),
+        "https://github.com/pxb1988/dex2jar/releases/download/v2.4/dex-tools-v2.4.zip".to_string(),
+    ];
+    download_with_mirrors_progress(client, &dex2jar_urls, zip_path, |_, _| {}).await?;
     if dest_dir.exists() {
         let _ = tokio::fs::remove_dir_all(dest_dir).await;
     }
     extract_zip(zip_path, dest_dir).await?;
     let _ = tokio::fs::remove_file(zip_path).await;
     Ok(())
+}
+
+async fn download_with_mirrors_progress<F>(
+    client: &reqwest::Client,
+    urls: &[String],
+    dest: &Path,
+    mut on_progress: F,
+) -> Result<()>
+where
+    F: FnMut(u64, u64),
+{
+    let mut last_err: Option<anyhow::Error> = None;
+    for url in urls {
+        match download_to_file_with_progress(client, url, dest, &mut on_progress).await {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                last_err = Some(err);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow!("no download mirror URLs provided")))
 }
 
 async fn download_to_file_with_progress<F>(
@@ -778,13 +880,16 @@ where
             .with_context(|| format!("create parent dir {}", parent.display()))?;
     }
 
-    let response = client
-        .get(url)
-        .header(reqwest::header::USER_AGENT, "SolisReel")
-        .timeout(Duration::from_secs(300))
-        .send()
-        .await
-        .with_context(|| format!("request {url}"))?;
+    let response = tokio::time::timeout(
+        Duration::from_secs(15),
+        client
+            .get(url)
+            .header(reqwest::header::USER_AGENT, "SolisReel")
+            .send(),
+    )
+    .await
+    .map_err(|_| anyhow!("connect/header timeout (15s) for {url}"))?
+    .with_context(|| format!("request {url}"))?;
 
     let status = response.status();
     if !status.is_success() {
@@ -811,7 +916,13 @@ where
     let mut last_reported: u64 = 0;
     const REPORT_INTERVAL: u64 = 256 * 1024;
 
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(15), stream.next())
+            .await
+            .map_err(|_| anyhow!("download stalled (15s no data) from {url}"))?;
+        let Some(chunk) = next else {
+            break;
+        };
         let bytes = chunk.with_context(|| format!("read response chunk from {url}"))?;
         file.write_all(&bytes)
             .await
@@ -837,6 +948,7 @@ where
     Ok(())
 }
 
+#[allow(dead_code)]
 async fn download_to_file(client: &reqwest::Client, url: &str, dest: &Path) -> Result<()> {
     download_to_file_with_progress(client, url, dest, |_, _| {}).await
 }
