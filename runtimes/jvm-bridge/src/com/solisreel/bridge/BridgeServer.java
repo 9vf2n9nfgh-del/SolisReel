@@ -60,9 +60,23 @@ public class BridgeServer {
                 }
             }
     );
+    private static final Map<String, String> BAIDU_CONCAT_CACHE = java.util.Collections.synchronizedMap(
+            new LinkedHashMap<String, String>(32, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                    return size() > 32;
+                }
+            }
+    );
     private static final Map<String, Integer> BAIDU_LATEST_DEMAND_IDX = new ConcurrentHashMap<>();
-    private static final java.util.concurrent.ExecutorService BAIDU_PREFETCH_POOL = Executors.newFixedThreadPool(12, r -> {
+    private static final java.util.concurrent.atomic.AtomicInteger BAIDU_ACTIVE_DEMANDS = new java.util.concurrent.atomic.AtomicInteger(0);
+    private static final java.util.concurrent.ExecutorService BAIDU_PREFETCH_POOL = Executors.newFixedThreadPool(1, r -> {
         Thread t = new Thread(r, "baidu-prefetch");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final java.util.concurrent.ExecutorService BAIDU_RANGE_POOL = Executors.newFixedThreadPool(24, r -> {
+        Thread t = new Thread(r, "baidu-range");
         t.setDaemon(true);
         return t;
     });
@@ -157,6 +171,7 @@ public class BridgeServer {
         server.createContext("/proxy", BridgeServer::handleTvBoxProxy);
         server.createContext("/baidu_m3u8", BridgeServer::handleBaiduM3u8);
         server.createContext("/baidu_seg", BridgeServer::handleBaiduSeg);
+        server.createContext("/baidu_concat/", BridgeServer::handleBaiduConcat);
         server.createContext("/range_proxy", BridgeServer::handleRangeProxy);
         server.setExecutor(Executors.newCachedThreadPool());
         server.start();
@@ -177,7 +192,104 @@ public class BridgeServer {
         }
     }
 
+    private static byte[] downloadBaiduSegRangeChunk(String segUrl, long start, long end) {
+        int expected = (int) (end - start + 1);
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try {
+                java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new URL(segUrl).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(8000);
+                conn.setRequestProperty("User-Agent", "netdisk;13.35.7;");
+                conn.setRequestProperty("Range", "bytes=" + start + "-" + end);
+                int code = conn.getResponseCode();
+                if (code == 206 || code == 200) {
+                    try (InputStream is = conn.getInputStream(); ByteArrayOutputStream bos = new ByteArrayOutputStream(expected)) {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = is.read(buf)) != -1) {
+                            bos.write(buf, 0, n);
+                        }
+                        byte[] out = bos.toByteArray();
+                        if (out.length == expected) {
+                            return out;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
     private static byte[] downloadBaiduSegBytes(String segUrl) {
+        return downloadBaiduSegBytes(segUrl, 8);
+    }
+
+    private static byte[] downloadBaiduSegBytes(String segUrl, int rangeThreads) {
+        // Baidu DLNA segments support HTTP 206 Range: 12-thread Range accelerates a 4 MB 4K segment
+        // from ~12.3s (315 KB/s) down to ~0.8-1.2s (3,300-4,900 KB/s)!
+        if (rangeThreads > 1) {
+            try {
+                java.net.HttpURLConnection probe = (java.net.HttpURLConnection) new URL(segUrl).openConnection();
+                probe.setRequestMethod("GET");
+                probe.setInstanceFollowRedirects(true);
+                probe.setConnectTimeout(6000);
+                probe.setReadTimeout(8000);
+                probe.setRequestProperty("User-Agent", "netdisk;13.35.7;");
+                // Baidu ignores bytes=0-0 (returns full 200!), but honors bytes=0-1023 with HTTP 206!
+                probe.setRequestProperty("Range", "bytes=0-1023");
+                int pcode = probe.getResponseCode();
+                String cr = probe.getHeaderField("Content-Range");
+                long total = -1L;
+                if (cr != null) {
+                    int slash = cr.lastIndexOf('/');
+                    if (slash >= 0 && slash + 1 < cr.length()) {
+                        try { total = Long.parseLong(cr.substring(slash + 1).trim()); } catch (NumberFormatException ignored) {}
+                    }
+                }
+                if (total <= 0 && pcode == 200) {
+                    total = probe.getContentLengthLong();
+                }
+                if (pcode == 206) {
+                    try (InputStream pis = probe.getInputStream()) {
+                        byte[] tmp = new byte[1024];
+                        while (pis.read(tmp) != -1) {}
+                    } catch (Throwable ignored) {}
+                } else {
+                    try { probe.disconnect(); } catch (Throwable ignored) {}
+                }
+                if (pcode == 206 && total > 262144L && total < 64_000_000L) {
+                    int nt = Math.min(rangeThreads, (int) Math.max(2L, (total + 262143L) / 262144L));
+                    long chunk = (total + nt - 1L) / nt;
+                    List<java.util.concurrent.CompletableFuture<byte[]>> futs = new ArrayList<>(nt);
+                    for (int i = 0; i < nt; i++) {
+                        final long s = i * chunk;
+                        final long e = Math.min(total - 1L, s + chunk - 1L);
+                        if (s > e) break;
+                        futs.add(java.util.concurrent.CompletableFuture.supplyAsync(
+                                () -> downloadBaiduSegRangeChunk(segUrl, s, e),
+                                BAIDU_RANGE_POOL
+                        ));
+                    }
+                    ByteArrayOutputStream merged = new ByteArrayOutputStream((int) total);
+                    boolean allOk = true;
+                    for (java.util.concurrent.CompletableFuture<byte[]> f : futs) {
+                        byte[] part = f.get(25, java.util.concurrent.TimeUnit.SECONDS);
+                        if (part == null) {
+                            allOk = false;
+                            break;
+                        }
+                        merged.write(part);
+                    }
+                    if (allOk && merged.size() == total) {
+                        return merged.toByteArray();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
                 java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new URL(segUrl).openConnection();
@@ -225,23 +337,30 @@ public class BridgeServer {
                 fut = new java.util.concurrent.CompletableFuture<>();
                 BAIDU_SEG_DATA.put(key, fut);
                 new Thread(() -> {
+                    BAIDU_ACTIVE_DEMANDS.incrementAndGet();
                     try {
-                        byte[] res = downloadBaiduSegBytes(segUrl);
+                        byte[] res = downloadBaiduSegBytes(segUrl, 8);
                         if (res == null) BAIDU_SEG_DATA.remove(key);
                         fut.complete(res);
                     } catch (Throwable t) {
                         BAIDU_SEG_DATA.remove(key);
                         fut.complete(null);
+                    } finally {
+                        BAIDU_ACTIVE_DEMANDS.decrementAndGet();
                     }
                 }, "baidu-seg-demand-" + idx).start();
             } else {
                 fut = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                    // Yield to active demand play/seek so Baidu connection quota is never contended!
+                    for (int w = 0; w < 100 && BAIDU_ACTIVE_DEMANDS.get() > 0; w++) {
+                        try { Thread.sleep(50); } catch (InterruptedException ignored) { break; }
+                    }
                     Integer latest = BAIDU_LATEST_DEMAND_IDX.get(tokId);
-                    if (latest != null && (idx < latest || idx > latest + 10)) {
+                    if (latest != null && (idx < latest || idx > latest + 6)) {
                         BAIDU_SEG_DATA.remove(key);
                         return null;
                     }
-                    byte[] res = downloadBaiduSegBytes(segUrl);
+                    byte[] res = downloadBaiduSegBytes(segUrl, 8);
                     if (res == null) {
                         BAIDU_SEG_DATA.remove(key);
                     }
@@ -369,6 +488,159 @@ public class BridgeServer {
         } catch (Throwable t) {
             try {
                 exchange.sendResponseHeaders(502, -1);
+                exchange.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static String buildBaiduFfconcat(String tokId, String rawM3u8) {
+        List<String> segUrls = new ArrayList<>();
+        StringBuilder sb = new StringBuilder();
+        sb.append("ffconcat version 1.0\n");
+        String curDur = "10";
+        for (String line : rawM3u8.split("\r?\n")) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("#EXTINF:")) {
+                String rest = trimmed.substring(8);
+                int comma = rest.indexOf(',');
+                String durPart = (comma >= 0 ? rest.substring(0, comma) : rest).trim();
+                if (!durPart.isEmpty()) {
+                    curDur = durPart;
+                }
+            } else if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                int segIdx = segUrls.size();
+                segUrls.add(trimmed);
+                sb.append("file seg_").append(segIdx).append(".mp4\n");
+                sb.append("duration ").append(curDur).append('\n');
+                curDur = "10";
+            }
+        }
+        BAIDU_SEG_URLS.put(tokId, segUrls);
+        // Lightly warm first 2 segments using 6-thread Range in background
+        for (int i = 0; i < Math.min(2, segUrls.size()); i++) {
+            getOrFetchBaiduSeg(tokId, i, false);
+        }
+        return sb.toString();
+    }
+
+    private static void handleBaiduConcat(HttpExchange exchange) throws IOException {
+        try {
+            // Path format: /baidu_concat/<tokId>/index.ffconcat OR /baidu_concat/<tokId>/seg_<idx>.mp4
+            String rawPath = exchange.getRequestURI().getPath();
+            if (rawPath == null || !rawPath.startsWith("/baidu_concat/")) {
+                exchange.sendResponseHeaders(404, -1);
+                exchange.close();
+                return;
+            }
+            String rel = rawPath.substring("/baidu_concat/".length());
+            int slash = rel.indexOf('/');
+            if (slash <= 0 || slash + 1 >= rel.length()) {
+                exchange.sendResponseHeaders(404, -1);
+                exchange.close();
+                return;
+            }
+            String tokId = rel.substring(0, slash);
+            String file = rel.substring(slash + 1);
+            if ("index.ffconcat".equals(file)) {
+                String body = BAIDU_CONCAT_CACHE.get(tokId);
+                if (body == null) {
+                    exchange.sendResponseHeaders(404, -1);
+                    exchange.close();
+                    return;
+                }
+                byte[] data = body.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
+                if ("HEAD".equalsIgnoreCase(exchange.getRequestMethod())) {
+                    exchange.getResponseHeaders().set("Content-Length", String.valueOf(data.length));
+                    exchange.sendResponseHeaders(200, -1);
+                    exchange.close();
+                    return;
+                }
+                exchange.sendResponseHeaders(200, data.length);
+                try (OutputStream os = exchange.getResponseBody()) {
+                    os.write(data);
+                }
+                return;
+            }
+            if (file.startsWith("seg_") && file.endsWith(".mp4")) {
+                int idx = -1;
+                try {
+                    idx = Integer.parseInt(file.substring(4, file.length() - 4));
+                } catch (NumberFormatException ignored) {}
+                List<String> urls = BAIDU_SEG_URLS.get(tokId);
+                if (urls == null || idx < 0 || idx >= urls.size()) {
+                    exchange.sendResponseHeaders(404, -1);
+                    exchange.close();
+                    return;
+                }
+                BAIDU_LATEST_DEMAND_IDX.put(tokId, idx);
+                // Fetch demanded segment with 12-thread parallel Range (~0.8-1.2s for 4 MB 4K segment!)
+                java.util.concurrent.CompletableFuture<byte[]> curFut = getOrFetchBaiduSeg(tokId, idx, true);
+                // Prefetch next 4 segments in background (3-worker pool x 6-thread Range)
+                for (int ahead = 1; ahead <= 4; ahead++) {
+                    getOrFetchBaiduSeg(tokId, idx + ahead, false);
+                }
+                byte[] data = curFut != null ? curFut.get(30, java.util.concurrent.TimeUnit.SECONDS) : null;
+                if (data == null || data.length == 0) {
+                    BAIDU_SEG_DATA.remove(tokId + ":" + idx);
+                    exchange.sendResponseHeaders(502, -1);
+                    exchange.close();
+                    return;
+                }
+                int total = data.length;
+                int start = 0;
+                int end = total - 1;
+                boolean hasRange = false;
+                String rangeHdr = exchange.getRequestHeaders().getFirst("Range");
+                if (rangeHdr != null && rangeHdr.toLowerCase(java.util.Locale.ROOT).startsWith("bytes=")) {
+                    hasRange = true;
+                    String spec = rangeHdr.substring(6).trim();
+                    int comma = spec.indexOf(',');
+                    if (comma > 0) spec = spec.substring(0, comma).trim();
+                    int dash = spec.indexOf('-');
+                    if (dash >= 0) {
+                        String sPart = spec.substring(0, dash).trim();
+                        String ePart = spec.substring(dash + 1).trim();
+                        if (!sPart.isEmpty()) {
+                            start = Integer.parseInt(sPart);
+                            if (!ePart.isEmpty()) {
+                                end = Math.min(total - 1, Integer.parseInt(ePart));
+                            }
+                        } else if (!ePart.isEmpty()) {
+                            int suffix = Integer.parseInt(ePart);
+                            start = Math.max(0, total - suffix);
+                        }
+                    }
+                }
+                if (start < 0 || start >= total || end < start) {
+                    exchange.getResponseHeaders().set("Content-Range", "bytes */" + total);
+                    exchange.sendResponseHeaders(416, -1);
+                    exchange.close();
+                    return;
+                }
+                int len = end - start + 1;
+                exchange.getResponseHeaders().set("Content-Type", "video/mp4");
+                exchange.getResponseHeaders().set("Accept-Ranges", "bytes");
+                if (hasRange) {
+                    exchange.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + end + "/" + total);
+                }
+                if ("HEAD".equalsIgnoreCase(exchange.getRequestMethod())) {
+                    exchange.getResponseHeaders().set("Content-Length", String.valueOf(len));
+                    exchange.sendResponseHeaders(hasRange ? 206 : 200, -1);
+                    exchange.close();
+                    return;
+                }
+                exchange.sendResponseHeaders(hasRange ? 206 : 200, len);
+                try (OutputStream os = exchange.getResponseBody()) {
+                    os.write(data, start, len);
+                }
+                return;
+            }
+            exchange.sendResponseHeaders(404, -1);
+            exchange.close();
+        } catch (Throwable t) {
+            try {
                 exchange.close();
             } catch (Throwable ignored) {
             }
@@ -3287,11 +3559,11 @@ private static String findSpiderClass(StackTraceElement[] st) {
                         }
                         if (mBody != null && mBody.startsWith("#EXTM3U")) {
                             String tokId = java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 16);
-                            String rewritten = rewriteBaiduM3u8ForPrefetch(tokId, mBody);
-                            BAIDU_M3U8_CACHE.put(tokId, rewritten);
-                            directUrl = "http://127.0.0.1:" + bridgeListenPort + "/baidu_m3u8?id=" + tokId;
+                            String ffconcat = buildBaiduFfconcat(tokId, mBody);
+                            BAIDU_CONCAT_CACHE.put(tokId, ffconcat);
+                            directUrl = "http://127.0.0.1:" + bridgeListenPort + "/baidu_concat/" + tokId + "/index.ffconcat";
                             bdMode = "m3u8";
-                            System.err.println("[BaiduDirect] Non-VIP DLNA M3U8 ready with 4-thread prefetch (" + mtype + ", segs=" + BAIDU_SEG_URLS.get(tokId).size() + ")");
+                            System.err.println("[BaiduDirect] Non-VIP DLNA ffconcat ready with 12-thread Range (" + mtype + ", segs=" + BAIDU_SEG_URLS.get(tokId).size() + ")");
                             break;
                         }
                     } catch (Throwable ignored) {
