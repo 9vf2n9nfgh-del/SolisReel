@@ -3047,15 +3047,68 @@ private static String findSpiderClass(StackTraceElement[] st) {
         return "";
     }
 
-    private static String[] extractPizazzBaiduShareMeta(Spider spider) {
+    private static String[] extractPizazzBaiduShareMeta(Spider spider, String fsId) {
         if (spider == null) return null;
         ClassLoader cl = spider.getClass().getClassLoader();
         if (cl == null) return null;
-        // Pizazz (潇洒 / easy) stores shareIdLong, uk, randsk, b on singleton com.github.catvod.spider.merge.b.j
+        // Pizazz (潇洒 / easy) stores per-share metadata in static maps on com.github.catvod.spider.merge.b.j:
+        //   shareFsIdMap: Map<shareId, List<Long>>
+        //   ukMap:        Map<shareId, uk>
+        //   bdclndMap:    Map<shareId, bdclnd>
         String[] candidates = {"com.github.catvod.spider.merge.b.j"};
         for (String clsName : candidates) {
             try {
                 Class<?> cls = Class.forName(clsName, false, cl);
+                if (fsId != null && !fsId.isEmpty()) {
+                    try {
+                        java.lang.reflect.Field fShareMap = cls.getDeclaredField("shareFsIdMap");
+                        fShareMap.setAccessible(true);
+                        Object rawShareMap = fShareMap.get(null);
+                        if (rawShareMap instanceof Map) {
+                            String matchedShareId = "";
+                            for (Map.Entry<?, ?> entry : ((Map<?, ?>) rawShareMap).entrySet()) {
+                                Object val = entry.getValue();
+                                if (val instanceof List) {
+                                    for (Object item : (List<?>) val) {
+                                        if (item != null && fsId.equals(item.toString().trim())) {
+                                            matchedShareId = entry.getKey() != null ? entry.getKey().toString().trim() : "";
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (!matchedShareId.isEmpty()) break;
+                            }
+                            if (!matchedShareId.isEmpty()) {
+                                String uk = "";
+                                String bdclnd = "";
+                                try {
+                                    java.lang.reflect.Field fUk = cls.getDeclaredField("ukMap");
+                                    fUk.setAccessible(true);
+                                    Object rawUk = fUk.get(null);
+                                    if (rawUk instanceof Map) {
+                                        Object u = ((Map<?, ?>) rawUk).get(matchedShareId);
+                                        if (u != null) uk = u.toString().trim();
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                                try {
+                                    java.lang.reflect.Field fBd = cls.getDeclaredField("bdclndMap");
+                                    fBd.setAccessible(true);
+                                    Object rawBd = fBd.get(null);
+                                    if (rawBd instanceof Map) {
+                                        Object b = ((Map<?, ?>) rawBd).get(matchedShareId);
+                                        if (b != null) bdclnd = b.toString().trim();
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                                if (!uk.isEmpty()) {
+                                    return new String[]{matchedShareId, uk, "", bdclnd};
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
                 Object inst = null;
                 for (Method m : cls.getDeclaredMethods()) {
                     if (java.lang.reflect.Modifier.isStatic(m.getModifiers())
@@ -3071,6 +3124,20 @@ private static String findSpiderClass(StackTraceElement[] st) {
                 String uk = readStringField(inst, "uk");
                 String randsk = readStringField(inst, "randsk");
                 String surl = readStringField(inst, "b");
+                if (shareId.isEmpty() || uk.isEmpty()) {
+                    try {
+                        java.lang.reflect.Field fc = cls.getDeclaredField("c");
+                        fc.setAccessible(true);
+                        Object rawC = fc.get(inst);
+                        if (rawC instanceof Map) {
+                            Map<?, ?> cm = (Map<?, ?>) rawC;
+                            if (shareId.isEmpty() && cm.get("shareid") != null) shareId = cm.get("shareid").toString().trim();
+                            if (uk.isEmpty() && cm.get("uk") != null) uk = cm.get("uk").toString().trim();
+                            if (randsk.isEmpty() && cm.get("randsk") != null) randsk = cm.get("randsk").toString().trim();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
                 if (!shareId.isEmpty() && !uk.isEmpty()) {
                     return new String[]{shareId, uk, surl, randsk};
                 }
@@ -3212,7 +3279,7 @@ private static String findSpiderClass(StackTraceElement[] st) {
                     }
                 } else if (isBaidu && payload.matches("\\d{6,}")) {
                     String bdCookie = lastBaiduCookie != null ? lastBaiduCookie : "";
-                    String[] meta = !bdCookie.isEmpty() ? extractPizazzBaiduShareMeta(spider) : null;
+                    String[] meta = !bdCookie.isEmpty() ? extractPizazzBaiduShareMeta(spider, payload) : null;
                     if (meta != null && meta.length >= 4) {
                         String[] resolved = resolveBaiduShareDirectUrl(meta[0], meta[1], meta[2], payload, meta[3], bdCookie);
                         if (resolved != null && resolved.length >= 2 && resolved[0] != null && !resolved[0].isEmpty()) {
