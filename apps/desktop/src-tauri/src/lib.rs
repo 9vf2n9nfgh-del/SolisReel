@@ -247,13 +247,17 @@ fn unwrap_local_spider_proxy_url(url: &str) -> Option<(String, HashMap<String, S
         return None;
     }
     let query = url.split_once('?')?.1.split('#').next()?;
+    let is_dead_android_port = lower.contains(":6677/") || lower.contains(":5266/");
+    let mut do_param: Option<String> = None;
     let mut target_url: Option<String> = None;
     let mut headers = HashMap::new();
     for pair in query.split('&') {
         let Some((k, v)) = pair.split_once('=') else {
             continue;
         };
-        if k == "url" {
+        if k.eq_ignore_ascii_case("do") {
+            do_param = Some(percent_decode_component(v).trim().to_ascii_lowercase());
+        } else if k == "url" {
             let decoded = percent_decode_component(v).trim().to_string();
             if decoded.starts_with(http_prefix) || decoded.starts_with(https_prefix) {
                 target_url = Some(decoded);
@@ -271,6 +275,15 @@ fn unwrap_local_spider_proxy_url(url: &str) -> Option<(String, HashMap<String, S
                         }
                     }
                 }
+            }
+        }
+    }
+    // 禁止拆包蜘蛛自定义功能代理（如 do=hxq / do=m3u8 等动态防盗链签名或解密代理），
+    // 仅在死端口（6677/5266）或纯直链转发（无 do 或 do=proxy/down/download）时拆包
+    if !is_dead_android_port {
+        if let Some(ref d) = do_param {
+            if !d.is_empty() && !matches!(d.as_str(), "proxy" | "down" | "download" | "redirect") {
+                return None;
             }
         }
     }
@@ -838,7 +851,10 @@ if lower_final.contains("mpvideo") && lower_final.contains("qpic") && !req.custo
     let is_cloud_drive = req.is_quark || unwrapped_spider_proxy || ["quark", "ucweb", "pds.uc.cn", "drive.uc.cn", "uc.cn", "drive-pc", "alipan", "aliyundrive", "115cdn", "115", "189", "xunlei", "baidupcs", "123pan"].iter().any(|kw| lower_url.contains(kw));
     let is_iso_media = lower_url.contains(".iso") || lower_ep.contains(".iso");
     let is_vod_hls_candidate = req.source_id != "live"
-        && (lower_url.contains(".m3u8") || lower_url.contains("do=m3u8"))
+        && (lower_url.contains(".m3u8")
+            || lower_url.contains("do=m3u8")
+            || lower_url.contains("do=hxq")
+            || lower_url.contains("getm3u8"))
         && !lower_url.contains("/baidu_concat/")
         && !lower_url.contains("/range_proxy")
         && !lower_url.contains("/live.")
