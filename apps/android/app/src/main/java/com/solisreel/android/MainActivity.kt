@@ -3961,7 +3961,7 @@ fun Media3PlayerOverlay(
                 )
             }
 
-            // 1.5 纯音频/音乐线路自动视觉覆盖层（高斯模糊海报 + 旋转黑胶 + 同步滚动歌词，有视频帧时自动隐藏）
+            // 1.5 纯音频/音乐线路自动检测状态（实际渲染在手势层之上，以便上一曲/暂停/下一曲与点击歌词可正常交互）
             val currentEpName = session.episodes.getOrNull(session.currentIndex)?.name.orEmpty()
             val effectivePlayUrl = resolvedUrl ?: session.directUrl
             val likelyAudioRoute = remember(session.sourceKey, session.routeName, session.title, currentEpName, effectivePlayUrl, session.isLive) {
@@ -3976,20 +3976,6 @@ fun Media3PlayerOverlay(
             val hasVideoFrame = videoWidth > 0 && videoHeight > 0
             val detectedPureAudio = !session.isLive && !hasVideoFrame && durationMs > 5_000L && currentPosMs > 300L
             val showAudioVisual = !resolving && !hasVideoFrame && (likelyAudioRoute || detectedPureAudio)
-            if (showAudioVisual) {
-                MusicVisualOverlay(
-                    vodName = session.title,
-                    episodeName = currentEpName,
-                    fallbackPoster = session.poster,
-                    currentPosMs = currentPosMs,
-                    isPlaying = isPlaying,
-                    onSeekTo = { targetMs ->
-                        exoPlayer.seekTo(targetMs)
-                        currentPosMs = targetMs
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
 
             PlayerDanmakuLayer(items = danmakuItems, positionMs = currentPosMs, enabled = danmakuEnabled, modifier = Modifier.fillMaxSize()) //（按 currentPosMs 同步，不影响播放画面尺寸）
             if (danmakuEnabled && danmakuList.isNotEmpty() && !resolving) {
@@ -4141,6 +4127,39 @@ fun Media3PlayerOverlay(
                         }
                     }
             ) {}
+
+            if (showAudioVisual) {
+                MusicVisualOverlay(
+                    vodName = session.title,
+                    episodeName = currentEpName,
+                    fallbackPoster = session.poster,
+                    currentPosMs = currentPosMs,
+                    isPlaying = isPlaying,
+                    hasPrev = session.currentIndex > 0,
+                    hasNext = session.currentIndex + 1 < session.episodes.size,
+                    onPrev = {
+                        if (session.currentIndex > 0) onSwitchEpisode(session.currentIndex - 1)
+                    },
+                    onTogglePlay = {
+                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                    },
+                    onNext = {
+                        if (session.currentIndex + 1 < session.episodes.size) onSwitchEpisode(session.currentIndex + 1)
+                    },
+                    onBackgroundTap = {
+                        if (activeBottomPanel.isNotEmpty()) {
+                            activeBottomPanel = ""
+                        } else {
+                            showControls = !showControls
+                        }
+                    },
+                    onSeekTo = { targetMs ->
+                        exoPlayer.seekTo(targetMs)
+                        currentPosMs = targetMs
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
 
             // 手势/倍速提示胶囊
             if (isLongPressSpeed) {

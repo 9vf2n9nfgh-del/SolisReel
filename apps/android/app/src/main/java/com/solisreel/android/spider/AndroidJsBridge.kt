@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -18,11 +19,16 @@ import org.json.JSONObject
 import java.io.File
 import java.net.URL
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 class AndroidJsBridge(private val context: Context) {
 
@@ -37,6 +43,7 @@ class AndroidJsBridge(private val context: Context) {
 
     private val scriptCache = ConcurrentHashMap<String, String>()
     private val pendingCalls = ConcurrentHashMap<String, CompletableFuture<String>>()
+    private val asyncHttpExecutor = Executors.newCachedThreadPool()
     private val prefs by lazy {
         context.getSharedPreferences("solis_js_local", Context.MODE_PRIVATE)
     }
@@ -70,9 +77,17 @@ class AndroidJsBridge(private val context: Context) {
                             request: WebResourceRequest?
                         ): Boolean = true
                     }
+                    val lxAdapterJs = runCatching {
+                        context.assets.open("solis_lx_adapter.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    }.getOrDefault("")
+                    val bootstrapHtml = if (lxAdapterJs.isNotBlank()) {
+                        BOOTSTRAP_HTML.replace("</body>", "<script>\n$lxAdapterJs\n</script>\n</body>")
+                    } else {
+                        BOOTSTRAP_HTML
+                    }
                     loadDataWithBaseURL(
                         "https://solisreel.local/",
-                        BOOTSTRAP_HTML,
+                        bootstrapHtml,
                         "text/html",
                         "UTF-8",
                         null
@@ -113,7 +128,7 @@ class AndroidJsBridge(private val context: Context) {
             } else {
                 loadScript(siteId, api, baseUrl)
             }
-        val scriptCode = transformEsmToClassic(rawJs)
+            val scriptCode = if (isLxMusicScript(rawJs)) rawJs else transformEsmToClassic(rawJs)
         
             val wv = ensureWebView()
             val callId = UUID.randomUUID().toString()
@@ -143,6 +158,15 @@ class AndroidJsBridge(private val context: Context) {
         } catch (e: Exception) {
             errorJson(e.message ?: e.javaClass.simpleName)
         }
+    }
+
+    private fun isLxMusicScript(code: String): Boolean {
+        if (code.length < 40) return false
+        return code.contains("globalThis.lx") ||
+            code.contains("EVENT_NAMES.inited") ||
+            code.contains("globalThis['SERVER_SCRIPT_CONFIG']") ||
+            code.contains("globalThis[\"SERVER_SCRIPT_CONFIG\"]") ||
+            (Regex("""\blx\.on\s*\(""").containsMatchIn(code) && Regex("""\blx\.send\s*\(""").containsMatchIn(code))
     }
 
     private fun transformEsmToClassic(script: String): String {
@@ -380,6 +404,51 @@ val body = match.value.removePrefix(match.groupValues[1]).trim().replace("*/", "
         }
 
         @JavascriptInterface
+        fun reqAsync(reqId: String, url: String, optionsJson: String) {
+            asyncHttpExecutor.execute {
+                val respJson = req(url, optionsJson)
+                mainHandler.post {
+                    webView?.evaluateJavascript(
+                        "window.__solisHttpResolve && window.__solisHttpResolve(${JSONObject.quote(reqId)}, ${JSONObject.quote(respJson)});",
+                        null
+                    )
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun randomBytesBase64(size: Int): String {
+            val bytes = ByteArray(size.coerceIn(1, 1024))
+            SecureRandom().nextBytes(bytes)
+            return Base64.encodeToString(bytes, Base64.NO_WRAP)
+        }
+
+        @JavascriptInterface
+        fun aesEncryptBase64(dataB64: String, mode: String, keyB64: String, ivB64: String): String {
+            return try {
+                val data = Base64.decode(dataB64, Base64.DEFAULT)
+                val keyBytes = Base64.decode(keyB64, Base64.DEFAULT)
+                val m = mode.lowercase()
+                val transform = when {
+                    m.contains("cbc") -> "AES/CBC/PKCS5Padding"
+                    m.contains("ctr") -> "AES/CTR/NoPadding"
+                    else -> "AES/ECB/PKCS5Padding"
+                }
+                val cipher = Cipher.getInstance(transform)
+                val keySpec = SecretKeySpec(keyBytes, "AES")
+                if (m.contains("cbc") || m.contains("ctr")) {
+                    val ivBytes = if (ivB64.isNotBlank()) Base64.decode(ivB64, Base64.DEFAULT) else ByteArray(16)
+                    cipher.init(Cipher.ENCRYPT_MODE, keySpec, IvParameterSpec(ivBytes))
+                } else {
+                    cipher.init(Cipher.ENCRYPT_MODE, keySpec)
+                }
+                Base64.encodeToString(cipher.doFinal(data), Base64.NO_WRAP)
+            } catch (_: Exception) {
+                dataB64
+            }
+        }
+
+        @JavascriptInterface
         fun md5(text: String): String {
             val digest = MessageDigest.getInstance("MD5").digest(text.toByteArray(Charsets.UTF_8))
             return digest.joinToString("") { "%02x".format(it) }
@@ -477,6 +546,14 @@ val body = match.value.removePrefix(match.groupValues[1]).trim().replace("*/", "
   async function loadSpider(siteKey, scriptCode, ext) {
     if (window.__solisSpiders[siteKey]) {
       return window.__solisSpiders[siteKey];
+    }
+
+    if (typeof window.__solisTryLoadLxSpider === "function") {
+      var lxSpider = await window.__solisTryLoadLxSpider(scriptCode);
+      if (lxSpider) {
+        window.__solisSpiders[siteKey] = lxSpider;
+        return lxSpider;
+      }
     }
 
     var spider = null;

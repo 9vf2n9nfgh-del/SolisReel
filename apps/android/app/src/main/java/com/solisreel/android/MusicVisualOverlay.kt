@@ -27,6 +27,13 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -348,6 +355,12 @@ fun MusicVisualOverlay(
     fallbackPoster: String,
     currentPosMs: Long,
     isPlaying: Boolean,
+    hasPrev: Boolean = false,
+    hasNext: Boolean = false,
+    onPrev: () -> Unit = {},
+    onTogglePlay: () -> Unit = {},
+    onNext: () -> Unit = {},
+    onBackgroundTap: () -> Unit = {},
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -411,6 +424,11 @@ fun MusicVisualOverlay(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFF0A1117))
+            .clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null,
+                onClick = onBackgroundTap
+            )
     ) {
         if (visual.posterUrl.isNotBlank()) {
             AsyncImage(
@@ -508,6 +526,59 @@ fun MusicVisualOverlay(
                         fontSize = 11.sp,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                     )
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onPrev,
+                        enabled = hasPrev,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = if (hasPrev) 0.12f else 0.05f))
+                            .border(1.dp, Color.White.copy(alpha = if (hasPrev) 0.22f else 0.08f), CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SkipPrevious,
+                            contentDescription = "上一曲",
+                            tint = Color.White.copy(alpha = if (hasPrev) 0.96f else 0.32f),
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onTogglePlay,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF10B981).copy(alpha = 0.92f))
+                            .border(1.5.dp, Color(0xFFA7F3D0).copy(alpha = 0.55f), CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (isPlaying) "暂停" else "播放",
+                            tint = Color(0xFF052017),
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onNext,
+                        enabled = hasNext,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = if (hasNext) 0.12f else 0.05f))
+                            .border(1.dp, Color.White.copy(alpha = if (hasNext) 0.22f else 0.08f), CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SkipNext,
+                            contentDescription = "下一曲",
+                            tint = Color.White.copy(alpha = if (hasNext) 0.96f else 0.32f),
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
             }
         }
