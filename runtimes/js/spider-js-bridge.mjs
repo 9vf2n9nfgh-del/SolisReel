@@ -769,8 +769,450 @@ async function tryLoadIsolatedDrpyVm(localPath, rawCode) {
   return maybeAdaptSpider(instance);
 }
 
+// =========================================================
+// 洛雪音乐（LX Music）自定义音源脚本通用沙箱适配器
+// 自动识别 globalThis.lx / EVENT_NAMES / SERVER_SCRIPT_CONFIG
+// =========================================================
+function isLxMusicScript(code) {
+  if (typeof code !== 'string' || code.length < 40) return false;
+  return (
+    code.includes('globalThis.lx') ||
+    code.includes('EVENT_NAMES.inited') ||
+    code.includes("globalThis['SERVER_SCRIPT_CONFIG']") ||
+    code.includes('globalThis["SERVER_SCRIPT_CONFIG"]') ||
+    (/\blx\.on\s*\(/.test(code) && /\blx\.send\s*\(/.test(code))
+  );
+}
+
+function parseLxScriptMeta(code) {
+  const getTag = (tag) => {
+    const m = code.match(new RegExp(`@${tag}\\s+([^\\r\\n]+)`));
+    return m ? m[1].trim() : '';
+  };
+  return {
+    name: getTag('name') || 'LX 音乐源',
+    description: getTag('description') || '',
+    version: getTag('version') || '1.0.0',
+    author: getTag('author') || '',
+    homepage: getTag('homepage') || '',
+    rawScript: code,
+  };
+}
+
+async function fetchNeteasePlaylistTracks(playlistId, limit = 30) {
+  const url = `https://music.163.com/api/playlist/detail?id=${playlistId}`;
+  const resp = await fetch(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      Referer: 'https://music.163.com/',
+    },
+    signal: AbortSignal.timeout(10000),
+  });
+  const json = await resp.json();
+  const tracks = json?.result?.tracks || json?.playlist?.tracks || [];
+  return tracks.slice(0, limit).map((t) => {
+    const id = String(t.id || '');
+    const name = String(t.name || '').trim();
+    const artists = (t.artists || t.ar || []).map((a) => a.name).filter(Boolean).join(' / ');
+    const album = String((t.album || t.al || {}).name || '').trim();
+    const pic = String((t.album || t.al || {}).picUrl || '').replace(/^http:\/\//i, 'https://');
+    const durMs = Number(t.duration || t.dt || 0);
+    const secs = Math.floor(durMs / 1000);
+    const interval = secs > 0 ? `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}` : '';
+    return { id, name, singer: artists, albumName: album, pic, interval };
+  }).filter((x) => x.id && x.name);
+}
+
+async function searchNeteaseTracks(keyword, limit = 25) {
+  const url = `https://music.163.com/api/search/get?s=${encodeURIComponent(keyword)}&type=1&limit=${limit}`;
+  const resp = await fetch(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      Referer: 'https://music.163.com/',
+    },
+    signal: AbortSignal.timeout(10000),
+  });
+  const json = await resp.json();
+  const songs = json?.result?.songs || [];
+  const ids = songs.map((s) => s.id).filter(Boolean).slice(0, limit);
+  const picMap = new Map();
+  if (ids.length > 0) {
+    try {
+      const dr = await fetch(`https://music.163.com/api/song/detail/?ids=[${ids.join(',')}]`, {
+        headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://music.163.com/' },
+        signal: AbortSignal.timeout(8000),
+      });
+      const dj = await dr.json();
+      for (const ds of dj?.songs || []) {
+        const p = String(ds?.album?.picUrl || '').replace(/^http:\/\//i, 'https://');
+        if (ds?.id && p) picMap.set(String(ds.id), p);
+      }
+    } catch (_) {}
+  }
+  return songs.slice(0, limit).map((t) => {
+    const id = String(t.id || '');
+    const name = String(t.name || '').trim();
+    const artists = (t.artists || []).map((a) => a.name).filter(Boolean).join(' / ');
+    const album = String(t.album?.name || '').trim();
+    const pic = picMap.get(id) || String(t.album?.picUrl || '').replace(/^http:\/\//i, 'https://');
+    const durMs = Number(t.duration || 0);
+    const secs = Math.floor(durMs / 1000);
+    const interval = secs > 0 ? `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}` : '';
+    return { id, name, singer: artists, albumName: album, pic, interval };
+  }).filter((x) => x.id && x.name);
+}
+
+async function tryLoadLxMusicSpider(localPath, code) {
+  if (!isLxMusicScript(code)) return null;
+
+  const meta = parseLxScriptMeta(code);
+  const scriptMd5 = crypto.createHash('md5').update(code, 'utf8').digest('hex');
+  const EVENT_NAMES = {
+    request: 'request',
+    inited: 'inited',
+    updateAlert: 'updateAlert',
+  };
+
+  let requestHandler = null;
+  let initedSources = null;
+  let resolveInit;
+  const initPromise = new Promise((r) => { resolveInit = r; });
+
+  const lxRequest = (url, options = {}, callback) => {
+    const cb = typeof options === 'function' ? options : callback;
+    const opts = typeof options === 'function' ? {} : (options || {});
+    const controller = new AbortController();
+    const timeoutMs = Number(opts.timeout || 12000);
+    const timer = setTimeout(() => controller.abort(new Error('timeout')), timeoutMs);
+
+    (async () => {
+      try {
+        const method = String(opts.method || 'GET').toUpperCase();
+        const headers = { ...(opts.headers || {}) };
+        let body;
+        if (method !== 'GET' && method !== 'HEAD') {
+          if (opts.form && typeof opts.form === 'object') {
+            body = new URLSearchParams(opts.form).toString();
+            if (!Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
+              headers['Content-Type'] = 'application/x-www-form-urlencoded';
+            }
+          } else if (opts.body !== undefined) {
+            if (typeof opts.body === 'object' && opts.body !== null && !Buffer.isBuffer(opts.body)) {
+              body = JSON.stringify(opts.body);
+              if (!Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
+                headers['Content-Type'] = 'application/json';
+              }
+            } else {
+              body = opts.body;
+            }
+          }
+        }
+        const resp = await fetch(safeUrl(url), {
+          method,
+          headers,
+          body,
+          redirect: opts.follow_max === 0 ? 'manual' : 'follow',
+          signal: controller.signal,
+        });
+        const buf = Buffer.from(await resp.arrayBuffer());
+        const text = buf.toString('utf8');
+        let parsedBody = text;
+        const trimmed = text.trim();
+        if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+          try { parsedBody = JSON.parse(trimmed); } catch (_) {}
+        }
+        const respHeaders = Object.fromEntries(resp.headers.entries());
+        clearTimeout(timer);
+        if (typeof cb === 'function') {
+          cb(null, {
+            statusCode: resp.status,
+            statusMessage: resp.statusText || '',
+            headers: respHeaders,
+            body: parsedBody,
+            raw: buf,
+          }, parsedBody);
+        }
+      } catch (err) {
+        clearTimeout(timer);
+        if (typeof cb === 'function') cb(err, null, null);
+      }
+    })();
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  };
+
+  const lxApi = {
+    EVENT_NAMES,
+    version: '2.0.0',
+    env: { platform: 'win32', version: '2.9.0' },
+    currentScriptInfo: meta,
+    request: lxRequest,
+    on(eventName, handler) {
+      if (eventName === EVENT_NAMES.request && typeof handler === 'function') {
+        requestHandler = handler;
+      }
+    },
+    send(eventName, data) {
+      if (eventName === EVENT_NAMES.inited) {
+        initedSources = data?.sources || {};
+        resolveInit(initedSources);
+      }
+      return Promise.resolve();
+    },
+    utils: {
+      buffer: {
+        from: (...args) => Buffer.from(...args),
+        bufToString: (buf, format = 'utf8') => Buffer.from(buf).toString(format),
+      },
+      crypto: {
+        md5: (str) => crypto.createHash('md5').update(String(str ?? '')).digest('hex'),
+        randomBytes: (size) => crypto.randomBytes(size),
+        aesEncrypt: (buffer, mode, key, iv) => {
+          const cipher = crypto.createCipheriv(mode, key, iv);
+          return Buffer.concat([cipher.update(buffer), cipher.final()]);
+        },
+        rsaEncrypt: (buffer, key) => {
+          return crypto.publicEncrypt({ key, padding: crypto.constants.RSA_NO_PADDING }, buffer);
+        },
+      },
+    },
+  };
+
+  const sandbox = {
+    lx: lxApi,
+    SCRIPT_MD5: scriptMd5,
+    Buffer,
+    URL,
+    URLSearchParams,
+    TextEncoder,
+    TextDecoder,
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    Promise,
+    JSON,
+    Math,
+    Date,
+    RegExp,
+    Error,
+    TypeError,
+    RangeError,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Map,
+    Set,
+    WeakMap,
+    WeakSet,
+    Symbol,
+    Uint8Array,
+    Int32Array,
+    BigInt,
+    parseInt,
+    parseFloat,
+    isNaN,
+    isFinite,
+    encodeURIComponent,
+    decodeURIComponent,
+    encodeURI,
+    decodeURI,
+    atob: (s) => Buffer.from(String(s), 'base64').toString('binary'),
+    btoa: (s) => Buffer.from(String(s), 'binary').toString('base64'),
+    process: { env: {}, platform: 'win32', version: process.version },
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.self = sandbox;
+  sandbox.window = sandbox;
+  sandbox.global = sandbox;
+
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(code, ctx, { filename: localPath });
+  await Promise.race([initPromise, new Promise((r) => setTimeout(r, 2500))]);
+
+  const trackCache = new Map();
+  const rememberTrack = (t) => {
+    trackCache.set(t.id, t);
+    return {
+      vod_id: `lx_wy_${t.id}`,
+      vod_name: t.singer ? `${t.singer} - ${t.name}` : t.name,
+      vod_pic: t.pic || '',
+      vod_remarks: t.albumName || t.interval || '音乐',
+    };
+  };
+
+  const CATEGORIES = [
+    { type_id: '3778678', type_name: '热歌榜' },
+    { type_id: '3779629', type_name: '新歌榜' },
+    { type_id: '19723756', type_name: '飙升榜' },
+    { type_id: '2884035', type_name: '原创榜' },
+    { type_id: 'classic', type_name: '经典金曲' },
+  ];
+
+  const QUALITY_LABELS = {
+    master: '母带无损',
+    hires: 'Hi-Res无损',
+    flac: 'FLAC无损',
+    '320k': '320K极高',
+    '128k': '128K标准',
+  };
+
+  const getAvailableQualities = () => {
+    const raw = initedSources?.wy?.qualitys || initedSources?.kw?.qualitys || ['flac', '320k', '128k'];
+    const pref = ['hires', 'flac', '320k', '128k'];
+    const list = pref.filter((q) => raw.includes(q));
+    return list.length ? list : ['320k', '128k'];
+  };
+
+  return {
+    async init() { return ''; },
+    async homeContent() {
+      let list = [];
+      try {
+        const tracks = await fetchNeteasePlaylistTracks('3778678', 30);
+        list = tracks.map(rememberTrack);
+      } catch (_) {}
+      return { class: CATEGORIES, list };
+    },
+    async categoryContent(tid, pg) {
+      const page = Math.max(1, Number(pg || 1));
+      const idStr = String(tid || '3778678');
+      let tracks = [];
+      try {
+        if (idStr === 'classic') {
+          tracks = await searchNeteaseTracks('经典华语金曲', 30);
+        } else {
+          tracks = await fetchNeteasePlaylistTracks(idStr, page * 30);
+          tracks = tracks.slice((page - 1) * 30, page * 30);
+        }
+      } catch (_) {}
+      return {
+        page,
+        pagecount: 3,
+        limit: 30,
+        total: tracks.length,
+        list: tracks.map(rememberTrack),
+      };
+    },
+    async searchContent(wdOrParams) {
+      const wd = typeof wdOrParams === 'string'
+        ? wdOrParams
+        : String(wdOrParams?.wd || wdOrParams?.keyword || wdOrParams?.key || '').trim();
+      if (!wd) return { list: [] };
+      const tracks = await searchNeteaseTracks(wd, 25);
+      return { list: tracks.map(rememberTrack) };
+    },
+    async detailContent(idsArg) {
+      const rawId = Array.isArray(idsArg) ? String(idsArg[0] || '') : String(idsArg || '');
+      const songId = rawId.replace(/^lx_wy_/, '').trim();
+      let t = trackCache.get(songId);
+      if (!t && songId) {
+        try {
+          const dr = await fetch(`https://music.163.com/api/song/detail/?ids=[${songId}]`, {
+            headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://music.163.com/' },
+            signal: AbortSignal.timeout(8000),
+          });
+          const dj = await dr.json();
+          const ds = (dj?.songs || [])[0];
+          if (ds) {
+            const secs = Math.floor(Number(ds.duration || 0) / 1000);
+            t = {
+              id: songId,
+              name: String(ds.name || songId),
+              singer: (ds.artists || []).map((a) => a.name).filter(Boolean).join(' / '),
+              albumName: String(ds.album?.name || ''),
+              pic: String(ds.album?.picUrl || '').replace(/^http:\/\//i, 'https://'),
+              interval: secs > 0 ? `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}` : '',
+            };
+            trackCache.set(songId, t);
+          }
+        } catch (_) {}
+      }
+      if (!t) {
+        t = { id: songId, name: songId, singer: '', albumName: '', pic: '', interval: '' };
+      }
+      const qualities = getAvailableQualities();
+      const epDisplay = t.singer ? `${t.singer} - ${t.name}` : t.name;
+      const playFrom = qualities.map((q) => `音乐·${QUALITY_LABELS[q] || q}`).join('$$$');
+      const playUrl = qualities
+        .map((q) => {
+          const payload = Buffer.from(JSON.stringify({
+            source: initedSources?.wy ? 'wy' : (Object.keys(initedSources || {})[0] || 'wy'),
+            quality: q,
+            musicInfo: {
+              id: t.id,
+              songmid: t.id,
+              name: t.name,
+              singer: t.singer,
+              albumName: t.albumName,
+              interval: t.interval,
+            },
+          }), 'utf8').toString('base64url');
+          return `${epDisplay}$lxplay://${payload}`;
+        })
+        .join('$$$');
+
+      return {
+        list: [{
+          vod_id: rawId,
+          vod_name: t.singer ? `${t.singer} - ${t.name}` : t.name,
+          vod_pic: t.pic,
+          vod_remarks: t.albumName || meta.name,
+          vod_content: `${meta.name} ${meta.version} · ${t.singer || '未知歌手'}《${t.name}》${t.albumName ? `（专辑：${t.albumName}）` : ''}`,
+          vod_play_from: playFrom,
+          vod_play_url: playUrl,
+        }],
+      };
+    },
+    async playerContent(flagOrParams, idArg) {
+      if (typeof requestHandler !== 'function') {
+        throw new Error(`${meta.name} 未注册 LX request 处理器`);
+      }
+      const rawId = typeof flagOrParams === 'object' && flagOrParams !== null
+        ? String(flagOrParams.id || flagOrParams.url || '')
+        : String(idArg || '');
+      const b64 = rawId.replace(/^lxplay:\/\//, '').trim();
+      const spec = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8'));
+      const src = spec.source || 'wy';
+      const musicInfo = spec.musicInfo || {};
+      const prefOrder = [spec.quality, 'flac', '320k', '128k'].filter((v, i, a) => v && a.indexOf(v) === i);
+      let lastErr = null;
+      for (const q of prefOrder) {
+        try {
+          const url = await requestHandler({
+            action: 'musicUrl',
+            source: src,
+            info: { type: q, musicInfo },
+          });
+          if (typeof url === 'string' && /^https?:\/\//i.test(url.trim())) {
+            return {
+              parse: 0,
+              jx: 0,
+              url: url.trim(),
+              header: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+            };
+          }
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      throw new Error(`${meta.name} 获取音频链接失败: ${lastErr?.message || lastErr || '无可用音质'}`);
+    },
+  };
+}
+
 async function loadSpiderModule(api) {
   const { localPath, code } = await resolveSpiderPath(api);
+  const lxSpider = await tryLoadLxMusicSpider(localPath, code);
+  if (lxSpider) {
+    return lxSpider;
+  }
   const isolated = await tryLoadIsolatedDrpyVm(localPath, code);
   if (isolated) {
     return isolated;
