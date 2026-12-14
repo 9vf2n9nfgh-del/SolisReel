@@ -159,6 +159,122 @@
     try { return JSON.parse(text); } catch (_) { return {}; }
   }
 
+  async function fetchKugouBoards() {
+    const url = 'http://mobilecdnbj.kugou.com/api/v3/rank/list?version=9108&plat=0&showtype=2&parentid=0&apiver=6&area_code=1&withsong=0';
+    const resp = await httpAsync(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+    const json = parseJsonSafe(resp.content);
+    const list = (json && json.data && json.data.info) || [];
+    return list
+      .filter((b) => b && b.rankid && b.rankname)
+      .map((b) => ({
+        platform: 'kg',
+        boardId: String(b.rankid),
+        name: String(b.rankname).trim(),
+        pic: String(b.imgurl || b.banner7url || b.bannerurl || '').replace('{size}', '400').replace(/^http:\/\//i, 'https://'),
+        remarks: b.update_frequency ? ('[酷狗] ' + b.update_frequency) : '[酷狗] 官方榜单',
+        intro: String(b.intro || '').trim(),
+      }));
+  }
+
+  async function fetchKuwoBoards() {
+    const url = 'http://qukudata.kuwo.cn/q.k?op=query&cont=tree&node=2&pn=0&rn=40&fmt=json&level=2';
+    const resp = await httpAsync(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+    const json = parseJsonSafe(resp.content);
+    const list = (json && json.child) || [];
+    return list
+      .filter((b) => b && b.sourceid && b.name && !/儿童|青少年/.test(String(b.name)))
+      .map((b) => ({
+        platform: 'kw',
+        boardId: String(b.sourceid),
+        name: String(b.name).trim(),
+        pic: String(b.pic2 || b.pic5 || b.pic || '').replace(/^http:\/\//i, 'https://'),
+        remarks: b.info ? ('[酷我] ' + b.info) : '[酷我] 官方榜单',
+        intro: String(b.intro || b.info || '').trim(),
+      }));
+  }
+
+  async function fetchQQBoards() {
+    const dataParam = JSON.stringify({
+      toplist: { module: 'musicToplist.ToplistInfoServer', method: 'GetAll', param: {} },
+    });
+    const url = 'https://u.y.qq.com/cgi-bin/musicu.fcg?data=' + encodeURIComponent(dataParam);
+    const resp = await httpAsync(url, { headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://y.qq.com/' } });
+    const json = parseJsonSafe(resp.content);
+    const groups = (json && json.toplist && json.toplist.data && json.toplist.data.group) || [];
+    const boards = [];
+    for (const g of groups) {
+      if (g && Array.isArray(g.toplist)) {
+        for (const b of g.toplist) boards.push(b);
+      }
+    }
+    return boards
+      .filter((b) => b && b.topId && b.title && Number(b.topId) !== 201 && !String(b.title).includes('MV榜'))
+      .map((b) => ({
+        platform: 'tx',
+        boardId: String(b.topId),
+        name: String(b.title).trim(),
+        pic: String(b.frontPicUrl || b.headPicUrl || b.mbFrontPicUrl || '').replace(/^http:\/\//i, 'https://'),
+        remarks: b.period ? ('[QQ] ' + b.period) : '[QQ] 官方榜单',
+        intro: String(b.intro || '').trim(),
+      }));
+  }
+
+  async function fetchNeteaseBoards() {
+    const url = 'https://music.163.com/api/toplist';
+    const resp = await httpAsync(url, { headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://music.163.com/' } });
+    const json = parseJsonSafe(resp.content);
+    const list = (json && json.list) || [];
+    return list
+      .filter((b) => b && b.id && b.name)
+      .map((b) => ({
+        platform: 'wy',
+        boardId: String(b.id),
+        name: String(b.name).trim(),
+        pic: String(b.coverImgUrl || '').replace(/^http:\/\//i, 'https://'),
+        remarks: b.updateFrequency ? ('[网易] ' + b.updateFrequency) : '[网易] 官方榜单',
+        intro: String(b.description || '').trim(),
+      }));
+  }
+
+  const MIGU_BOARDS = [
+    { platform: 'mg', boardId: '27553319', name: '尖叫新歌榜', pic: '', remarks: '[咪咕] 每日更新', intro: '咪咕音乐尖叫新歌榜' },
+    { platform: 'mg', boardId: '27186466', name: '尖叫热歌榜', pic: '', remarks: '[咪咕] 每日更新', intro: '咪咕音乐尖叫热歌榜' },
+    { platform: 'mg', boardId: '27553408', name: '尖叫原创榜', pic: '', remarks: '[咪咕] 每日更新', intro: '咪咕音乐尖叫原创榜' },
+    { platform: 'mg', boardId: '23189800', name: '内地榜', pic: '', remarks: '[咪咕] 官方榜单', intro: '咪咕音乐内地榜' },
+    { platform: 'mg', boardId: '23189813', name: '港台榜', pic: '', remarks: '[咪咕] 官方榜单', intro: '咪咕音乐港台榜' },
+    { platform: 'mg', boardId: '23189814', name: '欧美榜', pic: '', remarks: '[咪咕] 官方榜单', intro: '咪咕音乐欧美榜' },
+    { platform: 'mg', boardId: '23189399', name: '彩铃分贝榜', pic: '', remarks: '[咪咕] 官方榜单', intro: '咪咕音乐彩铃分贝榜' },
+    { platform: 'mg', boardId: '19190036', name: '国风金曲榜', pic: '', remarks: '[咪咕] 官方榜单', intro: '咪咕音乐国风金曲榜' },
+  ];
+
+  async function fetchMiguRankTracks(columnId, limit) {
+    const url = 'https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/querycontentbyId.do?columnId=' + columnId + '&needAll=0';
+    const resp = await httpAsync(url, { headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://music.migu.cn/' } });
+    const json = parseJsonSafe(resp.content);
+    const list = (json && json.columnInfo && json.columnInfo.contents) || [];
+    return list.slice(0, limit).map((wrap) => {
+      const item = (wrap && wrap.objectInfo) || wrap || {};
+      const cid = String(item.copyrightId || item.songId || '').trim();
+      const singers = Array.isArray(item.artists)
+        ? item.artists.map((a) => a.name).filter(Boolean).join(' / ')
+        : String(item.singer || item.singerName || '').trim();
+      const imgs = item.albumImgs || [];
+      const imgItem = imgs.find((x) => x.imgSizeType === '02') || imgs[0];
+      const pic = String((imgItem && imgItem.img) || item.img || '').replace(/^http:\/\//i, 'https://');
+      return {
+        platform: 'mg',
+        id: cid,
+        copyrightId: cid,
+        songmid: cid,
+        name: String(item.songName || item.name || '').trim(),
+        singer: singers,
+        albumName: String(item.album || item.albumName || '').trim(),
+        pic,
+        interval: '',
+      };
+    }).filter((x) => x.id && x.name);
+  }
+
   async function fetchKugouRankTracks(rankId, limit) {
     const url = 'http://mobilecdnbj.kugou.com/api/v3/rank/song?version=9108&ranktype=1&plat=0&pagesize=' + limit + '&area_code=1&page=1&rankid=' + rankId + '&with_res_tag=0';
     const resp = await httpAsync(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
@@ -510,12 +626,15 @@
 
     await Promise.race([initPromise, new Promise((r) => setTimeout(r, 2500))]);
 
-    const PLATFORM_TAG = { wy: '网易', kg: '酷狗', kw: '酷我', tx: 'QQ' };
+    const PLATFORM_TAG = { wy: '网易', kg: '酷狗', kw: '酷我', tx: 'QQ', mg: '咪咕' };
     const supportedKeys = Object.keys(initedSources || {});
     const hasPlatform = (p) => supportedKeys.length === 0 || supportedKeys.includes(p);
 
     const trackCache = new Map();
     const listTracksMap = new Map();
+    const boardMetaMap = new Map();
+    const boardListCache = new Map();
+
     const rememberTrack = (t, listKey) => {
       const plat = t.platform || 'wy';
       const fullId = 'lx_' + plat + '_' + t.id;
@@ -529,66 +648,60 @@
       };
     };
 
-    const ALL_CATEGORIES = [
-      { plat: 'kg', type_id: 'kg:8888', type_name: '酷狗音乐' },
-      { plat: 'kg', type_id: 'kg:6666', type_name: '酷狗飙升' },
-      { plat: 'kw', type_id: 'kw:93', type_name: '酷我音乐' },
-      { plat: 'kw', type_id: 'kw:16', type_name: '酷我热歌' },
-      { plat: 'tx', type_id: 'tx:26', type_name: '企鹅音乐' },
-      { plat: 'tx', type_id: 'tx:62', type_name: '企鹅飙升' },
-      { plat: 'wy', type_id: 'wy:3778678', type_name: '网易音乐' },
-      { plat: 'wy', type_id: 'wy:3779629', type_name: '网易新歌' },
-      { plat: 'wy', type_id: 'wy:19723756', type_name: '网易飙升' },
-      { plat: 'wy', type_id: 'wy:2884035', type_name: '网易原创' },
-      { plat: 'wy', type_id: 'wy:5453912201', type_name: 'VIP爱听' },
-      { plat: 'wy', type_id: 'kwq:classic', type_name: '经典怀旧' },
-      { plat: 'wy', type_id: 'kwq:cantonese', type_name: '粤语金曲' },
-      { plat: 'wy', type_id: 'wy:991319590', type_name: '说唱榜' },
-      { plat: 'wy', type_id: 'wy:1978921795', type_name: '电音榜' },
-      { plat: 'wy', type_id: 'wy:5059642708', type_name: '古风榜' },
-      { plat: 'wy', type_id: 'wy:5059661515', type_name: '民谣榜' },
-      { plat: 'wy', type_id: 'wy:5059633707', type_name: '摇滚榜' },
-      { plat: 'wy', type_id: 'wy:71385702', type_name: 'ACG动漫' },
-      { plat: 'wy', type_id: 'wy:2809513713', type_name: '欧美热歌' },
-      { plat: 'wy', type_id: 'wy:745956260', type_name: '韩语榜' },
-      { plat: 'wy', type_id: 'wy:5059644681', type_name: '日语榜' },
-      { plat: 'wy', type_id: 'wy:60198', type_name: 'Billboard' },
-      { plat: 'wy', type_id: 'wy:71384707', type_name: '古典榜' },
-      { plat: 'wy', type_id: 'kwq:ost', type_name: '影视原声' },
-      { plat: 'wy', type_id: 'kwq:dj', type_name: '车载DJ' },
+    const rememberBoard = (b) => {
+      const fullId = 'lxboard_' + b.platform + '_' + b.boardId;
+      boardMetaMap.set(fullId, b);
+      return {
+        vod_id: fullId,
+        vod_name: b.name,
+        vod_pic: b.pic || '',
+        vod_remarks: b.remarks || ('[' + (PLATFORM_TAG[b.platform] || b.platform) + '] 官方榜单'),
+      };
+    };
+
+    const PLATFORM_CATEGORIES = [
+      { plat: 'kg', type_id: 'plat:kg', type_name: '酷狗音乐' },
+      { plat: 'kw', type_id: 'plat:kw', type_name: '酷我音乐' },
+      { plat: 'tx', type_id: 'plat:tx', type_name: '企鹅音乐' },
+      { plat: 'wy', type_id: 'plat:wy', type_name: '网易音乐' },
+      { plat: 'mg', type_id: 'plat:mg', type_name: '咪咕音乐' },
     ];
-    const CATEGORIES = ALL_CATEGORIES
+    const CATEGORIES = PLATFORM_CATEGORIES
       .filter((c) => hasPlatform(c.plat))
       .map((c) => ({ type_id: c.type_id, type_name: c.type_name }));
 
-    const KEYWORD_CATS = {
-      'kwq:classic': '经典华语老歌',
-      'kwq:cantonese': '经典粤语金曲',
-      'kwq:ost': '影视原声主题曲',
-      'kwq:dj': '车载DJ热歌',
+    const loadPlatformBoards = async (plat) => {
+      const cached = boardListCache.get(plat);
+      if (cached && Date.now() - cached.at < 20 * 60 * 1000) {
+        return cached.boards;
+      }
+      let boards = [];
+      if (plat === 'kg') boards = await fetchKugouBoards();
+      else if (plat === 'kw') boards = await fetchKuwoBoards();
+      else if (plat === 'tx') boards = await fetchQQBoards();
+      else if (plat === 'wy') boards = await fetchNeteaseBoards();
+      else if (plat === 'mg') boards = MIGU_BOARDS;
+      if (boards.length > 0) {
+        boardListCache.set(plat, { at: Date.now(), boards });
+      }
+      return boards;
     };
 
     const playlistCache = new Map();
-    const loadCategoryTracks = async (idStr) => {
-      const cached = playlistCache.get(idStr);
+    const loadBoardTracks = async (plat, boardId) => {
+      const key = plat + ':' + boardId;
+      const cached = playlistCache.get(key);
       if (cached && Date.now() - cached.at < 10 * 60 * 1000) {
         return cached.tracks;
       }
       let tracks = [];
-      if (KEYWORD_CATS[idStr]) {
-        tracks = await searchNeteaseTracks(KEYWORD_CATS[idStr], 60);
-      } else if (idStr.startsWith('kg:')) {
-        tracks = await fetchKugouRankTracks(idStr.slice(3), 100);
-      } else if (idStr.startsWith('kw:')) {
-        tracks = await fetchKuwoRankTracks(idStr.slice(3), 100);
-      } else if (idStr.startsWith('tx:')) {
-        tracks = await fetchQQRankTracks(idStr.slice(3), 100);
-      } else {
-        const wyId = idStr.startsWith('wy:') ? idStr.slice(3) : idStr;
-        tracks = await fetchNeteasePlaylistTracks(wyId, 200);
-      }
+      if (plat === 'kg') tracks = await fetchKugouRankTracks(boardId, 100);
+      else if (plat === 'kw') tracks = await fetchKuwoRankTracks(boardId, 100);
+      else if (plat === 'tx') tracks = await fetchQQRankTracks(boardId, 100);
+      else if (plat === 'mg') tracks = await fetchMiguRankTracks(boardId, 100);
+      else tracks = await fetchNeteasePlaylistTracks(boardId, 100);
       if (tracks.length > 0) {
-        playlistCache.set(idStr, { at: Date.now(), tracks });
+        playlistCache.set(key, { at: Date.now(), tracks });
       }
       return tracks;
     };
@@ -610,34 +723,69 @@
       return list.length ? list : ['320k', '128k'];
     };
 
+    const buildQueuePlayFields = (queue, defaultPlat) => {
+      const qualities = getAvailableQualities(defaultPlat);
+      const platLabel = PLATFORM_TAG[defaultPlat] || defaultPlat.toUpperCase();
+      const sanitizeEp = (s) => String(s || '').replace(/[$#]/g, ' ').trim();
+      const playFrom = qualities.map((q) => '音乐·' + platLabel + '·' + (QUALITY_LABELS[q] || q)).join('$$$');
+      const playUrl = qualities.map((q) => {
+        return queue.map((item, idx) => {
+          const itemPlat = item.platform || defaultPlat;
+          const num = String(idx + 1).padStart(2, '0');
+          const epDisplay = sanitizeEp(num + '. ' + (item.singer ? (item.singer + ' - ' + item.name) : item.name));
+          const musicInfo = {
+            id: item.id,
+            songmid: item.songmid || item.id,
+            name: item.name,
+            singer: item.singer,
+            albumName: item.albumName,
+            interval: item.interval,
+          };
+          if (item.hash) musicInfo.hash = item.hash;
+          if (item.albumId) musicInfo.albumId = item.albumId;
+          if (item.copyrightId) musicInfo.copyrightId = item.copyrightId;
+          if (item._types) musicInfo._types = item._types;
+          const payload = SolisBuffer.from(JSON.stringify({
+            source: itemPlat,
+            quality: q,
+            musicInfo,
+          }), 'utf8').toString('base64url');
+          return epDisplay + '$lxplay://' + payload;
+        }).join('#');
+      }).join('$$$');
+      return { playFrom, playUrl, platLabel };
+    };
+
     return {
       async init() { return ''; },
       async home() {
-        let list = [];
-        try {
-          const defaultTid = hasPlatform('wy') ? 'wy:3778678' : ((CATEGORIES[0] && CATEGORIES[0].type_id) || 'wy:3778678');
-          const tracks = await loadCategoryTracks(defaultTid);
-          listTracksMap.set(defaultTid, tracks);
-          list = tracks.slice(0, 30).map((t) => rememberTrack(t, defaultTid));
-        } catch (_) {}
-        return { class: CATEGORIES, list };
+        const featuredPlats = ['kg', 'kw', 'tx', 'wy'].filter((p) => hasPlatform(p));
+        const settled = await Promise.all(featuredPlats.map((p) => loadPlatformBoards(p).then((b) => b.slice(0, 6)).catch(() => [])));
+        const merged = [];
+        const maxLen = Math.max(0, ...settled.map((a) => a.length));
+        for (let i = 0; i < maxLen; i++) {
+          for (const arr of settled) {
+            if (arr[i]) merged.push(arr[i]);
+          }
+        }
+        return { class: CATEGORIES, list: merged.map((b) => rememberBoard(b)) };
       },
       async category(tid, pg) {
         const page = Math.max(1, Number(pg || 1));
-        const pageSize = 30;
-        const idStr = String(tid || 'wy:3778678');
-        let allTracks = [];
+        const pageSize = 36;
+        const rawTid = String(tid || 'plat:kg');
+        const plat = rawTid.startsWith('plat:') ? rawTid.slice(5) : rawTid;
+        let boards = [];
         try {
-          allTracks = await loadCategoryTracks(idStr);
-          listTracksMap.set(idStr, allTracks);
+          boards = await loadPlatformBoards(plat);
         } catch (_) {}
-        const slice = allTracks.slice((page - 1) * pageSize, page * pageSize);
+        const slice = boards.slice((page - 1) * pageSize, page * pageSize);
         return {
           page,
-          pagecount: Math.max(1, Math.ceil(allTracks.length / pageSize)),
+          pagecount: Math.max(1, Math.ceil(boards.length / pageSize)),
           limit: pageSize,
-          total: allTracks.length,
-          list: slice.map((t) => rememberTrack(t, idStr)),
+          total: boards.length,
+          list: slice.map((b) => rememberBoard(b)),
         };
       },
       async search(wd) {
@@ -662,6 +810,36 @@
       },
       async detail(idsArg) {
         const rawId = Array.isArray(idsArg) ? String(idsArg[0] || '') : String(idsArg || '');
+
+        const bm = rawId.match(/^lxboard_([a-z]+)_(.+)$/);
+        if (bm) {
+          const plat = bm[1];
+          const boardId = bm[2];
+          const bMeta = boardMetaMap.get(rawId) || {
+            platform: plat,
+            boardId,
+            name: (PLATFORM_TAG[plat] || plat) + '榜单',
+            pic: '',
+            remarks: '[' + (PLATFORM_TAG[plat] || plat) + '] 官方榜单',
+            intro: '',
+          };
+          const tracks = await loadBoardTracks(plat, boardId);
+          const queue = tracks.slice(0, 100);
+          const built = buildQueuePlayFields(queue, plat);
+          const coverPic = bMeta.pic || ((queue.find((x) => x.pic) || {}).pic || '');
+          return {
+            list: [{
+              vod_id: rawId,
+              vod_name: built.platLabel + ' · ' + bMeta.name,
+              vod_pic: coverPic,
+              vod_remarks: '[' + built.platLabel + '] 共' + queue.length + '首',
+              vod_content: meta.name + ' ' + meta.version + ' · [' + built.platLabel + '音乐] ' + bMeta.name + '，已加载榜单全部 ' + queue.length + ' 首歌曲，支持上一曲/下一曲连续播放。' + (bMeta.intro ? ('\n' + bMeta.intro) : ''),
+              vod_play_from: built.playFrom,
+              vod_play_url: built.playUrl,
+            }],
+          };
+        }
+
         let t = trackCache.get(rawId);
         const m = rawId.match(/^lx_([a-z]+)_(.+)$/);
         const plat = (t && t.platform) || (m ? m[1] : 'wy');
@@ -706,43 +884,16 @@
           }
         }
 
-        const qualities = getAvailableQualities(plat);
-        const platLabel = PLATFORM_TAG[plat] || plat.toUpperCase();
-        const sanitizeEp = (s) => String(s || '').replace(/[$#]/g, ' ').trim();
-        const playFrom = qualities.map((q) => '音乐·' + platLabel + '·' + (QUALITY_LABELS[q] || q)).join('$$$');
-        const playUrl = qualities.map((q) => {
-          return queue.map((item) => {
-            const itemPlat = item.platform || plat;
-            const epDisplay = sanitizeEp(item.singer ? (item.singer + ' - ' + item.name) : item.name);
-            const musicInfo = {
-              id: item.id,
-              songmid: item.songmid || item.id,
-              name: item.name,
-              singer: item.singer,
-              albumName: item.albumName,
-              interval: item.interval,
-            };
-            if (item.hash) musicInfo.hash = item.hash;
-            if (item.albumId) musicInfo.albumId = item.albumId;
-            if (item._types) musicInfo._types = item._types;
-            const payload = SolisBuffer.from(JSON.stringify({
-              source: itemPlat,
-              quality: q,
-              musicInfo,
-            }), 'utf8').toString('base64url');
-            return epDisplay + '$lxplay://' + payload;
-          }).join('#');
-        }).join('$$$');
-
+        const built = buildQueuePlayFields(queue, plat);
         return {
           list: [{
             vod_id: rawId,
             vod_name: t.singer ? (t.singer + ' - ' + t.name) : t.name,
             vod_pic: t.pic,
-            vod_remarks: '[' + platLabel + '] 共' + queue.length + '首连播',
-            vod_content: meta.name + ' ' + meta.version + ' · [' + platLabel + '音乐] 当前曲目：' + (t.singer || '未知歌手') + '《' + t.name + '》，已自动载入同榜单共 ' + queue.length + ' 首曲目，支持上一曲/下一曲连续播放。',
-            vod_play_from: playFrom,
-            vod_play_url: playUrl,
+            vod_remarks: '[' + built.platLabel + '] 共' + queue.length + '首连播',
+            vod_content: meta.name + ' ' + meta.version + ' · [' + built.platLabel + '音乐] 当前曲目：' + (t.singer || '未知歌手') + '《' + t.name + '》，已自动载入共 ' + queue.length + ' 首曲目，支持上一曲/下一曲连续播放。',
+            vod_play_from: built.playFrom,
+            vod_play_url: built.playUrl,
           }],
         };
       },
