@@ -6539,3 +6539,87 @@ function updateMusicVisualFromTelemetry(t) {
     else $('btn-next-ep')?.click();
   });
 })();
+
+(() => {
+  let latestUpdateInfo = null;
+  let updateBusy = false;
+
+  async function runCheckAppUpdate(silent = false) {
+    if (updateBusy) return;
+    const statusEl = $('about-update-status');
+    const panelEl = $('about-update-panel');
+    const titleEl = $('about-update-title');
+    const notesEl = $('about-update-notes');
+    if (!silent && statusEl) statusEl.textContent = '正在检查最新版本...';
+    try {
+      const info = await invoke('check_app_update');
+      latestUpdateInfo = info;
+      if (info && info.has_update) {
+        if (statusEl) statusEl.textContent = `发现新版本 ${info.latest_version}（当前 ${info.current_version}）`;
+        if (titleEl) titleEl.textContent = `发现新版本 ${info.latest_version}${info.commit ? ` (${info.commit})` : ''}`;
+        if (notesEl) notesEl.textContent = info.notes || '包含最新功能与问题修复，更新将保留您的全部本地数据与订阅源。';
+        if (panelEl) panelEl.style.display = 'block';
+        if (typeof toast === 'function') {
+          toast(silent ? `发现新版本 ${info.latest_version}，可在「设置 → 关于」一键在线更新` : `发现新版本 ${info.latest_version}`);
+        }
+      } else {
+        if (panelEl) panelEl.style.display = 'none';
+        const cur = info?.current_version || '';
+        if (statusEl) statusEl.textContent = `当前已是最新版本 (${cur})`;
+        if (!silent && typeof toast === 'function') toast(`当前已是最新版本 (${cur})`);
+      }
+    } catch (err) {
+      const msg = String(err || '检查更新失败');
+      if (!silent) {
+        if (statusEl) statusEl.textContent = `检查失败：${msg}`;
+        if (typeof toast === 'function') toast(`检查更新失败：${msg}`);
+      }
+    }
+  }
+
+  const checkBtn = $('btn-check-update');
+  checkBtn?.addEventListener('click', () => runCheckAppUpdate(false));
+  checkBtn?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      runCheckAppUpdate(false);
+    }
+  });
+
+  $('btn-do-online-update')?.addEventListener('click', async () => {
+    if (updateBusy || !latestUpdateInfo?.download_url) return;
+    updateBusy = true;
+    const btn = $('btn-do-online-update');
+    const progEl = $('about-update-progress');
+    if (btn) { btn.disabled = true; btn.textContent = '更新中...'; }
+    if (progEl) { progEl.style.display = 'block'; progEl.textContent = '正在准备下载更新包...'; }
+    try {
+      const res = await invoke('download_and_install_update', { downloadUrl: latestUpdateInfo.download_url });
+      if (progEl) progEl.textContent = String(res || '即将重启完成更新...');
+    } catch (err) {
+      updateBusy = false;
+      if (btn) { btn.disabled = false; btn.textContent = '立即在线更新'; }
+      if (progEl) progEl.textContent = `自动更新失败：${err}（可点击右侧「浏览器下载」手动覆盖）`;
+      if (typeof toast === 'function') toast(`在线更新失败：${err}`);
+    }
+  });
+
+  $('btn-open-update-url')?.addEventListener('click', () => {
+    const url = latestUpdateInfo?.download_url;
+    if (url) invoke('open_external_url', { url }).catch(() => {});
+  });
+
+  if (window.__TAURI__?.event?.listen) {
+    window.__TAURI__.event.listen('app-update-progress', (ev) => {
+      const progEl = $('about-update-progress');
+      const p = ev?.payload;
+      if (progEl && p) {
+        progEl.style.display = 'block';
+        const pct = Number.isFinite(Number(p.percent)) ? ` (${p.percent}%)` : '';
+        progEl.textContent = `${p.message || '正在更新...'}${pct}`;
+      }
+    }).catch(() => {});
+  }
+
+  setTimeout(() => runCheckAppUpdate(true), 5000);
+})();
