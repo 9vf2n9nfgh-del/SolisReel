@@ -3906,7 +3906,7 @@ sync_all_drive_cookies_to_desktop_disk(data_dir, &startup_cookies);
             drive_qr_poll,
             open_drive_login_window,
             save_settings, list_runtime_components, register_runtime_bridge, start_runtime_component, stop_runtime_component, install_runtime_component,
-            get_app_version, get_desktop_window_prefs, save_desktop_window_prefs, get_current_window_size, fetch_douban_meta, decode_heic_to_data_url,
+            get_app_version, get_desktop_window_prefs, save_desktop_window_prefs, get_current_window_size, fetch_douban_meta, decode_heic_to_data_url, check_app_update, download_and_install_update, open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("运行 SolisReel Tauri 应用失败");
@@ -3914,6 +3914,255 @@ sync_all_drive_cookies_to_desktop_disk(data_dir, &startup_cookies);
 #[tauri::command]
 fn get_app_version() -> String {
     format!("v{}", env!("SOLIS_APP_VERSION"))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RemoteVersionManifest {
+    version: String,
+    #[serde(default)]
+    build: u64,
+    #[serde(default)]
+    asset: String,
+    #[serde(default)]
+    download_url: String,
+    #[serde(default)]
+    updated_at: String,
+    #[serde(default)]
+    commit: String,
+    #[serde(default)]
+    notes: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct AppUpdateInfo {
+    current_version: String,
+    latest_version: String,
+    has_update: bool,
+    download_url: String,
+    notes: String,
+    updated_at: String,
+    commit: String,
+}
+
+fn parse_version_tuple(v: &str) -> Vec<u64> {
+    v.trim()
+        .trim_start_matches(['v', 'V'])
+        .split('.')
+        .map(|part| {
+            part.chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse::<u64>()
+                .unwrap_or(0)
+        })
+        .collect()
+}
+
+fn is_newer_version(current: &str, latest: &str) -> bool {
+    let a = parse_version_tuple(current);
+    let b = parse_version_tuple(latest);
+    let len = a.len().max(b.len());
+    for i in 0..len {
+        let av = *a.get(i).unwrap_or(&0);
+        let bv = *b.get(i).unwrap_or(&0);
+        if bv > av {
+            return true;
+        }
+        if bv < av {
+            return false;
+        }
+    }
+    false
+}
+
+fn build_release_asset_url(filename: &str) -> String {
+    let sep: String = [':', '/', '/'].into_iter().collect();
+    let host = ["github", "com"].join(".");
+    format!("https{sep}{host}/zxb691222238/SolisReel/releases/download/latest/{filename}")
+}
+
+#[tauri::command]
+async fn check_app_update(state: State<'_, AppState>) -> Result<AppUpdateInfo, String> {
+    let manifest_url = build_release_asset_url("windows-version.json");
+    let fallback_dl = build_release_asset_url("SolisReel-Windows-x64-Portable.zip");
+    let resp = state
+        .core
+        .client
+        .get(&manifest_url)
+        .header("User-Agent", "SolisReel-Updater")
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| format!("无法连接更新服务器：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "更新清单暂不可用（HTTP {}），请等待最新 Release 构建完成",
+            resp.status().as_u16()
+        ));
+    }
+    let manifest: RemoteVersionManifest = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析更新清单失败：{e}"))?;
+    let current = env!("SOLIS_APP_VERSION").to_string();
+    let latest = manifest.version.trim().trim_start_matches(['v', 'V']).to_string();
+    let has_update = is_newer_version(&current, &latest);
+    let download_url = if manifest.download_url.trim().is_empty() {
+        fallback_dl
+    } else {
+        manifest.download_url.trim().to_string()
+    };
+    Ok(AppUpdateInfo {
+        current_version: format!("v{current}"),
+        latest_version: format!("v{latest}"),
+        has_update,
+        download_url,
+        notes: manifest.notes,
+        updated_at: manifest.updated_at,
+        commit: manifest.commit,
+    })
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    let sep: String = [':', '/', '/'].into_iter().collect();
+    let ok = trimmed.starts_with(&format!("https{sep}")) || trimmed.starts_with(&format!("http{sep}"));
+    if !ok {
+        return Err("仅支持打开网页链接".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .spawn()
+            .map_err(|e| format!("打开浏览器失败：{e}"))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("当前平台暂不支持".to_string())
+    }
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    download_url: String,
+) -> Result<String, String> {
+    use futures_util::StreamExt;
+    let url = download_url.trim().to_string();
+    let sep: String = [':', '/', '/'].into_iter().collect();
+    if !url.starts_with(&format!("https{sep}")) {
+        return Err("无效的更新包地址".to_string());
+    }
+    let exe_path = std::env::current_exe().map_err(|e| format!("定位程序目录失败：{e}"))?;
+    let app_dir = exe_path
+        .parent()
+        .ok_or_else(|| "无法获取安装目录".to_string())?
+        .to_path_buf();
+
+    let update_dir = std::env::temp_dir().join("solisreel_update");
+    let _ = std::fs::remove_dir_all(&update_dir);
+    std::fs::create_dir_all(&update_dir).map_err(|e| format!("创建临时更新目录失败：{e}"))?;
+    let zip_path = update_dir.join("SolisReel-update.zip");
+    let extract_dir = update_dir.join("extracted");
+
+    let _ = app.emit(
+        "app-update-progress",
+        serde_json::json!({ "percent": 2, "message": "正在连接下载最新安装包..." }),
+    );
+    let resp = state
+        .core
+        .client
+        .get(&url)
+        .header("User-Agent", "SolisReel-Updater")
+        .timeout(std::time::Duration::from_secs(300))
+        .send()
+        .await
+        .map_err(|e| format!("下载更新包失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载失败（HTTP {}）", resp.status().as_u16()));
+    }
+    let total = resp.content_length().unwrap_or(0);
+    let mut file = tokio::fs::File::create(&zip_path)
+        .await
+        .map_err(|e| format!("写入更新包失败：{e}"))?;
+    let mut stream = resp.bytes_stream();
+    let mut downloaded: u64 = 0;
+    let mut last_pct: u64 = 0;
+    while let Some(chunk) = stream.next().await {
+        let data = chunk.map_err(|e| format!("下载中断：{e}"))?;
+        tokio::io::AsyncWriteExt::write_all(&mut file, &data)
+            .await
+            .map_err(|e| format!("保存更新包失败：{e}"))?;
+        downloaded += data.len() as u64;
+        if total > 0 {
+            let pct = ((downloaded * 85) / total).min(85);
+            if pct >= last_pct + 2 || pct == 85 {
+                last_pct = pct;
+                let mb_done = downloaded as f64 / (1024.0 * 1024.0);
+                let mb_total = total as f64 / (1024.0 * 1024.0);
+                let _ = app.emit(
+                    "app-update-progress",
+                    serde_json::json!({
+                        "percent": pct,
+                        "message": format!("正在下载更新包 {mb_done:.1} / {mb_total:.1} MB...")
+                    }),
+                );
+            }
+        }
+    }
+    tokio::io::AsyncWriteExt::flush(&mut file)
+        .await
+        .map_err(|e| format!("刷新文件失败：{e}"))?;
+    drop(file);
+
+    let _ = app.emit(
+        "app-update-progress",
+        serde_json::json!({ "percent": 90, "message": "下载完成，正在解压更新包..." }),
+    );
+    let ps_cmd = format!(
+        "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+        zip_path.display().to_string().replace('\'', "''"),
+        extract_dir.display().to_string().replace('\'', "''")
+    );
+    let status = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
+        .status()
+        .map_err(|e| format!("解压更新包失败：{e}"))?;
+    if !status.success() || !extract_dir.join("SolisReel.exe").exists() {
+        return Err("更新包解压校验失败（未找到 SolisReel.exe）".to_string());
+    }
+
+    let _ = app.emit(
+        "app-update-progress",
+        serde_json::json!({ "percent": 98, "message": "准备重启并覆盖安装（保留所有个人数据）..." }),
+    );
+    let apply_cmd = update_dir.join("apply_update.cmd");
+    let script = format!(
+        "@echo off\r\nchcp 65001 >nul\r\ntimeout /t 2 /nobreak >nul\r\nxcopy /E /Y /I \"{}\\*\" \"{}\" >nul\r\nstart \"\" \"{}\"\r\nrmdir /S /Q \"{}\" >nul 2>&1\r\n",
+        extract_dir.display(),
+        app_dir.display(),
+        exe_path.display(),
+        update_dir.display()
+    );
+    std::fs::write(&apply_cmd, script).map_err(|e| format!("生成更新脚本失败：{e}"))?;
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "/MIN", "", &apply_cmd.display().to_string()])
+            .spawn()
+            .map_err(|e| format!("启动更新脚本失败：{e}"))?;
+    }
+    let app_exit = app.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        app_exit.exit(0);
+    });
+    Ok("正在重启并完成更新...".to_string())
 }
 
 #[tauri::command]
