@@ -11,6 +11,8 @@ on:
       - 'Cargo.lock'
       - '.github/workflows/build-windows.yml'
   workflow_dispatch:
+permissions:
+  contents: write
 
 jobs:
   build-windows:
@@ -122,3 +124,28 @@ jobs:
         with:
           name: SolisReel-Windows-x64-Portable
           path: SolisReel-Windows-x64-Portable.zip
+      - name: Publish rolling latest release (Windows)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = "0.1.${{ github.run_number }}"
+          $shortSha = "${{ github.sha }}".Substring(0, 7)
+          $commitMsg = (git log -1 --pretty=%s)
+          $baseUrl = "${{ github.server_url }}/${{ github.repository }}/releases/download/latest"
+          $manifest = [ordered]@{
+            version = $ver
+            build = [int]"${{ github.run_number }}"
+            asset = "SolisReel-Windows-x64-Portable.zip"
+            download_url = "$baseUrl/SolisReel-Windows-x64-Portable.zip"
+            updated_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            commit = $shortSha
+            notes = $commitMsg
+          }
+          $manifest | ConvertTo-Json -Depth 4 | Set-Content -Path "windows-version.json" -Encoding UTF8
+          gh release view latest 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create latest --title "SolisReel 最新构建 (Latest)" --notes "自动滚动更新的最新 Windows 便携版与 Android 安装包，点击下方 Assets 直接下载。" 2>$null
+          }
+          gh release upload latest SolisReel-Windows-x64-Portable.zip windows-version.json --clobber
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
