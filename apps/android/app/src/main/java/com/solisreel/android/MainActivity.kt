@@ -3117,19 +3117,194 @@ Toast.makeText(context, "\u5df2\u5bfc\u51fa\u5230 $savedPath", Toast.LENGTH_SHOR
             MobileCacheManagementCard()
         }
                 4 -> {
-                val appVersionName = remember(context) {
-                runCatching {
-                    context.packageManager.getPackageInfo(context.packageName, 0).versionName
-                }.getOrNull().orEmpty().ifBlank { "0.1" }
-            }
-         val appVersion = appVersionName
+                val pkgInfo = remember(context) {
+                    runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
+                }
+                val appVersion = remember(pkgInfo) {
+                    pkgInfo?.versionName.orEmpty().ifBlank { "0.1" }
+                }
+                val currentVerCode = remember(pkgInfo) {
+                    if (pkgInfo == null) 0L
+                    else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfo.longVersionCode
+                    else @Suppress("DEPRECATION") pkgInfo.versionCode.toLong()
+                }
+                var checkingUpdate by remember { mutableStateOf(false) }
+                var updateStatusText by remember { mutableStateOf("当前 v$appVersion · 点击在线检查最新版本") }
+                var pendingUpdateVer by remember { mutableStateOf<String?>(null) }
+                var pendingUpdateNotes by remember { mutableStateOf("") }
+                var pendingUpdateUrl by remember { mutableStateOf("") }
+                var downloadingUpdate by remember { mutableStateOf(false) }
+                var downloadProgressText by remember { mutableStateOf("") }
+
+                fun releaseAssetUrl(fileName: String): String {
+                    val host = listOf("github", "com").joinToString(".")
+                    return "https" + "://" + host + "/zxb691222238/SolisReel/releases/download/latest/" + fileName
+                }
+
                 SolisGlassCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Text("关于", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold); Text("v$appVersion", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) { Surface(modifier = Modifier.size(48.dp), shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primary) { Box(contentAlignment = Alignment.Center) { Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(26.dp)) } }; Column(verticalArrangement = Arrangement.spacedBy(2.dp)) { Text("SolisReel 曜影", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); Text("v$appVersion · Rust + Compose 原生架构", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
                         Text("基于 TVBox / CatVod 生态的本地优先客户端。不提供、不分发任何影视内容，所有源由用户自行配置。请遵守所在地法律法规，仅用于个人学习与研究。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Surface(modifier = Modifier.fillMaxWidth().clickable { Toast.makeText(context, "当前已是最新版本 (v$appVersion)", Toast.LENGTH_SHORT).show() }, shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)) { Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) { Icon(imageVector = Icons.Default.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp)); Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Text("检查更新", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium); Text("当前 v$appVersion · 有新版本会显示更新内容", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }; Text(">", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
-                        } }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().clickable(enabled = !checkingUpdate) {
+                                checkingUpdate = true
+                                updateStatusText = "正在检查最新版本..."
+                                scope.launch {
+                                    val res = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val conn = (java.net.URL(releaseAssetUrl("android-version.json")).openConnection() as java.net.HttpURLConnection).apply {
+                                                requestMethod = "GET"
+                                                connectTimeout = 12_000
+                                                readTimeout = 12_000
+                                                instanceFollowRedirects = true
+                                                setRequestProperty("User-Agent", "SolisReel-Android-Updater")
+                                            }
+                                            val code = conn.responseCode
+                                            if (code !in 200..299) error("HTTP $code")
+                                            val body = conn.inputStream.bufferedReader().use { it.readText() }
+                                            conn.disconnect()
+                                            JSONObject(body)
+                                        }
+                                    }
+                                    checkingUpdate = false
+                                    res.onSuccess { obj ->
+                                        val remoteVer = obj.optString("version").trim().removePrefix("v")
+                                        val remoteCode = obj.optLong("version_code", 0L)
+                                        val dlUrl = obj.optString("download_url").trim().ifBlank { releaseAssetUrl("SolisReel-Android-arm64-v8a.apk") }
+                                        val notes = obj.optString("notes").trim().ifBlank { "包含最新功能与修复，下载后可直接覆盖安装。" }
+                                        val isNewer = (remoteCode > 0L && currentVerCode > 0L && remoteCode > currentVerCode) || (remoteVer.isNotBlank() && remoteVer != appVersion)
+                                        if (isNewer) {
+                                            updateStatusText = "发现新版本 v$remoteVer"
+                                            pendingUpdateVer = remoteVer
+                                            pendingUpdateNotes = notes
+                                            pendingUpdateUrl = dlUrl
+                                        } else {
+                                            updateStatusText = "当前已是最新版本 (v$appVersion)"
+                                            Toast.makeText(context, "当前已是最新版本 (v$appVersion)", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }.onFailure { err ->
+                                        updateStatusText = "检查失败：${err.message ?: "网络异常"}"
+                                        Toast.makeText(context, "检查更新失败：${err.message ?: "网络异常"}", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(imageVector = Icons.Default.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(if (checkingUpdate) "正在检查更新..." else "检查更新", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(updateStatusText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Text(">", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+                if (pendingUpdateVer != null) {
+                    AlertDialog(
+                        onDismissRequest = { if (!downloadingUpdate) pendingUpdateVer = null },
+                        title = { Text("发现新版本 v$pendingUpdateVer") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(pendingUpdateNotes, style = MaterialTheme.typography.bodySmall)
+                                if (downloadProgressText.isNotBlank()) {
+                                    Text(downloadProgressText, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                enabled = !downloadingUpdate,
+                                onClick = {
+                                    downloadingUpdate = true
+                                    downloadProgressText = "正在连接下载安装包..."
+                                    scope.launch {
+                                        val apkRes = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+                                                val outFile = File(dir, "SolisReel-update.apk")
+                                                val conn = (java.net.URL(pendingUpdateUrl).openConnection() as java.net.HttpURLConnection).apply {
+                                                    requestMethod = "GET"
+                                                    connectTimeout = 20_000
+                                                    readTimeout = 60_000
+                                                    instanceFollowRedirects = true
+                                                    setRequestProperty("User-Agent", "SolisReel-Android-Updater")
+                                                }
+                                                val code = conn.responseCode
+                                                if (code !in 200..299) error("下载失败 HTTP $code")
+                                                val total = conn.contentLengthLong
+                                                conn.inputStream.use { input ->
+                                                    outFile.outputStream().use { output ->
+                                                        val buf = ByteArray(16 * 1024)
+                                                        var done = 0L
+                                                        var lastPct = -1
+                                                        while (true) {
+                                                            val n = input.read(buf)
+                                                            if (n <= 0) break
+                                                            output.write(buf, 0, n)
+                                                            done += n
+                                                            if (total > 0L) {
+                                                                val pct = ((done * 100L) / total).toInt().coerceIn(0, 100)
+                                                                if (pct >= lastPct + 3 || pct == 100) {
+                                                                    lastPct = pct
+                                                                    val mbDone = String.format(java.util.Locale.US, "%.1f", done / (1024.0 * 1024.0))
+                                                                    val mbTotal = String.format(java.util.Locale.US, "%.1f", total / (1024.0 * 1024.0))
+                                                                    withContext(Dispatchers.Main) {
+                                                                        downloadProgressText = "正在下载 $mbDone / $mbTotal MB ($pct%)"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                conn.disconnect()
+                                                outFile
+                                            }
+                                        }
+                                        downloadingUpdate = false
+                                        apkRes.onSuccess { apkFile ->
+                                            downloadProgressText = "下载完成，正在拉起系统安装..."
+                                            runCatching {
+                                                val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+                                                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                                    setDataAndType(uri, "application/vnd.android.package-archive")
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                context.startActivity(installIntent)
+                                                pendingUpdateVer = null
+                                            }.onFailure { e ->
+                                                downloadProgressText = "拉起安装失败：${e.message}，可点击浏览器下载"
+                                            }
+                                        }.onFailure { e ->
+                                            downloadProgressText = "下载失败：${e.message ?: "网络异常"}，可改用浏览器下载"
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text(if (downloadingUpdate) "下载中..." else "立即下载并安装")
+                            }
+                        },
+                        dismissButton = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(
+                                    enabled = !downloadingUpdate,
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(pendingUpdateUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                        }
+                                    }
+                                ) { Text("浏览器下载") }
+                                TextButton(
+                                    enabled = !downloadingUpdate,
+                                    onClick = { pendingUpdateVer = null }
+                                ) { Text("取消") }
+                            }
+                        }
+                    )
+                }
                 }
             }
     }
