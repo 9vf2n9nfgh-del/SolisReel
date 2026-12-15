@@ -47,3 +47,7 @@ gradle -p apps/android assembleDebug
 ## 免责声明
 
 本项目仅为本地跨平台媒体播放与接口管理工具，不内置或提供任何第三方媒体资源内容。
+
+## 开源协议
+
+本项目基于 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 协议开源。第三方组件（如 `runtimes/jvm-bridge/enjarify` 等）仍保留其原始开源协议。
