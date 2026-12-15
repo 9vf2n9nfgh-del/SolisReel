@@ -9,6 +9,8 @@ on:
       - 'apps/android/**'
       - '.github/workflows/build-android.yml'
   workflow_dispatch:
+permissions:
+  contents: write
 
 jobs:
   build-android:
@@ -95,3 +97,35 @@ jobs:
           name: SolisReel-Android-arm64-v8a
           path: |
             apps/android/app/build/outputs/apk/release/*.apk
+      - name: Publish rolling latest release (Android)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          APK_PATH="$(find apps/android/app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+          if [ -z "$APK_PATH" ]; then
+            echo "ERROR: release APK not found" >&2
+            exit 1
+          fi
+          cp "$APK_PATH" SolisReel-Android-arm64-v8a.apk
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          UPDATED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          BASE_URL="${{ github.server_url }}/${{ github.repository }}/releases/download/latest"
+          python3 - << PYEOF
+          import json
+          data = {
+              "version": "0.1.${{ github.run_number }}",
+              "version_code": int("${{ github.run_number }}"),
+              "asset": "SolisReel-Android-arm64-v8a.apk",
+              "download_url": "$BASE_URL/SolisReel-Android-arm64-v8a.apk",
+              "updated_at": "$UPDATED_AT",
+              "commit": "$SHORT_SHA",
+              "notes": """$COMMIT_MSG""".strip(),
+          }
+          with open("android-version.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+          PYEOF
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "SolisReel 最新构建 (Latest)" --notes "自动滚动更新的最新 Windows 便携版与 Android 安装包，点击下方 Assets 直接下载。" || true
+          gh release upload latest SolisReel-Android-arm64-v8a.apk android-version.json --clobber
