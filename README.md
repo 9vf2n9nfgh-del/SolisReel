@@ -1,6 +1,12 @@
 # SolisReel（曜影）
 
 基于 **Rust 共享核心（`solis-core`）** 打造的跨平台个人影音与多源媒体播放器，一套底层核心同时驱动 **Windows 桌面端（Tauri 2 + libmpv）** 与 **Android 移动端（Kotlin + Jetpack Compose + Media3）**，主打高兼容性、4K 网盘流畅播放与原生级交互体验。
+## 下载安装
+
+前往 **[GitHub Releases（最新版）](../../releases/tag/latest)** 下载对应平台安装包（每次代码更新后自动滚动构建）：
+
+- **Windows 便携版（x64）**：[SolisReel-Windows-x64-Portable.zip](../../releases/download/latest/SolisReel-Windows-x64-Portable.zip) — 解压后直接运行 `SolisReel.exe`（数据保存在同目录 `solis_data`，支持软件内在线更新）。
+- **Android 移动端（arm64-v8a）**：[SolisReel-Android-arm64-v8a.apk](../../releases/download/latest/SolisReel-Android-arm64-v8a.apk) — 下载后直接安装，支持应用内检查与下载更新。
 
 ## 核心特性
 
