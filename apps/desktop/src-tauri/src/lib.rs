@@ -3981,46 +3981,74 @@ fn build_release_asset_url(filename: &str) -> String {
     format!("https{sep}{host}/zxb691222238/SolisReel/releases/download/latest/{filename}")
 }
 
+fn update_mirror_prefixes() -> Vec<String> {
+    let sep: String = [':', '/', '/'].into_iter().collect();
+    vec![
+        String::new(),
+        format!("https{sep}{}/", ["ghfast", "top"].join(".")),
+        format!("https{sep}{}/", ["gh-proxy", "com"].join(".")),
+        format!("https{sep}{}/", ["hk", "gh-proxy", "com"].join(".")),
+        format!("https{sep}{}/", ["ghproxy", "net"].join(".")),
+    ]
+}
+
 #[tauri::command]
 async fn check_app_update(state: State<'_, AppState>) -> Result<AppUpdateInfo, String> {
-    let manifest_url = build_release_asset_url("windows-version.json");
+    let raw_manifest = build_release_asset_url("windows-version.json");
     let fallback_dl = build_release_asset_url("SolisReel-Windows-x64-Portable.zip");
-    let resp = state
-        .core
-        .client
-        .get(&manifest_url)
-        .header("User-Agent", "SolisReel-Updater")
-        .timeout(std::time::Duration::from_secs(15))
-        .send()
-        .await
-        .map_err(|e| format!("无法连接更新服务器：{e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!(
-            "更新清单暂不可用（HTTP {}），请等待最新 Release 构建完成",
-            resp.status().as_u16()
-        ));
+    let mut last_err = String::from("所有更新节点均连接超时");
+    for prefix in update_mirror_prefixes() {
+        let req_url = format!("{prefix}{raw_manifest}");
+        let resp = match state
+            .core
+            .client
+            .get(&req_url)
+            .header("User-Agent", "SolisReel-Updater")
+            .timeout(std::time::Duration::from_secs(7))
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                last_err = format!("HTTP {}", r.status().as_u16());
+                continue;
+            }
+            Err(e) => {
+                last_err = e.to_string();
+                continue;
+            }
+        };
+        let manifest: RemoteVersionManifest = match resp.json().await {
+            Ok(m) => m,
+            Err(e) => {
+                last_err = format!("解析更新清单失败：{e}");
+                continue;
+            }
+        };
+        let current = env!("SOLIS_APP_VERSION").to_string();
+        let latest = manifest.version.trim().trim_start_matches(['v', 'V']).to_string();
+        let has_update = is_newer_version(&current, &latest);
+        let raw_dl = if manifest.download_url.trim().is_empty() {
+            fallback_dl.clone()
+        } else {
+            manifest.download_url.trim().to_string()
+        };
+        let download_url = if prefix.is_empty() {
+            raw_dl
+        } else {
+            format!("{prefix}{raw_dl}")
+        };
+        return Ok(AppUpdateInfo {
+            current_version: format!("v{current}"),
+            latest_version: format!("v{latest}"),
+            has_update,
+            download_url,
+            notes: manifest.notes,
+            updated_at: manifest.updated_at,
+            commit: manifest.commit,
+        });
     }
-    let manifest: RemoteVersionManifest = resp
-        .json()
-        .await
-        .map_err(|e| format!("解析更新清单失败：{e}"))?;
-    let current = env!("SOLIS_APP_VERSION").to_string();
-    let latest = manifest.version.trim().trim_start_matches(['v', 'V']).to_string();
-    let has_update = is_newer_version(&current, &latest);
-    let download_url = if manifest.download_url.trim().is_empty() {
-        fallback_dl
-    } else {
-        manifest.download_url.trim().to_string()
-    };
-    Ok(AppUpdateInfo {
-        current_version: format!("v{current}"),
-        latest_version: format!("v{latest}"),
-        has_update,
-        download_url,
-        notes: manifest.notes,
-        updated_at: manifest.updated_at,
-        commit: manifest.commit,
-    })
+    Err(format!("无法连接更新服务器：{last_err}"))
 }
 
 #[tauri::command]
