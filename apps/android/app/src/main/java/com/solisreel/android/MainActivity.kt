@@ -1125,13 +1125,11 @@ quickPendingLocal = Pair(displayName, resolvedPath)
         )
     }
 
-        if (showHomeSearchOverlay) {
-            Surface(
+        androidx.compose.animation.AnimatedVisibility(            visible = showHomeSearchOverlay,            enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(240)) +                androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(240)) { it / 10 },            exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)) +                androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(180)) { it / 12 }        ) {            Surface(
                 modifier = Modifier.fillMaxSize(),
                 color = MaterialTheme.colorScheme.background
             ) {
-                BackHandler(enabled = activeDetail == null && activePlayer == null) {
-                    showHomeSearchOverlay = false
+                BackHandler(enabled = showHomeSearchOverlay && activeDetail == null && activePlayer == null) {                    showHomeSearchOverlay = false
                 }
                 Box(
                     modifier = Modifier
@@ -1152,8 +1150,7 @@ quickPendingLocal = Pair(displayName, resolvedPath)
             }
         }
 
-        if (activePlayer == null) {
-            activeDetail?.let { detail -> LaunchedEffect(detail.id, detail.sourceKey, detail.routes.size) { if (detail.routes.isNotEmpty()) { val r = detail.routes.firstOrNull(); val ep = r?.episodes?.firstOrNull(); if (r != null && ep != null && ep.url.isNotBlank()) { val sourceType = sourceTypeByKey[detail.sourceKey].orEmpty(); val cloudKeywords = listOf("夸克", "UC", "优视", "优汐", "百度", "嘟嘟", "阿里", "115", "天翼", "迅雷", "移动", "123", "原画", "无限", "网盘"); if (sourceType.startsWith("spider", ignoreCase = true) || sourceType.contains("jar", ignoreCase = true) || cloudKeywords.any { r.name.contains(it, ignoreCase = true) }) return@LaunchedEffect; withContext(Dispatchers.IO) { runCatching { resolvePlaySingleFlight(detail.sourceKey, detail.id, r.name, ep.url) } } } } };
+        androidx.compose.animation.AnimatedContent(            targetState = if (activePlayer == null) activeDetail else null,            contentKey = { it?.let { d -> "${d.sourceKey}:${d.id}" } },            transitionSpec = {                (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(250)) +                    androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(250)) { it / 6 } +                    androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(250), initialScale = 0.97f)) togetherWith                    (androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(200)) +                        androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(200)) { it / 8 })            },            label = "detail_overlay_transition"        ) { currentDetail ->            currentDetail?.let { detail -> LaunchedEffect(detail.id, detail.sourceKey, detail.routes.size) { if (detail.routes.isNotEmpty()) { val r = detail.routes.firstOrNull(); val ep = r?.episodes?.firstOrNull(); if (r != null && ep != null && ep.url.isNotBlank()) { val sourceType = sourceTypeByKey[detail.sourceKey].orEmpty(); val cloudKeywords = listOf("夸克", "UC", "优视", "优汐", "百度", "嘟嘟", "阿里", "115", "天翼", "迅雷", "移动", "123", "原画", "无限", "网盘"); if (sourceType.startsWith("spider", ignoreCase = true) || sourceType.contains("jar", ignoreCase = true) || cloudKeywords.any { r.name.contains(it, ignoreCase = true) }) return@LaunchedEffect; withContext(Dispatchers.IO) { runCatching { resolvePlaySingleFlight(detail.sourceKey, detail.id, r.name, ep.url) } } } } };
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
@@ -1189,8 +1186,7 @@ quickPendingLocal = Pair(displayName, resolvedPath)
             }
         }
 
-    activePlayer?.let { session ->
-            Media3PlayerOverlay(
+    androidx.compose.animation.AnimatedContent(            targetState = activePlayer,            contentKey = { it != null },            transitionSpec = {                (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(240)) +                    androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(240), initialScale = 0.95f)) togetherWith                    (androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(200)) +                        androidx.compose.animation.scaleOut(androidx.compose.animation.core.tween(200), targetScale = 0.96f))            },            label = "player_overlay_transition"        ) { currentPlayer ->            currentPlayer?.let { session ->                Media3PlayerOverlay(
                 session = session,
                 onClose = { activePlayer = null },
                 onSwitchEpisode = { newIndex ->
@@ -1203,10 +1199,7 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                         )
                     }
                 }
-            )
-        }
-    }
-}
+            )        }        }    }}
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -2558,18 +2551,40 @@ fun LibraryScreen(
         }
         Spacer(modifier = Modifier.height(10.dp))
 
-        val items = if (subTab == 0) historyList else favoritesList
-        if (loading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-        } else if (items.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(if (subTab == 0) "暂无观看历史" else "暂无收藏影片")
-            }
-        } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(items) { entry ->
+        androidx.compose.animation.AnimatedContent(
+            targetState = subTab,
+            transitionSpec = {
+                val dur = 220
+                if (targetState > initialState) {
+                    (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
+                        androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(dur)) { it / 10 })
+                        .togetherWith(
+                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)) +
+                                androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(160)) { -it / 12 }
+                        )
+                } else {
+                    (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
+                        androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(dur)) { -it / 10 })
+                        .togetherWith(
+                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)) +
+                                androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(160)) { it / 12 }
+                        )
+                }
+            },
+            label = "history_subtab_fx"
+        ) { activeSubTab ->
+            val items = if (activeSubTab == 0) historyList else favoritesList
+            if (loading) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else if (items.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(if (activeSubTab == 0) "暂无观看历史" else "暂无收藏影片")
+                }
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(items) { entry ->
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2599,13 +2614,14 @@ fun LibraryScreen(
                                 }
                             }
                             Icon(
-                                imageVector = if (subTab == 0) Icons.Default.PlayArrow else Icons.Default.Favorite,
+                                imageVector = if (activeSubTab == 0) Icons.Default.PlayArrow else Icons.Default.Favorite,
                                 contentDescription = "续播"
                             )
                         }
                     }
                 }
             }
+        }
         }
     }
 }
@@ -2762,7 +2778,29 @@ Toast.makeText(context, "本地导入失败: ${it.message}", Toast.LENGTH_SHORT)
             }
         }
         HorizontalDivider()
-        when (settingsTab) {
+        androidx.compose.animation.AnimatedContent(
+            targetState = settingsTab,
+            transitionSpec = {
+                val dur = 220
+                if (targetState > initialState) {
+                    (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
+                        androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(dur)) { it / 10 })
+                        .togetherWith(
+                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)) +
+                                androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(160)) { -it / 12 }
+                        )
+                } else {
+                    (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
+                        androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(dur)) { -it / 10 })
+                        .togetherWith(
+                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)) +
+                                androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(160)) { it / 12 }
+                        )
+                }
+            },
+            label = "settings_subtab_fx"
+        ) { activeSettingsTab ->
+        when (activeSettingsTab) {
             0 -> {
         Text("外观排版", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
      FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { SOLIS_THEMES.forEach { spec -> FilterChip(selected = themeName == spec.id, onClick = { onThemeChange(spec.id) }, leadingIcon = { Box(modifier = Modifier.size(12.dp).clip(androidx.compose.foundation.shape.CircleShape).background(spec.previewColor)) }, label = { Text(spec.name) }) } }
@@ -3270,6 +3308,7 @@ Toast.makeText(context, "\u5df2\u5bfc\u51fa\u5230 $savedPath", Toast.LENGTH_SHOR
                 }
                 }
             }
+        }
     }
     if (showUcTvQrDialog) {
         var qrRefreshKey by remember { mutableIntStateOf(0) }
