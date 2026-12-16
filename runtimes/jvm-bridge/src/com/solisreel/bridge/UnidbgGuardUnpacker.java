@@ -775,6 +775,9 @@ public class UnidbgGuardUnpacker extends AbstractJni implements IOResolver<Andro
             case "dalvik/system/InMemoryDexClassLoader->loadClass(Ljava/lang/String;)Ljava/lang/Class;":
             case "java/lang/ClassLoader->loadClass(Ljava/lang/String;)Ljava/lang/Class;": {
                 String clsName = String.valueOf(varArg.getObjectArg(0).getValue()).replace('.', '/');
+                if ("com/orhanobut/hawk/Hawk".equals(clsName)) {
+                    return null;
+                }
                 return vm.resolveClass(clsName);
             }
             case "java/io/ByteArrayOutputStream->toByteArray()[B": {
