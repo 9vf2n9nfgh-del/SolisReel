@@ -5,7 +5,8 @@
 
 前往 **[GitHub Releases（最新版）](../../releases/tag/latest)** 下载对应平台安装包（每次代码更新后自动滚动构建）：
 
-- **Windows 便携版（x64）**：[SolisReel-Windows-x64-Portable.zip](../../releases/download/latest/SolisReel-Windows-x64-Portable.zip) — 解压后直接运行 `SolisReel.exe`（数据保存在同目录 `solis_data`，支持软件内在线更新）。
+- **Windows 全内置开箱版（x64，推荐新手）**：[SolisReel-Windows-x64-Full.zip](../../releases/download/latest/SolisReel-Windows-x64-Full.zip) — 已内置 JRE 17、Node.js、Python、dex2jar、Unidbg 与 VC++ 核心运行库，解压即用，无需软件内再下载任何组件。
+- **Windows 精简便携版（x64）**：[SolisReel-Windows-x64-Portable.zip](../../releases/download/latest/SolisReel-Windows-x64-Portable.zip) — 体积更小（同样内置 VC++ 核心运行库），适合本机已有环境或按需下载组件的用户。
 - **Android 移动端（arm64-v8a）**：[SolisReel-Android-arm64-v8a.apk](../../releases/download/latest/SolisReel-Android-arm64-v8a.apk) — 下载后直接安装，支持应用内检查与下载更新。
 
 ## 核心特性
