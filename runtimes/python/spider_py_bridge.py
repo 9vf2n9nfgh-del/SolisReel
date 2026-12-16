@@ -11,6 +11,7 @@ import json
 import os
 import ssl
 import sys
+sys.dont_write_bytecode = True
 import tempfile
 import threading
 import types
