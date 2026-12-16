@@ -217,7 +217,9 @@ impl RuntimeHost {
             }
             "python" => {
                 let script_path = runtimes_dir.join("python").join("spider_py_bridge.py");
-                cmd.arg(script_path)
+                cmd.env("PYTHONDONTWRITEBYTECODE", "1")
+                    .arg("-B")
+                    .arg(script_path)
                     .arg("--port")
                     .arg(port.to_string());
                 if let Some(data_dir) = runtimes_dir.parent() {
