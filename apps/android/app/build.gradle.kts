@@ -11,19 +11,41 @@ android {
 
     defaultConfig {
         applicationId = "com.solisreel.android"
-        minSdk = 26
+        minSdk = 21
         targetSdk = 35
         val vCode = System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 1
         versionCode = vCode
         versionName = "0.1.$vCode"
 
+        val abisProp = (project.findProperty("solisAbis") as? String)?.trim()
+            ?: System.getenv("SOLIS_ANDROID_ABIS")?.trim()
+            ?: "arm64-v8a"
+        val selectedAbis = abisProp.split(",").map { it.trim() }.filter { it.isNotEmpty() }
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += selectedAbis
+        }
+        buildConfigField("String", "SOLIS_ABI_TAG", "\"${selectedAbis.joinToString("-")}\"")
+    }
+
+    flavorDimensions += "device"
+    productFlavors {
+        create("mobile") {
+            dimension = "device"
+            applicationId = "com.solisreel.android"
+            buildConfigField("boolean", "IS_TV_FLAVOR", "false")
+            resValue("string", "app_name", "SolisReel 曜影")
+        }
+        create("tv") {
+            dimension = "device"
+            applicationId = "com.solisreel.tv"
+            buildConfigField("boolean", "IS_TV_FLAVOR", "true")
+            resValue("string", "app_name", "SolisReel 曜影 TV")
         }
     }
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -36,6 +58,7 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true
     }
 
     kotlinOptions {
@@ -78,6 +101,7 @@ isDebuggable = false
 }
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.appcompat:appcompat:1.7.0")

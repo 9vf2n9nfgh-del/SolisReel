@@ -181,6 +181,14 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import com.solisreel.android.tv.TvMode
+import com.solisreel.android.tv.TvQrPushDialog
+import com.solisreel.android.tv.TvSideRail
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -768,7 +776,8 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                 }
             },
             bottomBar = {
-                Box(
+                val isTvNav = remember { TvMode.isTv(context) }
+                if (!isTvNav) Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
@@ -841,11 +850,67 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                 }
             }
         ) { innerPadding ->
-            Box(
+            val isTvLayout = remember { TvMode.isTv(context) }
+            var showTvQrPushDialog by remember { mutableStateOf(false) }
+            val tvAppVer = remember {
+                runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }.getOrDefault("0.1")
+            }
+            if (showTvQrPushDialog) {
+                TvQrPushDialog(
+                    onPushSubscription = { pushedName, pushedUrl ->
+                        try {
+                            val res = SolisNative.call("import_subscription", JSONObject().apply {
+                                put("url", pushedUrl)
+                                if (pushedName.isNotBlank()) put("name", pushedName)
+                            })
+                            val obj = res as? JSONObject ?: JSONObject()
+                            val count = obj.optInt("imported_count", obj.optInt("sources_count", 0))
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                homeRefreshTick++
+                                Toast.makeText(context, "扫码推源成功，已导入 $count 个线路", Toast.LENGTH_LONG).show()
+                            }
+                            true to "导入成功（共 $count 个线路）"
+                        } catch (t: Throwable) {
+                            false to (t.message ?: "订阅解析失败")
+                        }
+                    },
+                    onDismiss = { showTvQrPushDialog = false }
+                )
+            }
+            Row(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
+                if (isTvLayout) {
+                    val tvRoute = when (selectedTab) {
+                        0 -> "home"
+                        1 -> "search"
+                        2 -> "live"
+                        3 -> "history"
+                        else -> "settings"
+                    }
+                    TvSideRail(
+                        currentRoute = tvRoute,
+                        onSelectRoute = { r ->
+                            selectedTab = when (r) {
+                                "home" -> 0
+                                "search" -> 1
+                                "live" -> 2
+                                "history" -> 3
+                                "library" -> 3
+                                else -> 4
+                            }
+                        },
+                        onOpenQrPush = { showTvQrPushDialog = true },
+                        appVersion = tvAppVer
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                ) {
                 androidx.compose.animation.AnimatedContent(
                     targetState = selectedTab,
                     transitionSpec = {
@@ -930,6 +995,7 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                         onBgScrimAlphaChange = { bgScrimAlpha = it },
                         onSourcesUpdated = { homeRefreshTick++ }
                     )
+                }
                 }
                 }
             }
@@ -4074,10 +4140,74 @@ fun Media3PlayerOverlay(
         }
     }
 
+    val tvPlayerMode = remember { TvMode.isTv(context) }
     Surface(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(Color.Black)
+            .onPreviewKeyEvent { ev ->
+                if (!tvPlayerMode || ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val hasOverlay = showEpisodePicker || showSettingsSheet || showSleepDialog || activeBottomPanel.isNotEmpty()
+                when (ev.key) {
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.MediaPlayPause -> {
+                        if (!hasOverlay) {
+                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            showControls = true
+                            true
+                        } else false
+                    }
+                    Key.DirectionLeft -> {
+                        if (!hasOverlay && !session.isLive) {
+                            val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                            exoPlayer.seekTo(target)
+                            currentPosMs = target
+                            showControls = true
+                            true
+                        } else false
+                    }
+                    Key.DirectionRight -> {
+                        if (!hasOverlay && !session.isLive) {
+                            val dur = exoPlayer.duration.coerceAtLeast(0L)
+                            val target = (exoPlayer.currentPosition + 10_000L).let { if (dur > 0L) it.coerceAtMost(dur) else it }
+                            exoPlayer.seekTo(target)
+                            currentPosMs = target
+                            showControls = true
+                            true
+                        } else false
+                    }
+                    Key.DirectionUp -> {
+                        if (!hasOverlay) {
+                            if (session.isLive && session.currentIndex > 0) {
+                                onSwitchEpisode(session.currentIndex - 1)
+                            } else {
+                                showEpisodePicker = true
+                            }
+                            true
+                        } else false
+                    }
+                    Key.DirectionDown -> {
+                        if (!hasOverlay) {
+                            if (session.isLive && session.currentIndex + 1 < session.episodes.size) {
+                                onSwitchEpisode(session.currentIndex + 1)
+                            } else {
+                                showControls = !showControls
+                            }
+                            true
+                        } else false
+                    }
+                    Key.Menu -> {
+                        if (showEpisodePicker || showSettingsSheet) {
+                            showEpisodePicker = false
+                            showSettingsSheet = false
+                        } else {
+                            showControls = true
+                            showEpisodePicker = true
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            },
         color = Color.Black
     ) {
         Box(
@@ -6092,7 +6222,15 @@ private fun SolisUpdateDialog(
 }
 
 private fun fetchAndroidUpdateManifest(): JSONObject {
-    val rawManifest = solisReleaseAssetUrl("android-version.json")
+    val isTv = BuildConfig.IS_TV_FLAVOR
+    val abiTag = BuildConfig.SOLIS_ABI_TAG
+    val manifestFile = if (isTv) "tv-version.json" else "android-version.json"
+    val defaultApk = if (isTv) {
+        if (abiTag.contains("armeabi-v7a")) "SolisReel-TV-armeabi-v7a.apk" else "SolisReel-TV-arm64-v8a.apk"
+    } else {
+        "SolisReel-Android-arm64-v8a.apk"
+    }
+    val rawManifest = solisReleaseAssetUrl(manifestFile)
     var lastErr: Throwable? = null
     for (prefix in solisUpdateMirrorPrefixes()) {
         try {
@@ -6101,7 +6239,7 @@ private fun fetchAndroidUpdateManifest(): JSONObject {
                 connectTimeout = 6_000
                 readTimeout = 8_000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "SolisReel-Android-Updater")
+                setRequestProperty("User-Agent", if (isTv) "SolisReel-TV-Updater" else "SolisReel-Android-Updater")
             }
             val code = conn.responseCode
             if (code !in 200..299) {
@@ -6111,10 +6249,12 @@ private fun fetchAndroidUpdateManifest(): JSONObject {
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             conn.disconnect()
             val obj = JSONObject(body)
-            if (prefix.isNotEmpty()) {
-                val rawDl = obj.optString("download_url").trim().ifBlank { solisReleaseAssetUrl("SolisReel-Android-arm64-v8a.apk") }
-                obj.put("download_url", prefix + rawDl)
-            }
+            val abiSpecificUrl = if (isTv) {
+                if (abiTag.contains("armeabi-v7a")) obj.optString("download_url_armv7").trim()
+                else obj.optString("download_url_arm64").trim()
+            } else ""
+            val rawDl = abiSpecificUrl.ifBlank { obj.optString("download_url").trim() }.ifBlank { solisReleaseAssetUrl(defaultApk) }
+            obj.put("download_url", if (prefix.isNotEmpty()) (prefix + rawDl) else rawDl)
             return obj
         } catch (e: Throwable) {
             lastErr = e

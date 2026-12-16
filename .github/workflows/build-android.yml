@@ -86,9 +86,9 @@ jobs:
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
             export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
-            gradle -p apps/android assembleRelease --no-daemon
+            gradle -p apps/android assembleMobileRelease --no-daemon
           else            
-          gradle -p apps/android assembleRelease --no-daemon
+          gradle -p apps/android assembleMobileRelease --no-daemon
           fi
           
       - name: Upload APK artifact
@@ -96,14 +96,14 @@ jobs:
         with:
           name: SolisReel-Android-arm64-v8a
           path: |
-            apps/android/app/build/outputs/apk/release/*.apk
+            apps/android/app/build/outputs/apk/mobile/release/*.apk
       - name: Publish rolling latest release (Android)
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          APK_PATH="$(find apps/android/app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+          APK_PATH="$(find apps/android/app/build/outputs/apk/mobile/release -name '*.apk' | head -n 1)"
           if [ -z "$APK_PATH" ]; then
             echo "ERROR: release APK not found" >&2
             exit 1
