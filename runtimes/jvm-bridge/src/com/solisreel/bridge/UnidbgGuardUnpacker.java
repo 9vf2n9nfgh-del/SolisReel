@@ -21,6 +21,7 @@ import com.github.unidbg.linux.android.dvm.VarArg;
 import com.github.unidbg.linux.android.dvm.array.ByteArray;
 import com.github.unidbg.linux.android.dvm.array.IntArray;
 import com.github.unidbg.linux.android.dvm.jni.ProxyDvmObject;
+import com.github.unidbg.linux.file.DirectoryFileIO;
 import com.github.unidbg.linux.file.SimpleFileIO;
 import com.github.unidbg.memory.Memory;
 
@@ -232,7 +233,7 @@ public class UnidbgGuardUnpacker extends AbstractJni implements IOResolver<Andro
         if (existing != null) {
             return existing;
         }
-        File sandbox = new File(System.getProperty("java.io.tmpdir"), "solis_unidbg_aux_" + Math.abs(key.hashCode()));
+        File sandbox = new File(System.getProperty("java.io.tmpdir"), "solisreel");
         UnidbgGuardUnpacker unpacker = new UnidbgGuardUnpacker(guardedJar, sandbox);
         GuardSoCandidate soEntry = unpacker.findAuxSoEntry(assetsDir, soPrefix);
         if (soEntry == null) {
@@ -640,7 +641,18 @@ public class UnidbgGuardUnpacker extends AbstractJni implements IOResolver<Andro
     @Override
     public FileResult<AndroidFileIO> resolve(Emulator<AndroidFileIO> emulator, String pathname, int oflags) {
         File mapped = mapVirtualPath(pathname);
+        if (Boolean.getBoolean("solis.unidbg.verbose")) {
+            System.err.println("[UnidbgIO] open pathname=" + pathname + " oflags=0x" + Integer.toHexString(oflags)
+                    + " -> " + (mapped == null ? "null" : (mapped.getAbsolutePath() + " exists=" + mapped.exists() + " dir=" + mapped.isDirectory())));
+        }
         if (mapped != null) {
+            if (mapped.isDirectory()) {
+                return FileResult.success(new DirectoryFileIO(oflags, pathname, mapped));
+            }
+            boolean isCreate = (oflags & 0x40) != 0; // Linux O_CREAT = 0100 = 0x40
+            if (!mapped.exists() && !isCreate) {
+                return null;
+            }
             if (mapped.getParentFile() != null) {
                 mapped.getParentFile().mkdirs();
             }
