@@ -50,6 +50,7 @@ import java.util.zip.ZipFile;
 public class UnidbgGuardUnpacker extends AbstractJni implements IOResolver<AndroidFileIO> {
     private static final String VIRTUAL_CACHE_DIR = "/data/user/0/com.github.tvbox.osc/cache";
     private static final String VIRTUAL_FILES_DIR = "/data/user/0/com.github.tvbox.osc/files";
+    private static final String VIRTUAL_SHARED_PREFS_DIR = "/data/user/0/com.github.tvbox.osc/shared_prefs";
     private static final String VIRTUAL_PKG = "com.github.tvbox.osc";
     private static volatile String CURRENT_API_URL = "";
     private static final Map<String, NativeSession> NATIVE_SESSIONS = new HashMap<>();
@@ -635,7 +636,71 @@ public class UnidbgGuardUnpacker extends AbstractJni implements IOResolver<Andro
             }
             return inSandbox;
         }
+        if (pathname.startsWith(VIRTUAL_SHARED_PREFS_DIR)) {
+            String rel = pathname.substring(VIRTUAL_SHARED_PREFS_DIR.length()).replaceFirst("^/+", "");
+            File hostPrefsDir = new File(System.getProperty("java.io.tmpdir"), "solisreel/files/shared_prefs");
+            if (rel.isEmpty()) {
+                hostPrefsDir.mkdirs();
+                return hostPrefsDir;
+            }
+            File target = new File(hostPrefsDir, rel);
+            if (rel.endsWith(".xml")) {
+                String stem = rel.substring(0, rel.length() - 4);
+                File jsonFile = new File(hostPrefsDir, stem + ".json");
+                syncSharedPrefsJsonToXml(jsonFile, target);
+            }
+            return target;
+        }
         return null;
+    }
+
+    private static String escapeXml(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&apos;");
+    }
+
+    private static void syncSharedPrefsJsonToXml(File jsonFile, File xmlFile) {
+        try {
+            if (xmlFile.getParentFile() != null) xmlFile.getParentFile().mkdirs();
+            StringBuilder sb = new StringBuilder();
+            sb.append("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n");
+            boolean hasApiUrl = false;
+            if (jsonFile != null && jsonFile.isFile()) {
+                String raw = new String(Files.readAllBytes(jsonFile.toPath()), StandardCharsets.UTF_8).trim();
+                if (raw.startsWith("{")) {
+                    org.json.JSONObject obj = new org.json.JSONObject(raw);
+                    java.util.Iterator<String> it = obj.keys();
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        if ("api_url".equals(k)) hasApiUrl = true;
+                        Object v = obj.opt(k);
+                        if (v == null || v == org.json.JSONObject.NULL) continue;
+                        if (v instanceof Boolean) {
+                            sb.append("    <boolean name=\"").append(escapeXml(k)).append("\" value=\"").append(v).append("\" />\n");
+                        } else if (v instanceof Integer) {
+                            sb.append("    <int name=\"").append(escapeXml(k)).append("\" value=\"").append(v).append("\" />\n");
+                        } else if (v instanceof Long) {
+                            sb.append("    <long name=\"").append(escapeXml(k)).append("\" value=\"").append(v).append("\" />\n");
+                        } else if (v instanceof Float || v instanceof Double) {
+                            sb.append("    <float name=\"").append(escapeXml(k)).append("\" value=\"").append(v).append("\" />\n");
+                        } else {
+                            sb.append("    <string name=\"").append(escapeXml(k)).append("\">")
+                                    .append(escapeXml(String.valueOf(v))).append("</string>\n");
+                        }
+                    }
+                }
+            }
+            if (!hasApiUrl && CURRENT_API_URL != null && !CURRENT_API_URL.isEmpty()) {
+                sb.append("    <string name=\"api_url\">").append(escapeXml(CURRENT_API_URL)).append("</string>\n");
+            }
+            sb.append("</map>\n");
+            Files.write(xmlFile.toPath(), sb.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
