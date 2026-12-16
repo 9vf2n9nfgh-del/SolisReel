@@ -3271,7 +3271,7 @@ Toast.makeText(context, "\u5df2\u5bfc\u51fa\u5230 $savedPath", Toast.LENGTH_SHOR
                                         val remoteCode = obj.optLong("version_code", 0L)
                                         val dlUrl = obj.optString("download_url").trim().ifBlank { releaseAssetUrl("SolisReel-Android-arm64-v8a.apk") }
                                         val notes = obj.optString("notes").trim().ifBlank { "包含最新功能与修复，下载后可直接覆盖安装。" }
-                                        val isNewer = (remoteCode > 0L && currentVerCode > 0L && remoteCode > currentVerCode) || (remoteVer.isNotBlank() && remoteVer != appVersion)
+                                        val isNewer = isSolisVersionNewer(appVersion, currentVerCode, remoteVer, remoteCode)
                                         if (isNewer) {
                                             updateStatusText = "发现新版本 v$remoteVer"
                                             pendingUpdateVer = remoteVer
@@ -6267,6 +6267,19 @@ private fun SolisUpdateDialog(
     )
 }
 
+private fun isSolisVersionNewer(currentVer: String, currentCode: Long, remoteVer: String, remoteCode: Long): Boolean {
+    if (remoteCode > 0L && currentCode > 0L) return remoteCode > currentCode
+    val curParts = currentVer.trim().removePrefix("v").removePrefix("V").split(".").map { it.takeWhile { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+    val remParts = remoteVer.trim().removePrefix("v").removePrefix("V").split(".").map { it.takeWhile { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+    val maxLen = maxOf(curParts.size, remParts.size)
+    for (i in 0 until maxLen) {
+        val c = curParts.getOrElse(i) { 0 }
+        val r = remParts.getOrElse(i) { 0 }
+        if (r != c) return r > c
+    }
+    return false
+}
+
 private fun fetchAndroidUpdateManifest(): JSONObject {
     val isTv = BuildConfig.IS_TV_FLAVOR
     val abiTag = BuildConfig.SOLIS_ABI_TAG
@@ -6276,7 +6289,7 @@ private fun fetchAndroidUpdateManifest(): JSONObject {
     } else {
         "SolisReel-Android-arm64-v8a.apk"
     }
-    val rawManifest = solisReleaseAssetUrl(manifestFile)
+    val rawManifest = solisReleaseAssetUrl(manifestFile) + "?_t=" + System.currentTimeMillis()
     var lastErr: Throwable? = null
     for (prefix in solisUpdateMirrorPrefixes()) {
         try {
@@ -6285,6 +6298,9 @@ private fun fetchAndroidUpdateManifest(): JSONObject {
                 connectTimeout = 6_000
                 readTimeout = 8_000
                 instanceFollowRedirects = true
+                useCaches = false
+                setRequestProperty("Cache-Control", "no-cache")
+                setRequestProperty("Pragma", "no-cache")
                 setRequestProperty("User-Agent", if (isTv) "SolisReel-TV-Updater" else "SolisReel-Android-Updater")
             }
             val code = conn.responseCode
@@ -6332,7 +6348,7 @@ private fun StartupUpdateChecker() {
         val dlUrl = obj.optString("download_url").trim().ifBlank { solisReleaseAssetUrl("SolisReel-Android-arm64-v8a.apk") }
         val notes = obj.optString("notes").trim().ifBlank { "包含最新功能与问题修复，下载后可直接覆盖安装。" }
         val updatedAt = obj.optString("updated_at").trim()
-        val isNewer = (remoteCode > 0L && curCode > 0L && remoteCode > curCode) || (remoteVer.isNotBlank() && remoteVer != curVer)
+        val isNewer = isSolisVersionNewer(curVer, curCode, remoteVer, remoteCode)
         if (isNewer) {
             pendingVer = remoteVer
             pendingNotes = notes
