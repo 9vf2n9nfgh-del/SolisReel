@@ -4017,13 +4017,19 @@ async fn check_app_update(state: State<'_, AppState>) -> Result<AppUpdateInfo, S
     let raw_manifest = build_release_asset_url("windows-version.json");
     let fallback_dl = build_release_asset_url("SolisReel-Windows-x64-Portable.zip");
     let mut last_err = String::from("所有更新节点均连接超时");
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
     for prefix in update_mirror_prefixes() {
-        let req_url = format!("{prefix}{raw_manifest}");
+        let req_url = format!("{prefix}{raw_manifest}?_t={ts}");
         let resp = match state
             .core
             .client
             .get(&req_url)
             .header("User-Agent", "SolisReel-Updater")
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
             .timeout(std::time::Duration::from_secs(7))
             .send()
             .await
