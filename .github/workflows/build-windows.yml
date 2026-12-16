@@ -113,17 +113,106 @@ jobs:
           Copy-Item $dll.FullName "dist\SolisReel\libmpv-2.dll"
           Copy-Item "README.md" "dist\SolisReel\README.md"
           Set-Content -Path "dist\SolisReel\portable.flag" -Value "portable" -NoNewline
+          foreach ($dllName in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "concrt140.dll")) {
+            $sysDll = Join-Path "$env:SystemRoot\System32" $dllName
+            if (Test-Path $sysDll) { Copy-Item $sysDll "dist\SolisReel\$dllName" -Force }
+          }
 
       - name: Package portable ZIP
         shell: pwsh
         run: |
           Compress-Archive -Path "dist\SolisReel\*" -DestinationPath "SolisReel-Windows-x64-Portable.zip" -Force
 
+      - name: Stage & package full bundled ZIP (all runtimes + VC++ included)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $fullRoot = "dist\SolisReel-Full"
+          New-Item -ItemType Directory -Force -Path $fullRoot | Out-Null
+          Copy-Item "dist\SolisReel\*" $fullRoot -Recurse -Force
+
+          $rtDir = Join-Path $fullRoot "runtimes"
+          $tmp = "tmp-full-runtimes"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+
+          # 1. Java 17 JRE (Temurin)
+          Write-Host "Bundling Adoptium JRE 17..."
+          $jreZip = Join-Path $tmp "jre17.zip"
+          Invoke-WebRequest -Uri "https://api.adoptium.net/v3/binary/latest/17/ga/windows/x64/jre/hotspot/normal/eclipse" -OutFile $jreZip
+          $jreExtract = Join-Path $tmp "jre-extract"
+          Expand-Archive -Path $jreZip -DestinationPath $jreExtract -Force
+          $jreInner = Get-ChildItem -Path $jreExtract -Directory | Select-Object -First 1
+          $jreTarget = Join-Path $rtDir "java\jre"
+          New-Item -ItemType Directory -Force -Path $jreTarget | Out-Null
+          Copy-Item "$($jreInner.FullName)\*" $jreTarget -Recurse -Force
+
+          # 2. Node.js 20
+          Write-Host "Bundling Node.js 20.18.1..."
+          $nodeZip = Join-Path $tmp "node20.zip"
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/v20.18.1/node-v20.18.1-win-x64.zip" -OutFile $nodeZip
+          $nodeExtract = Join-Path $tmp "node-extract"
+          Expand-Archive -Path $nodeZip -DestinationPath $nodeExtract -Force
+          $nodeInner = Get-ChildItem -Path $nodeExtract -Directory | Select-Object -First 1
+          $jsTarget = Join-Path $rtDir "js"
+          Copy-Item "$($nodeInner.FullName)\*" $jsTarget -Recurse -Force
+          foreach ($dllName in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
+            $sysDll = Join-Path "$env:SystemRoot\System32" $dllName
+            if (Test-Path $sysDll) { Copy-Item $sysDll "$jsTarget\$dllName" -Force }
+          }
+
+          # 3. Python 3.12 Embed + pip + spider deps
+          Write-Host "Bundling Python 3.12.8 embed + spider deps..."
+          $pyZip = Join-Path $tmp "py312.zip"
+          Invoke-WebRequest -Uri "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip" -OutFile $pyZip
+          $pyTarget = Join-Path $rtDir "python"
+          Expand-Archive -Path $pyZip -DestinationPath $pyTarget -Force
+          Get-ChildItem -Path $pyTarget -Filter "python*._pth" | ForEach-Object {
+            (Get-Content $_.FullName) -replace '#import site', 'import site' | Set-Content $_.FullName
+          }
+          $getPip = Join-Path $tmp "get-pip.py"
+          Invoke-WebRequest -Uri "https://bootstrap.pypa.io/get-pip.py" -OutFile $getPip
+          $pyExe = Join-Path $pyTarget "python.exe"
+          & $pyExe $getPip --no-warn-script-location
+          if ($LASTEXITCODE -ne 0) { throw "get-pip failed" }
+          & $pyExe -m pip install --no-warn-script-location --no-cache-dir lxml pycryptodome requests
+          if ($LASTEXITCODE -ne 0) { throw "pip install spider deps failed" }
+
+          # 4. dex2jar
+          Write-Host "Bundling dex2jar..."
+          $d2jZip = Join-Path $tmp "dex2jar.zip"
+          Invoke-WebRequest -Uri "https://github.com/pxb1988/dex2jar/releases/download/v2.4/dex-tools-v2.4.zip" -OutFile $d2jZip
+          $d2jTarget = Join-Path $rtDir "jvm\dex2jar"
+          New-Item -ItemType Directory -Force -Path $d2jTarget | Out-Null
+          Expand-Archive -Path $d2jZip -DestinationPath $d2jTarget -Force
+
+          # 5. Unidbg JARs
+          Write-Host "Bundling Unidbg JARs..."
+          $unidbgTarget = Join-Path $rtDir "unidbg"
+          New-Item -ItemType Directory -Force -Path $unidbgTarget | Out-Null
+          $unidbgJars = @(
+            "com/github/zhkl0228/capstone/3.1.8/capstone-3.1.8.jar",
+            "com/github/zhkl0228/demumble/1.0.4/demumble-1.0.4.jar",
+            "com/github/zhkl0228/keystone/0.9.7/keystone-0.9.7.jar",
+            "com/github/zhkl0228/unidbg-android/0.9.9/unidbg-android-0.9.9.jar",
+            "com/github/zhkl0228/unidbg-api/0.9.9/unidbg-api-0.9.9.jar",
+            "com/github/zhkl0228/unidbg-dynarmic/0.9.9/unidbg-dynarmic-0.9.9.jar",
+            "com/github/zhkl0228/unicorn/1.0.15/unicorn-1.0.15.jar"
+          )
+          foreach ($jar in $unidbgJars) {
+            $fileName = Split-Path $jar -Leaf
+            Invoke-WebRequest -Uri "https://repo1.maven.org/maven2/$jar" -OutFile (Join-Path $unidbgTarget $fileName)
+          }
+
+          Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+          Compress-Archive -Path "$fullRoot\*" -DestinationPath "SolisReel-Windows-x64-Full.zip" -Force
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: SolisReel-Windows-x64-Portable
-          path: SolisReel-Windows-x64-Portable.zip
+          path: |
+            SolisReel-Windows-x64-Portable.zip
+            SolisReel-Windows-x64-Full.zip
       - name: Publish rolling latest release (Windows)
         shell: pwsh
         env:
@@ -151,6 +240,7 @@ jobs:
             build = [int]"${{ github.run_number }}"
             asset = "SolisReel-Windows-x64-Portable.zip"
             download_url = "$baseUrl/SolisReel-Windows-x64-Portable.zip"
+            full_download_url = "$baseUrl/SolisReel-Windows-x64-Full.zip"
             updated_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             commit = $shortSha
             notes = $commitMsg
@@ -160,5 +250,5 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             gh release create latest --title "SolisReel 最新构建 (Latest)" --notes "自动滚动更新的最新 Windows 便携版与 Android 安装包，点击下方 Assets 直接下载。" 2>$null
           }
-          gh release upload latest SolisReel-Windows-x64-Portable.zip windows-version.json --clobber
+          gh release upload latest SolisReel-Windows-x64-Portable.zip SolisReel-Windows-x64-Full.zip windows-version.json --clobber
           if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
