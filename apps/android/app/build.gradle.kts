@@ -11,7 +11,7 @@ android {
 
     defaultConfig {
         applicationId = "com.solisreel.android"
-        minSdk = 21
+        minSdk = 24
         targetSdk = 35
         val vCode = System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 1
         versionCode = vCode

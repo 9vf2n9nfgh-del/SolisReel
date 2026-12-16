@@ -42,9 +42,9 @@ jobs:
           echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.1.12297006" >> $GITHUB_ENV
           cargo install cargo-ndk --locked
 
-      - name: Build Rust JNI libraries (arm64-v8a + armeabi-v7a, API 21)
+      - name: Build Rust JNI libraries (arm64-v8a + armeabi-v7a, API 24)
         run: |
-          cargo ndk -p 21 -t arm64-v8a -t armeabi-v7a -o apps/android/app/src/main/jniLibs build --release --manifest-path crates/solis-android-jni/Cargo.toml
+          cargo ndk -P 24 -t arm64-v8a -t armeabi-v7a -o apps/android/app/src/main/jniLibs build --release --manifest-path crates/solis-android-jni/Cargo.toml
 
       - name: Download nodejs-mobile libnode.so (arm64-v8a & armeabi-v7a)
         shell: bash
