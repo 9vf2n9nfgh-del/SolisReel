@@ -50,8 +50,15 @@ public class UnidbgGuardUnpacker extends AbstractJni implements IOResolver<Andro
     private static final String VIRTUAL_CACHE_DIR = "/data/user/0/com.github.tvbox.osc/cache";
     private static final String VIRTUAL_FILES_DIR = "/data/user/0/com.github.tvbox.osc/files";
     private static final String VIRTUAL_PKG = "com.github.tvbox.osc";
+    private static volatile String CURRENT_API_URL = "";
     private static final Map<String, NativeSession> NATIVE_SESSIONS = new HashMap<>();
     private static final Map<String, NativeSession> AUX_NATIVE_SESSIONS = new HashMap<>();
+
+    public static void setCurrentApiUrl(String url) {
+        if (url != null && !url.trim().isEmpty()) {
+            CURRENT_API_URL = url.trim();
+        }
+    }
 
     private static final class NativeSession {
         final AndroidEmulator emulator;
@@ -611,11 +618,21 @@ public class UnidbgGuardUnpacker extends AbstractJni implements IOResolver<Andro
         if (pathname == null) return null;
         if (pathname.startsWith(VIRTUAL_CACHE_DIR)) {
             String rel = pathname.substring(VIRTUAL_CACHE_DIR.length()).replaceFirst("^/+", "");
-            return rel.isEmpty() ? sandboxCache : new File(sandboxCache, rel);
+            File inSandbox = rel.isEmpty() ? sandboxCache : new File(sandboxCache, rel);
+            if (!rel.isEmpty() && !inSandbox.exists()) {
+                File hostCache = new File(new File(System.getProperty("java.io.tmpdir"), "solisreel/cache"), rel);
+                if (hostCache.exists()) return hostCache;
+            }
+            return inSandbox;
         }
         if (pathname.startsWith(VIRTUAL_FILES_DIR)) {
             String rel = pathname.substring(VIRTUAL_FILES_DIR.length()).replaceFirst("^/+", "");
-            return rel.isEmpty() ? sandboxFiles : new File(sandboxFiles, rel);
+            File inSandbox = rel.isEmpty() ? sandboxFiles : new File(sandboxFiles, rel);
+            if (!rel.isEmpty() && !inSandbox.exists()) {
+                File hostFile = new File(new File(System.getProperty("java.io.tmpdir"), "solisreel/files"), rel);
+                if (hostFile.exists()) return hostFile;
+            }
+            return inSandbox;
         }
         return null;
     }
@@ -644,9 +661,19 @@ public class UnidbgGuardUnpacker extends AbstractJni implements IOResolver<Andro
             return new StringObject(vm, "solis12345");
         }
         if ("com/orhanobut/hawk/Hawk->get(Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;".equals(signature)) {
+            DvmObject<?> keyObj = varArg.getObjectArg(0);
+            String key = keyObj == null || keyObj.getValue() == null ? "" : String.valueOf(keyObj.getValue());
+            if (("api_url".equals(key) || "url".equals(key)) && CURRENT_API_URL != null && !CURRENT_API_URL.isEmpty()) {
+                return new StringObject(vm, CURRENT_API_URL);
+            }
             return varArg.getObjectArg(1);
         }
         if ("com/orhanobut/hawk/Hawk->get(Ljava/lang/String;)Ljava/lang/Object;".equals(signature)) {
+            DvmObject<?> keyObj = varArg.getObjectArg(0);
+            String key = keyObj == null || keyObj.getValue() == null ? "" : String.valueOf(keyObj.getValue());
+            if (("api_url".equals(key) || "url".equals(key)) && CURRENT_API_URL != null && !CURRENT_API_URL.isEmpty()) {
+                return new StringObject(vm, CURRENT_API_URL);
+            }
             return null;
         }
         return super.callStaticObjectMethod(vm, dvmClass, signature, varArg);
@@ -664,9 +691,19 @@ public class UnidbgGuardUnpacker extends AbstractJni implements IOResolver<Andro
             return new StringObject(vm, "solis12345");
         }
         if ("com/orhanobut/hawk/Hawk->get(Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;".equals(signature)) {
+            DvmObject<?> keyObj = vaList.getObjectArg(0);
+            String key = keyObj == null || keyObj.getValue() == null ? "" : String.valueOf(keyObj.getValue());
+            if (("api_url".equals(key) || "url".equals(key)) && CURRENT_API_URL != null && !CURRENT_API_URL.isEmpty()) {
+                return new StringObject(vm, CURRENT_API_URL);
+            }
             return vaList.getObjectArg(1);
         }
         if ("com/orhanobut/hawk/Hawk->get(Ljava/lang/String;)Ljava/lang/Object;".equals(signature)) {
+            DvmObject<?> keyObj = vaList.getObjectArg(0);
+            String key = keyObj == null || keyObj.getValue() == null ? "" : String.valueOf(keyObj.getValue());
+            if (("api_url".equals(key) || "url".equals(key)) && CURRENT_API_URL != null && !CURRENT_API_URL.isEmpty()) {
+                return new StringObject(vm, CURRENT_API_URL);
+            }
             return null;
         }
         return super.callStaticObjectMethodV(vm, dvmClass, signature, vaList);

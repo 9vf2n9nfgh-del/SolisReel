@@ -1189,6 +1189,14 @@ public class BridgeServer {
             String api = asString(req.get("api"));
             String ext = asString(req.get("ext"));
             String jarPath = asString(req.get("jar_path"));
+            String baseUrl = asString(req.get("base_url"));
+            if (!baseUrl.isEmpty()) {
+                try {
+                    Class<?> unpackerCls = Class.forName("com.solisreel.bridge.UnidbgGuardUnpacker", false, BridgeServer.class.getClassLoader());
+                    unpackerCls.getMethod("setCurrentApiUrl", String.class).invoke(null, baseUrl);
+                } catch (Throwable ignored) {
+                }
+            }
             @SuppressWarnings("unchecked")
             Map<String, Object> params = req.get("params") instanceof Map
                     ? (Map<String, Object>) req.get("params")

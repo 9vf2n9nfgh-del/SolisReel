@@ -216,6 +216,10 @@ class AndroidSpiderBridge(private val context: Context) {
                  syncDriveCookies(req.optJSONObject("drive_cookies"))
             val siteId = req.optString("site_id", req.optString("siteId", ""))
             val jarPath = req.optString("jar_path", req.optString("jarPath", ""))
+            val baseUrl = req.optString("base_url", req.optString("baseUrl", "")).trim()
+            if (baseUrl.isNotEmpty()) {
+                runCatching { com.orhanobut.hawk.Hawk.put("api_url", baseUrl) }
+            }
             val ext = (if (!req.isNull("ext")) req.opt("ext")?.toString()?.takeIf { it != "null" }.orEmpty() else "").ifBlank { if (!req.isNull("extend")) req.opt("extend")?.toString()?.takeIf { it != "null" }.orEmpty() else "" }
             val action = req.optString("action", req.optString("method", ""))
             val params = req.optJSONObject("params") ?: JSONObject()
