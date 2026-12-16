@@ -3984,12 +3984,32 @@ fn build_release_asset_url(filename: &str) -> String {
 fn update_mirror_prefixes() -> Vec<String> {
     let sep: String = [':', '/', '/'].into_iter().collect();
     vec![
-        String::new(),
         format!("https{sep}{}/", ["ghfast", "top"].join(".")),
         format!("https{sep}{}/", ["gh-proxy", "com"].join(".")),
         format!("https{sep}{}/", ["hk", "gh-proxy", "com"].join(".")),
+        format!("https{sep}{}/", ["gh-proxy", "org"].join(".")),
         format!("https{sep}{}/", ["ghproxy", "net"].join(".")),
+        String::new(),
     ]
+}
+
+fn strip_update_mirror_prefix(url: &str) -> String {
+    let trimmed = url.trim();
+    for p in update_mirror_prefixes() {
+        if !p.is_empty() && trimmed.starts_with(&p) {
+            return trimmed[p.len()..].to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn parse_total_from_content_range(cr: &str) -> Option<u64> {
+    let slash = cr.rfind('/')?;
+    let total_str = cr[slash + 1..].trim();
+    if total_str == "*" {
+        return None;
+    }
+    total_str.parse::<u64>().ok().filter(|&v| v > 0)
 }
 
 #[tauri::command]
@@ -4099,53 +4119,335 @@ async fn download_and_install_update(
 
     let _ = app.emit(
         "app-update-progress",
-        serde_json::json!({ "percent": 2, "message": "正在连接下载最新安装包..." }),
+        serde_json::json!({ "percent": 2, "message": "正在并发测速选择最快更新节点..." }),
     );
-    let resp = state
-        .core
-        .client
-        .get(&url)
-        .header("User-Agent", "SolisReel-Updater")
-        .timeout(std::time::Duration::from_secs(300))
-        .send()
-        .await
-        .map_err(|e| format!("下载更新包失败：{e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("下载失败（HTTP {}）", resp.status().as_u16()));
+
+    let raw_origin = strip_update_mirror_prefix(&url);
+    let mut candidate_urls: Vec<(String, String)> = Vec::new();
+    for prefix in update_mirror_prefixes() {
+        let full = if prefix.is_empty() {
+            raw_origin.clone()
+        } else {
+            format!("{prefix}{raw_origin}")
+        };
+        let label = if prefix.is_empty() {
+            "GitHub 直连".to_string()
+        } else {
+            prefix
+                .trim_start_matches("https://")
+                .trim_end_matches('/')
+                .to_string()
+        };
+        if !candidate_urls.iter().any(|(u, _)| u == &full) {
+            candidate_urls.push((full, label));
+        }
     }
-    let total = resp.content_length().unwrap_or(0);
-    let mut file = tokio::fs::File::create(&zip_path)
-        .await
-        .map_err(|e| format!("写入更新包失败：{e}"))?;
-    let mut stream = resp.bytes_stream();
-    let mut downloaded: u64 = 0;
-    let mut last_pct: u64 = 0;
-    while let Some(chunk) = stream.next().await {
-        let data = chunk.map_err(|e| format!("下载中断：{e}"))?;
-        tokio::io::AsyncWriteExt::write_all(&mut file, &data)
-            .await
-            .map_err(|e| format!("保存更新包失败：{e}"))?;
-        downloaded += data.len() as u64;
-        if total > 0 {
-            let pct = ((downloaded * 85) / total).min(85);
-            if pct >= last_pct + 2 || pct == 85 {
-                last_pct = pct;
-                let mb_done = downloaded as f64 / (1024.0 * 1024.0);
-                let mb_total = total as f64 / (1024.0 * 1024.0);
-                let _ = app.emit(
-                    "app-update-progress",
-                    serde_json::json!({
-                        "percent": pct,
-                        "message": format!("正在下载更新包 {mb_done:.1} / {mb_total:.1} MB...")
-                    }),
-                );
+    if !candidate_urls.iter().any(|(u, _)| u == &url) {
+        candidate_urls.insert(0, (url.clone(), "默认节点".to_string()));
+    }
+
+    // 1. 并发 64KB Range 测速，按吞吐/耗时优选最快支持 206 Range 的节点
+    let mut probe_tasks = tokio::task::JoinSet::new();
+    for (cand_url, label) in candidate_urls.clone() {
+        let client = state.core.client.clone();
+        probe_tasks.spawn(async move {
+            let t0 = std::time::Instant::now();
+            let resp = client
+                .get(&cand_url)
+                .header("User-Agent", "SolisReel-Updater")
+                .header("Range", "bytes=0-65535")
+                .timeout(std::time::Duration::from_secs(7))
+                .send()
+                .await
+                .ok()?;
+            let status = resp.status().as_u16();
+            if status != 206 && status != 200 {
+                return None;
+            }
+            let total = resp
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_total_from_content_range)
+                .or_else(|| if status == 200 { resp.content_length() } else { None })
+                .unwrap_or(0);
+            let supports_range = status == 206 && total > 0;
+            let bytes = resp.bytes().await.ok()?;
+            if bytes.len() < 1024 {
+                return None;
+            }
+            let elapsed_ms = t0.elapsed().as_millis().max(1) as u64;
+            Some((cand_url, label, supports_range, total, elapsed_ms))
+        });
+    }
+
+    let mut probed: Vec<(String, String, bool, u64, u64)> = Vec::new();
+    let probe_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(7);
+    while let Ok(Some(res)) = tokio::time::timeout_at(probe_deadline, probe_tasks.join_next()).await {
+        if let Ok(Some(item)) = res {
+            probed.push(item);
+            // 若已有 3 个可用 Range 节点且耗时 < 1.2s，直接开跑不浪费时间等慢节点
+            let fast_range_cnt = probed.iter().filter(|x| x.2 && x.4 < 1200).count();
+            if fast_range_cnt >= 3 {
+                break;
             }
         }
     }
-    tokio::io::AsyncWriteExt::flush(&mut file)
+    probe_tasks.abort_all();
+    probed.sort_by_key(|x| x.4);
+
+    let range_mirrors: Vec<(String, String)> = probed
+        .iter()
+        .filter(|x| x.2 && x.3 > 2 * 1024 * 1024)
+        .map(|x| (x.0.clone(), x.1.clone()))
+        .collect();
+    let total_size = probed
+        .iter()
+        .find(|x| x.2 && x.3 > 2 * 1024 * 1024)
+        .map(|x| x.3)
+        .unwrap_or(0);
+
+    let start_instant = std::time::Instant::now();
+    let mut downloaded_ok = false;
+
+    // 2. 优先走 8 路并发 Range 分片下载（每片 2MB，失败自动切换备用镜像）
+    if !range_mirrors.is_empty() && total_size > 2 * 1024 * 1024 {
+        let primary_label = range_mirrors[0].1.clone();
+        let _ = app.emit(
+            "app-update-progress",
+            serde_json::json!({
+                "percent": 4,
+                "message": format!("已优选节点 {}，正在 8 路并发高速下载...", primary_label)
+            }),
+        );
+
+        let prealloc_path = zip_path.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let f = std::fs::File::create(&prealloc_path)
+                .map_err(|e| format!("创建更新包失败：{e}"))?;
+            f.set_len(total_size)
+                .map_err(|e| format!("预分配更新包空间失败：{e}"))?;
+            Ok(())
+        })
         .await
-        .map_err(|e| format!("刷新文件失败：{e}"))?;
-    drop(file);
+        .map_err(|e| format!("文件任务异常：{e}"))??;
+
+        const CHUNK_SIZE: u64 = 2 * 1024 * 1024;
+        const CONCURRENCY: usize = 8;
+        let num_chunks = ((total_size + CHUNK_SIZE - 1) / CHUNK_SIZE) as usize;
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(CONCURRENCY));
+        let done_bytes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let last_emit_ms = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mirrors_arc = std::sync::Arc::new(range_mirrors);
+        let zip_arc = std::sync::Arc::new(zip_path.clone());
+        let mut chunk_set = tokio::task::JoinSet::new();
+
+        for idx in 0..num_chunks {
+            let start = (idx as u64) * CHUNK_SIZE;
+            let end = ((start + CHUNK_SIZE - 1).min(total_size - 1)) as u64;
+            let expected_len = (end - start + 1) as usize;
+            let permit = sem
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|e| format!("并发信号量异常：{e}"))?;
+            let client = state.core.client.clone();
+            let mirrors = mirrors_arc.clone();
+            let zip_p = zip_arc.clone();
+            let done_ref = done_bytes.clone();
+            let emit_ref = last_emit_ms.clone();
+            let app_h = app.clone();
+            let label_top = primary_label.clone();
+
+            chunk_set.spawn(async move {
+                let _permit = permit;
+                let mut last_err = String::from("分片下载失败");
+                for attempt in 0..4usize {
+                    let mirror_idx = (idx + attempt) % mirrors.len();
+                    let (m_url, _) = &mirrors[mirror_idx];
+                    let res = client
+                        .get(m_url)
+                        .header("User-Agent", "SolisReel-Updater")
+                        .header("Range", format!("bytes={start}-{end}"))
+                        .timeout(std::time::Duration::from_secs(45))
+                        .send()
+                        .await;
+                    let resp = match res {
+                        Ok(r) if r.status().as_u16() == 206 => r,
+                        Ok(r) => {
+                            last_err = format!("HTTP {}", r.status().as_u16());
+                            continue;
+                        }
+                        Err(e) => {
+                            last_err = e.to_string();
+                            continue;
+                        }
+                    };
+                    let mut stream = resp.bytes_stream();
+                    let mut buf = Vec::with_capacity(expected_len);
+                    let mut chunk_failed = false;
+                    let mut local_added: u64 = 0;
+                    while let Some(part) = stream.next().await {
+                        match part {
+                            Ok(bytes) => {
+                                buf.extend_from_slice(&bytes);
+                                let n = bytes.len() as u64;
+                                local_added += n;
+                                let total_done = done_ref.fetch_add(n, std::sync::atomic::Ordering::Relaxed) + n;
+                                let now_ms = start_instant.elapsed().as_millis() as u64;
+                                let prev_ms = emit_ref.load(std::sync::atomic::Ordering::Relaxed);
+                                if now_ms >= prev_ms + 300
+                                    && emit_ref
+                                        .compare_exchange(
+                                            prev_ms,
+                                            now_ms,
+                                            std::sync::atomic::Ordering::Relaxed,
+                                            std::sync::atomic::Ordering::Relaxed,
+                                        )
+                                        .is_ok()
+                                {
+                                    let pct = ((total_done * 85) / total_size).min(85);
+                                    let mb_done = total_done as f64 / (1024.0 * 1024.0);
+                                    let mb_total = total_size as f64 / (1024.0 * 1024.0);
+                                    let secs = (now_ms as f64 / 1000.0).max(0.2);
+                                    let speed = mb_done / secs;
+                                    let _ = app_h.emit(
+                                        "app-update-progress",
+                                        serde_json::json!({
+                                            "percent": pct,
+                                            "message": format!("8路高速下载中 {mb_done:.1} / {mb_total:.1} MB · {speed:.1} MB/s ({label_top})")
+                                        }),
+                                    );
+                                }
+                            }
+                            Err(e) => {
+                                last_err = e.to_string();
+                                chunk_failed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if !chunk_failed && buf.len() == expected_len {
+                        let p_clone = (*zip_p).clone();
+                        let write_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                            use std::io::{Seek, SeekFrom, Write};
+                            let mut f = std::fs::OpenOptions::new()
+                                .write(true)
+                                .open(&p_clone)
+                                .map_err(|e| format!("打开更新包写入失败：{e}"))?;
+                            f.seek(SeekFrom::Start(start))
+                                .map_err(|e| format!("定位写入偏移失败：{e}"))?;
+                            f.write_all(&buf)
+                                .map_err(|e| format!("写入分片失败：{e}"))?;
+                            Ok(())
+                        })
+                        .await
+                        .map_err(|e| format!("写入任务异常：{e}"))?;
+                        write_res?;
+                        return Ok::<(), String>(());
+                    }
+                    // 本次尝试失败，回退已累加的字节计数再换镜像重试
+                    done_ref.fetch_sub(local_added, std::sync::atomic::Ordering::Relaxed);
+                }
+                Err(format!("分片 #{idx} 下载失败：{last_err}"))
+            });
+        }
+
+        let mut all_ok = true;
+        while let Some(res) = chunk_set.join_next().await {
+            match res {
+                Ok(Ok(())) => {}
+                _ => {
+                    all_ok = false;
+                    chunk_set.abort_all();
+                    break;
+                }
+            }
+        }
+        if all_ok {
+            downloaded_ok = true;
+        }
+    }
+
+    // 3. 若节点不支持 Range 或并发分片失败，自动无缝降级单流下载（按最快测速节点顺序尝试）
+    if !downloaded_ok {
+        let mut fallback_urls: Vec<String> = probed.iter().map(|x| x.0.clone()).collect();
+        for (u, _) in &candidate_urls {
+            if !fallback_urls.contains(u) {
+                fallback_urls.push(u.clone());
+            }
+        }
+        let mut last_err = String::from("所有更新节点下载失败");
+        for try_url in fallback_urls {
+            let resp = match state
+                .core
+                .client
+                .get(&try_url)
+                .header("User-Agent", "SolisReel-Updater")
+                .timeout(std::time::Duration::from_secs(300))
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => r,
+                Ok(r) => {
+                    last_err = format!("HTTP {}", r.status().as_u16());
+                    continue;
+                }
+                Err(e) => {
+                    last_err = e.to_string();
+                    continue;
+                }
+            };
+            let total = resp.content_length().unwrap_or(0);
+            let mut file = tokio::fs::File::create(&zip_path)
+                .await
+                .map_err(|e| format!("写入更新包失败：{e}"))?;
+            let mut stream = resp.bytes_stream();
+            let mut downloaded: u64 = 0;
+            let mut last_emit = std::time::Instant::now();
+            let dl_t0 = std::time::Instant::now();
+            let mut stream_ok = true;
+            while let Some(chunk) = stream.next().await {
+                let data = match chunk {
+                    Ok(d) => d,
+                    Err(e) => {
+                        last_err = format!("下载中断：{e}");
+                        stream_ok = false;
+                        break;
+                    }
+                };
+                tokio::io::AsyncWriteExt::write_all(&mut file, &data)
+                    .await
+                    .map_err(|e| format!("保存更新包失败：{e}"))?;
+                downloaded += data.len() as u64;
+                if total > 0 && last_emit.elapsed().as_millis() >= 350 {
+                    last_emit = std::time::Instant::now();
+                    let pct = ((downloaded * 85) / total).min(85);
+                    let mb_done = downloaded as f64 / (1024.0 * 1024.0);
+                    let mb_total = total as f64 / (1024.0 * 1024.0);
+                    let speed = mb_done / dl_t0.elapsed().as_secs_f64().max(0.2);
+                    let _ = app.emit(
+                        "app-update-progress",
+                        serde_json::json!({
+                            "percent": pct,
+                            "message": format!("正在下载更新包 {mb_done:.1} / {mb_total:.1} MB · {speed:.1} MB/s")
+                        }),
+                    );
+                }
+            }
+            if stream_ok {
+                tokio::io::AsyncWriteExt::flush(&mut file)
+                    .await
+                    .map_err(|e| format!("刷新文件失败：{e}"))?;
+                drop(file);
+                downloaded_ok = true;
+                break;
+            }
+        }
+        if !downloaded_ok {
+            return Err(format!("下载更新包失败：{last_err}"));
+        }
+    }
 
     let _ = app.emit(
         "app-update-progress",

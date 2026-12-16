@@ -131,7 +131,20 @@ jobs:
         run: |
           $ver = "0.1.${{ github.run_number }}"
           $shortSha = "${{ github.sha }}".Substring(0, 7)
-          $commitMsg = (git log -1 --pretty=%s)
+          git fetch --depth=12 origin "${{ github.sha }}" 2>$null
+          $rawLogs = git log --no-merges -n 8 --pretty=%s 2>$null
+          $items = @()
+          foreach ($line in $rawLogs) {
+            $t = ($line -as [string]).Trim()
+            if (-not $t -or $t -match '^(chore|ci|merge)\b') { continue }
+            $formatted = if ($t -match '^feat(?:\([^)]*\))?:\s*(.+)$') { "✨ 新增：$($Matches[1])" }
+              elseif ($t -match '^perf(?:\([^)]*\))?:\s*(.+)$') { "⚡ 优化：$($Matches[1])" }
+              elseif ($t -match '^fix(?:\([^)]*\))?:\s*(.+)$') { "🐛 修复：$($Matches[1])" }
+              else { "• $t" }
+            if ($items -notcontains $formatted) { $items += $formatted }
+            if ($items.Count -ge 6) { break }
+          }
+          $commitMsg = if ($items.Count -gt 0) { $items -join "`n" } else { (git log -1 --pretty=%s) }
           $baseUrl = "${{ github.server_url }}/${{ github.repository }}/releases/download/latest"
           $manifest = [ordered]@{
             version = $ver

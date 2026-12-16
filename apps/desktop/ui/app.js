@@ -6544,25 +6544,48 @@ function updateMusicVisualFromTelemetry(t) {
   let latestUpdateInfo = null;
   let updateBusy = false;
 
+  function formatUpdateNotesHtml(rawNotes) {
+    const fallback = '包含最新功能优化与问题修复，更新过程会自动保留您的全部本地数据与订阅源。';
+    const text = String(rawNotes || '').trim() || fallback;
+    const lines = text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    if (lines.length <= 1) {
+      return `<div style="padding:2px 0;">${esc(lines[0] || fallback)}</div>`;
+    }
+    return lines
+      .map((line) => `<div style="padding:3px 0;display:flex;gap:6px;align-items:flex-start;"><span>${esc(line)}</span></div>`)
+      .join('');
+  }
+
   function showUpdateModal(info) {
     if (!info || !info.has_update) return;
     let overlay = document.getElementById('solis-update-modal');
     if (!overlay) {
       overlay = document.createElement('div');
       overlay.id = 'solis-update-modal';
-      overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.58);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:20px;';
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.62);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:20px;';
       overlay.innerHTML = `
-        <div style="width:min(440px,92vw);border-radius:16px;padding:22px 24px;background:var(--bg-elevated,#1b1e28);border:1px solid var(--border-subtle,rgba(255,255,255,0.12));box-shadow:0 20px 50px rgba(0,0,0,0.45);color:var(--text-primary,#f5f5f7);">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
-            <strong id="solis-upd-title" style="font-size:16px;">发现新版本</strong>
-            <span id="solis-upd-ver" style="font-size:12px;opacity:0.75;"></span>
+        <div style="width:min(480px,92vw);border-radius:16px;padding:22px 24px;background:var(--bg-elevated,#141d24);border:1px solid var(--border-subtle,rgba(255,255,255,0.14));box-shadow:0 24px 60px rgba(0,0,0,0.52);color:var(--text-primary,#f5f5f7);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px;">
+            <strong id="solis-upd-title" style="font-size:17px;letter-spacing:0.2px;">发现新版本</strong>
+            <span id="solis-upd-ver" style="font-size:12px;padding:3px 9px;border-radius:999px;background:rgba(16,185,129,0.16);color:#6ee7b7;font-weight:600;"></span>
           </div>
-          <div id="solis-upd-notes" style="font-size:13px;line-height:1.6;opacity:0.85;margin-bottom:14px;white-space:pre-wrap;max-height:180px;overflow:auto;"></div>
-          <div id="solis-upd-prog" style="display:none;font-size:12px;color:var(--accent-gold,#f6c453);margin-bottom:12px;"></div>
+          <div id="solis-upd-meta" style="font-size:11.5px;opacity:0.65;margin-bottom:12px;"></div>
+          <div style="border-radius:12px;padding:12px 14px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);margin-bottom:14px;">
+            <div style="font-size:12px;font-weight:600;color:#7ee8c8;margin-bottom:6px;letter-spacing:0.4px;">更新简介</div>
+            <div id="solis-upd-notes" style="font-size:13px;line-height:1.65;opacity:0.9;max-height:190px;overflow:auto;"></div>
+          </div>
+          <div style="font-size:11.5px;opacity:0.65;margin-bottom:12px;">更新采用多节点并发加速下载，并自动保留您的全部本地配置与订阅源。</div>
+          <div id="solis-upd-prog-wrap" style="display:none;margin-bottom:14px;">
+            <div style="height:6px;border-radius:999px;background:rgba(255,255,255,0.1);overflow:hidden;margin-bottom:6px;">
+              <div id="solis-upd-bar" style="height:100%;width:2%;border-radius:999px;background:linear-gradient(90deg,#10b981,#34d399);transition:width 0.25s ease;"></div>
+            </div>
+            <div id="solis-upd-prog" style="font-size:12px;color:var(--accent-gold,#f6c453);"></div>
+          </div>
           <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
             <button id="solis-upd-later" type="button" class="btn-glass btn-sm">稍后再说</button>
             <button id="solis-upd-browser" type="button" class="btn-glass btn-sm">浏览器下载</button>
-            <button id="solis-upd-now" type="button" class="btn-gold btn-sm">立即在线更新</button>
+            <button id="solis-upd-now" type="button" class="btn-gold btn-sm">立即高速更新</button>
           </div>
         </div>
       `;
@@ -6577,10 +6600,17 @@ function updateMusicVisualFromTelemetry(t) {
     }
     const titleEl = overlay.querySelector('#solis-upd-title');
     const verEl = overlay.querySelector('#solis-upd-ver');
+    const metaEl = overlay.querySelector('#solis-upd-meta');
     const notesEl = overlay.querySelector('#solis-upd-notes');
     if (titleEl) titleEl.textContent = `发现新版本 ${info.latest_version}`;
     if (verEl) verEl.textContent = `${info.current_version} → ${info.latest_version}`;
-    if (notesEl) notesEl.textContent = info.notes || '包含最新功能与问题修复，更新将保留您的全部本地数据与订阅源。';
+    if (metaEl) {
+      const parts = [];
+      if (info.updated_at) parts.push(`发布时间：${info.updated_at.replace('T', ' ').replace('Z', ' UTC')}`);
+      if (info.commit) parts.push(`构建提交：${info.commit}`);
+      metaEl.textContent = parts.join(' · ');
+    }
+    if (notesEl) notesEl.innerHTML = formatUpdateNotesHtml(info.notes);
     overlay.style.display = 'flex';
   }
 
@@ -6590,20 +6620,25 @@ function updateMusicVisualFromTelemetry(t) {
     const btn = $('btn-do-online-update');
     const progEl = $('about-update-progress');
     const modalBtn = document.getElementById('solis-upd-now');
+    const modalProgWrap = document.getElementById('solis-upd-prog-wrap');
     const modalProg = document.getElementById('solis-upd-prog');
-    if (btn) { btn.disabled = true; btn.textContent = '更新中...'; }
-    if (modalBtn) { modalBtn.disabled = true; modalBtn.textContent = '更新中...'; }
-    if (progEl) { progEl.style.display = 'block'; progEl.textContent = '正在准备下载更新包...'; }
-    if (modalProg) { modalProg.style.display = 'block'; modalProg.textContent = '正在准备下载更新包...'; }
+    const modalBar = document.getElementById('solis-upd-bar');
+    if (btn) { btn.disabled = true; btn.textContent = '高速更新中...'; }
+    if (modalBtn) { modalBtn.disabled = true; modalBtn.textContent = '高速更新中...'; }
+    if (progEl) { progEl.style.display = 'block'; progEl.textContent = '正在测速选择最快更新节点...'; }
+    if (modalProgWrap) modalProgWrap.style.display = 'block';
+    if (modalBar) modalBar.style.width = '3%';
+    if (modalProg) modalProg.textContent = '正在测速选择最快更新节点...';
     try {
       const res = await invoke('download_and_install_update', { downloadUrl: latestUpdateInfo.download_url });
       const txt = String(res || '即将重启完成更新...');
       if (progEl) progEl.textContent = txt;
+      if (modalBar) modalBar.style.width = '100%';
       if (modalProg) modalProg.textContent = txt;
     } catch (err) {
       updateBusy = false;
-      if (btn) { btn.disabled = false; btn.textContent = '立即在线更新'; }
-      if (modalBtn) { modalBtn.disabled = false; modalBtn.textContent = '立即在线更新'; }
+      if (btn) { btn.disabled = false; btn.textContent = '立即高速更新'; }
+      if (modalBtn) { modalBtn.disabled = false; modalBtn.textContent = '立即高速更新'; }
       const errTxt = `自动更新失败：${err}（可点击「浏览器下载」手动覆盖）`;
       if (progEl) progEl.textContent = errTxt;
       if (modalProg) modalProg.textContent = errTxt;
@@ -6623,8 +6658,8 @@ function updateMusicVisualFromTelemetry(t) {
       latestUpdateInfo = info;
       if (info && info.has_update) {
         if (statusEl) statusEl.textContent = `发现新版本 ${info.latest_version}（当前 ${info.current_version}）`;
-        if (titleEl) titleEl.textContent = `发现新版本 ${info.latest_version}${info.commit ? ` (${info.commit})` : ''}`;
-        if (notesEl) notesEl.textContent = info.notes || '包含最新功能与问题修复，更新将保留您的全部本地数据与订阅源。';
+        if (titleEl) titleEl.textContent = `发现新版本 ${info.latest_version}${info.commit ? ` (${info.commit})` : ''} · 更新简介`;
+        if (notesEl) notesEl.innerHTML = formatUpdateNotesHtml(info.notes);
         if (panelEl) panelEl.style.display = 'block';
         showUpdateModal(info);
       } else {
@@ -6661,12 +6696,17 @@ function updateMusicVisualFromTelemetry(t) {
     window.__TAURI__.event.listen('app-update-progress', (ev) => {
       const p = ev?.payload;
       if (!p) return;
-      const pct = Number.isFinite(Number(p.percent)) ? ` (${p.percent}%)` : '';
+      const pctNum = Number(p.percent);
+      const pct = Number.isFinite(pctNum) ? ` (${pctNum}%)` : '';
       const txt = `${p.message || '正在更新...'}${pct}`;
       const progEl = $('about-update-progress');
+      const modalProgWrap = document.getElementById('solis-upd-prog-wrap');
       const modalProg = document.getElementById('solis-upd-prog');
+      const modalBar = document.getElementById('solis-upd-bar');
       if (progEl) { progEl.style.display = 'block'; progEl.textContent = txt; }
-      if (modalProg) { modalProg.style.display = 'block'; modalProg.textContent = txt; }
+      if (modalProgWrap) modalProgWrap.style.display = 'block';
+      if (modalBar && Number.isFinite(pctNum)) modalBar.style.width = `${Math.max(2, Math.min(100, pctNum))}%`;
+      if (modalProg) modalProg.textContent = txt;
     }).catch(() => {});
   }
 

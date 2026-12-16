@@ -3192,105 +3192,12 @@ Toast.makeText(context, "\u5df2\u5bfc\u51fa\u5230 $savedPath", Toast.LENGTH_SHOR
                     }
                 }
                 if (pendingUpdateVer != null) {
-                    AlertDialog(
-                        onDismissRequest = { if (!downloadingUpdate) pendingUpdateVer = null },
-                        title = { Text("发现新版本 v$pendingUpdateVer") },
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(pendingUpdateNotes, style = MaterialTheme.typography.bodySmall)
-                                if (downloadProgressText.isNotBlank()) {
-                                    Text(downloadProgressText, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                }
-                            }
-                        },
-                        confirmButton = {
-                            Button(
-                                enabled = !downloadingUpdate,
-                                onClick = {
-                                    downloadingUpdate = true
-                                    downloadProgressText = "正在连接下载安装包..."
-                                    scope.launch {
-                                        val apkRes = withContext(Dispatchers.IO) {
-                                            runCatching {
-                                                val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-                                                val outFile = File(dir, "SolisReel-update.apk")
-                                                val conn = (java.net.URL(pendingUpdateUrl).openConnection() as java.net.HttpURLConnection).apply {
-                                                    requestMethod = "GET"
-                                                    connectTimeout = 20_000
-                                                    readTimeout = 60_000
-                                                    instanceFollowRedirects = true
-                                                    setRequestProperty("User-Agent", "SolisReel-Android-Updater")
-                                                }
-                                                val code = conn.responseCode
-                                                if (code !in 200..299) error("下载失败 HTTP $code")
-                                                val total = conn.contentLengthLong
-                                                conn.inputStream.use { input ->
-                                                    outFile.outputStream().use { output ->
-                                                        val buf = ByteArray(16 * 1024)
-                                                        var done = 0L
-                                                        var lastPct = -1
-                                                        while (true) {
-                                                            val n = input.read(buf)
-                                                            if (n <= 0) break
-                                                            output.write(buf, 0, n)
-                                                            done += n
-                                                            if (total > 0L) {
-                                                                val pct = ((done * 100L) / total).toInt().coerceIn(0, 100)
-                                                                if (pct >= lastPct + 3 || pct == 100) {
-                                                                    lastPct = pct
-                                                                    val mbDone = String.format(java.util.Locale.US, "%.1f", done / (1024.0 * 1024.0))
-                                                                    val mbTotal = String.format(java.util.Locale.US, "%.1f", total / (1024.0 * 1024.0))
-                                                                    withContext(Dispatchers.Main) {
-                                                                        downloadProgressText = "正在下载 $mbDone / $mbTotal MB ($pct%)"
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                conn.disconnect()
-                                                outFile
-                                            }
-                                        }
-                                        downloadingUpdate = false
-                                        apkRes.onSuccess { apkFile ->
-                                            downloadProgressText = "下载完成，正在拉起系统安装..."
-                                            runCatching {
-                                                val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-                                                val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                                                    setDataAndType(uri, "application/vnd.android.package-archive")
-                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                }
-                                                context.startActivity(installIntent)
-                                                pendingUpdateVer = null
-                                            }.onFailure { e ->
-                                                downloadProgressText = "拉起安装失败：${e.message}，可点击浏览器下载"
-                                            }
-                                        }.onFailure { e ->
-                                            downloadProgressText = "下载失败：${e.message ?: "网络异常"}，可改用浏览器下载"
-                                        }
-                                    }
-                                }
-                            ) {
-                                Text(if (downloadingUpdate) "下载中..." else "立即下载并安装")
-                            }
-                        },
-                        dismissButton = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                TextButton(
-                                    enabled = !downloadingUpdate,
-                                    onClick = {
-                                        runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(pendingUpdateUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                        }
-                                    }
-                                ) { Text("浏览器下载") }
-                                TextButton(
-                                    enabled = !downloadingUpdate,
-                                    onClick = { pendingUpdateVer = null }
-                                ) { Text("取消") }
-                            }
-                        }
+                    SolisUpdateDialog(
+                        currentVersion = appVersion,
+                        latestVersion = pendingUpdateVer!!,
+                        notes = pendingUpdateNotes,
+                        downloadUrl = pendingUpdateUrl,
+                        onDismiss = { pendingUpdateVer = null }
                     )
                 }
                 }
@@ -5778,11 +5685,409 @@ private fun solisReleaseAssetUrl(fileName: String): String {
 private fun solisUpdateMirrorPrefixes(): List<String> {
     val s = "https" + "://"
     return listOf(
-        "",
         s + listOf("ghfast", "top").joinToString(".") + "/",
         s + listOf("gh-proxy", "com").joinToString(".") + "/",
         s + listOf("hk", "gh-proxy", "com").joinToString(".") + "/",
-        s + listOf("ghproxy", "net").joinToString(".") + "/"
+        s + listOf("gh-proxy", "org").joinToString(".") + "/",
+        s + listOf("ghproxy", "net").joinToString(".") + "/",
+        ""
+    )
+}
+
+private fun stripAndroidUpdateMirrorPrefix(url: String): String {
+    val trimmed = url.trim()
+    for (p in solisUpdateMirrorPrefixes()) {
+        if (p.isNotEmpty() && trimmed.startsWith(p)) {
+            return trimmed.substring(p.length)
+        }
+    }
+    return trimmed
+}
+
+private data class ProbedUpdateMirror(
+    val url: String,
+    val label: String,
+    val supportsRange: Boolean,
+    val totalSize: Long,
+    val elapsedMs: Long
+)
+
+private fun downloadAndroidUpdateFast(
+    rawOrMirroredUrl: String,
+    outFile: File,
+    onProgress: (Int, String) -> Unit
+): File {
+    val rawOrigin = stripAndroidUpdateMirrorPrefix(rawOrMirroredUrl)
+    val candidates = mutableListOf<Pair<String, String>>()
+    for (p in solisUpdateMirrorPrefixes()) {
+        val full = if (p.isEmpty()) rawOrigin else (p + rawOrigin)
+        val label = if (p.isEmpty()) "GitHub 直连" else p.removePrefix("https://").trimEnd('/')
+        if (candidates.none { it.first == full }) candidates.add(full to label)
+    }
+    if (candidates.none { it.first == rawOrMirroredUrl }) {
+        candidates.add(0, rawOrMirroredUrl to "默认节点")
+    }
+
+    onProgress(2, "正在并发测速选择最快更新节点...")
+    val probePool = java.util.concurrent.Executors.newFixedThreadPool(candidates.size.coerceAtMost(6))
+    val probedList = java.util.Collections.synchronizedList(mutableListOf<ProbedUpdateMirror>())
+    try {
+        val futures = candidates.map { (candUrl, label) ->
+            probePool.submit {
+                runCatching {
+                    val t0 = System.currentTimeMillis()
+                    val conn = (java.net.URL(candUrl).openConnection() as java.net.HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 6_000
+                        readTimeout = 7_000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", "SolisReel-Android-Updater")
+                        setRequestProperty("Range", "bytes=0-65535")
+                    }
+                    try {
+                        val code = conn.responseCode
+                        if (code == 206 || code == 200) {
+                            val cr = conn.getHeaderField("Content-Range")
+                            val total = cr?.substringAfterLast('/')?.trim()?.takeIf { it != "*" }?.toLongOrNull()
+                                ?: if (code == 200) conn.contentLengthLong else -1L
+                            val buf = ByteArray(16384)
+                            var got = 0
+                            conn.inputStream.use { inp ->
+                                while (true) {
+                                    val n = inp.read(buf)
+                                    if (n <= 0) break
+                                    got += n
+                                }
+                            }
+                            if (got >= 1024) {
+                                val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                                probedList.add(ProbedUpdateMirror(candUrl, label, code == 206 && total > 0L, total, elapsed))
+                            }
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+            }
+        }
+        val deadline = System.currentTimeMillis() + 6_500L
+        while (System.currentTimeMillis() < deadline) {
+            val fastCnt = synchronized(probedList) { probedList.count { it.supportsRange && it.elapsedMs < 1500L } }
+            if (fastCnt >= 3 || futures.all { it.isDone }) break
+            Thread.sleep(100L)
+        }
+        futures.forEach { it.cancel(true) }
+    } finally {
+        probePool.shutdownNow()
+    }
+
+    val sorted = synchronized(probedList) { probedList.sortedBy { it.elapsedMs } }
+    val rangeMirrors = sorted.filter { it.supportsRange && it.totalSize > 2L * 1024L * 1024L }
+    val totalSize = rangeMirrors.firstOrNull()?.totalSize ?: 0L
+
+    if (rangeMirrors.isNotEmpty() && totalSize > 2L * 1024L * 1024L) {
+        val primaryLabel = rangeMirrors.first().label
+        onProgress(4, "已优选 $primaryLabel，正在 8 路并发高速下载...")
+        val chunkSize = 2L * 1024L * 1024L
+        val numChunks = ((totalSize + chunkSize - 1L) / chunkSize).toInt()
+        val rafLock = Any()
+        val raf = java.io.RandomAccessFile(outFile, "rw")
+        raf.setLength(totalSize)
+        val doneBytes = java.util.concurrent.atomic.AtomicLong(0L)
+        val lastEmitMs = java.util.concurrent.atomic.AtomicLong(0L)
+        val startMs = System.currentTimeMillis()
+        val dlPool = java.util.concurrent.Executors.newFixedThreadPool(8)
+        var multiOk = true
+        try {
+            val tasks = (0 until numChunks).map { idx ->
+                dlPool.submit<Boolean> {
+                    val start = idx.toLong() * chunkSize
+                    val end = minOf(totalSize - 1L, start + chunkSize - 1L)
+                    val expected = (end - start + 1L).toInt()
+                    for (attempt in 0 until 4) {
+                        val m = rangeMirrors[(idx + attempt) % rangeMirrors.size]
+                        var added = 0L
+                        val ok = runCatching {
+                            val conn = (java.net.URL(m.url).openConnection() as java.net.HttpURLConnection).apply {
+                                requestMethod = "GET"
+                                connectTimeout = 12_000
+                                readTimeout = 35_000
+                                instanceFollowRedirects = true
+                                setRequestProperty("User-Agent", "SolisReel-Android-Updater")
+                                setRequestProperty("Range", "bytes=$start-$end")
+                            }
+                            try {
+                                if (conn.responseCode != 206) return@runCatching false
+                                val bos = java.io.ByteArrayOutputStream(expected)
+                                val buf = ByteArray(32 * 1024)
+                                conn.inputStream.use { inp ->
+                                    while (true) {
+                                        val n = inp.read(buf)
+                                        if (n <= 0) break
+                                        bos.write(buf, 0, n)
+                                        added += n
+                                        val totDone = doneBytes.addAndGet(n.toLong())
+                                        val now = System.currentTimeMillis()
+                                        val prev = lastEmitMs.get()
+                                        if (now - prev >= 300L && lastEmitMs.compareAndSet(prev, now)) {
+                                            val pct = ((totDone * 100L) / totalSize).toInt().coerceIn(4, 99)
+                                            val mbDone = String.format(java.util.Locale.US, "%.1f", totDone / (1024.0 * 1024.0))
+                                            val mbTot = String.format(java.util.Locale.US, "%.1f", totalSize / (1024.0 * 1024.0))
+                                            val secs = ((now - startMs) / 1000.0).coerceAtLeast(0.2)
+                                            val speed = String.format(java.util.Locale.US, "%.1f", (totDone / (1024.0 * 1024.0)) / secs)
+                                            onProgress(pct, "8路高速下载 $mbDone / $mbTot MB · $speed MB/s ($primaryLabel)")
+                                        }
+                                    }
+                                }
+                                val bytes = bos.toByteArray()
+                                if (bytes.size != expected) return@runCatching false
+                                synchronized(rafLock) {
+                                    raf.seek(start)
+                                    raf.write(bytes)
+                                }
+                                true
+                            } finally {
+                                conn.disconnect()
+                            }
+                        }.getOrDefault(false)
+                        if (ok) return@submit true
+                        doneBytes.addAndGet(-added)
+                    }
+                    false
+                }
+            }
+            for (t in tasks) {
+                if (!t.get()) {
+                    multiOk = false
+                    break
+                }
+            }
+        } finally {
+            dlPool.shutdownNow()
+            runCatching { raf.close() }
+        }
+        if (multiOk) {
+            onProgress(100, "下载完成，正在拉起系统安装...")
+            return outFile
+        }
+    }
+
+    // 降级单流下载（按测速顺序轮询可用镜像）
+    val fallbackUrls = (sorted.map { it.url } + candidates.map { it.first }).distinct()
+    var lastErr: Throwable? = null
+    for (tryUrl in fallbackUrls) {
+        try {
+            val conn = (java.net.URL(tryUrl).openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 60_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "SolisReel-Android-Updater")
+            }
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) error("下载失败 HTTP $code")
+                val total = conn.contentLengthLong
+                val startMs = System.currentTimeMillis()
+                var lastEmit = 0L
+                conn.inputStream.use { input ->
+                    outFile.outputStream().use { output ->
+                        val buf = ByteArray(32 * 1024)
+                        var done = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            done += n
+                            val now = System.currentTimeMillis()
+                            if (total > 0L && now - lastEmit >= 300L) {
+                                lastEmit = now
+                                val pct = ((done * 100L) / total).toInt().coerceIn(0, 99)
+                                val mbDone = String.format(java.util.Locale.US, "%.1f", done / (1024.0 * 1024.0))
+                                val mbTotal = String.format(java.util.Locale.US, "%.1f", total / (1024.0 * 1024.0))
+                                val secs = ((now - startMs) / 1000.0).coerceAtLeast(0.2)
+                                val speed = String.format(java.util.Locale.US, "%.1f", (done / (1024.0 * 1024.0)) / secs)
+                                onProgress(pct, "正在下载 $mbDone / $mbTotal MB · $speed MB/s")
+                            }
+                        }
+                    }
+                }
+                onProgress(100, "下载完成，正在拉起系统安装...")
+                return outFile
+            } finally {
+                conn.disconnect()
+            }
+        } catch (e: Throwable) {
+            lastErr = e
+        }
+    }
+    throw (lastErr ?: RuntimeException("所有更新节点下载失败"))
+}
+
+@Composable
+private fun SolisUpdateDialog(
+    currentVersion: String,
+    latestVersion: String,
+    notes: String,
+    downloadUrl: String,
+    updatedAt: String = "",
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var downloading by remember { mutableStateOf(false) }
+    var progressPct by remember { mutableStateOf(0) }
+    var progressText by remember { mutableStateOf("") }
+    val noteLines = remember(notes) {
+        val cleaned = notes.trim().ifBlank { "包含最新功能优化与问题修复，下载后可直接覆盖安装并保留本地数据。" }
+        cleaned.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!downloading) onDismiss() },
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("发现新版本", fontWeight = FontWeight.Bold)
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = "v${currentVersion.removePrefix("v")} → v${latestVersion.removePrefix("v")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                if (updatedAt.isNotBlank()) {
+                    Text(
+                        text = "发布时间：${updatedAt.replace("T", " ").replace("Z", " UTC")}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 200.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = "更新简介",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        noteLines.forEach { line ->
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "采用多节点并发加速下载，覆盖安装自动保留全部订阅与本地配置。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (downloading || progressText.isNotBlank()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (downloading) {
+                            LinearProgressIndicator(
+                                progress = { (progressPct / 100f).coerceIn(0.02f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp))
+                            )
+                        }
+                        if (progressText.isNotBlank()) {
+                            Text(
+                                text = if (downloading && progressPct > 0) "$progressText ($progressPct%)" else progressText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !downloading,
+                onClick = {
+                    downloading = true
+                    progressPct = 2
+                    progressText = "正在测速选择最快节点..."
+                    scope.launch {
+                        val apkRes = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+                                val outFile = File(dir, "SolisReel-update.apk")
+                                downloadAndroidUpdateFast(downloadUrl, outFile) { pct, msg ->
+                                    scope.launch(Dispatchers.Main) {
+                                        progressPct = pct
+                                        progressText = msg
+                                    }
+                                }
+                            }
+                        }
+                        downloading = false
+                        apkRes.onSuccess { apkFile ->
+                            progressPct = 100
+                            progressText = "下载完成，正在拉起系统安装..."
+                            runCatching {
+                                val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+                                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(uri, "application/vnd.android.package-archive")
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(installIntent)
+                                onDismiss()
+                            }.onFailure { e ->
+                                progressText = "拉起安装失败：${e.message}，可改用浏览器下载"
+                            }
+                        }.onFailure { e ->
+                            progressText = "下载失败：${e.message ?: "网络异常"}，可改用浏览器下载"
+                        }
+                    }
+                }
+            ) {
+                Text(if (downloading) "高速下载中..." else "立即高速更新")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    enabled = !downloading,
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    }
+                ) { Text("浏览器下载") }
+                TextButton(
+                    enabled = !downloading,
+                    onClick = onDismiss
+                ) { Text("稍后再说") }
+            }
+        }
     )
 }
 
@@ -5821,17 +6126,17 @@ private fun fetchAndroidUpdateManifest(): JSONObject {
 @Composable
 private fun StartupUpdateChecker() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    var currentVer by remember { mutableStateOf("0.1") }
     var pendingVer by remember { mutableStateOf<String?>(null) }
     var pendingNotes by remember { mutableStateOf("") }
     var pendingUrl by remember { mutableStateOf("") }
-    var downloading by remember { mutableStateOf(false) }
-    var progressText by remember { mutableStateOf("") }
+    var pendingUpdatedAt by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(3_000L)
         val pkgInfo = runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
         val curVer = pkgInfo?.versionName.orEmpty().ifBlank { "0.1" }
+        currentVer = curVer
         val curCode = if (pkgInfo == null) 0L
             else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfo.longVersionCode
             else @Suppress("DEPRECATION") pkgInfo.versionCode.toLong()
@@ -5840,114 +6145,24 @@ private fun StartupUpdateChecker() {
         val remoteCode = obj.optLong("version_code", 0L)
         val dlUrl = obj.optString("download_url").trim().ifBlank { solisReleaseAssetUrl("SolisReel-Android-arm64-v8a.apk") }
         val notes = obj.optString("notes").trim().ifBlank { "包含最新功能与问题修复，下载后可直接覆盖安装。" }
+        val updatedAt = obj.optString("updated_at").trim()
         val isNewer = (remoteCode > 0L && curCode > 0L && remoteCode > curCode) || (remoteVer.isNotBlank() && remoteVer != curVer)
         if (isNewer) {
             pendingVer = remoteVer
             pendingNotes = notes
             pendingUrl = dlUrl
+            pendingUpdatedAt = updatedAt
         }
     }
 
     if (pendingVer != null) {
-        AlertDialog(
-            onDismissRequest = { if (!downloading) pendingVer = null },
-            title = { Text("发现新版本 v$pendingVer") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(pendingNotes, style = MaterialTheme.typography.bodySmall)
-                    if (progressText.isNotBlank()) {
-                        Text(progressText, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !downloading,
-                    onClick = {
-                        downloading = true
-                        progressText = "正在连接下载安装包..."
-                        scope.launch {
-                            val apkRes = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-                                    val outFile = File(dir, "SolisReel-update.apk")
-                                    val conn = (java.net.URL(pendingUrl).openConnection() as java.net.HttpURLConnection).apply {
-                                        requestMethod = "GET"
-                                        connectTimeout = 20_000
-                                        readTimeout = 60_000
-                                        instanceFollowRedirects = true
-                                        setRequestProperty("User-Agent", "SolisReel-Android-Updater")
-                                    }
-                                    val code = conn.responseCode
-                                    if (code !in 200..299) error("下载失败 HTTP $code")
-                                    val total = conn.contentLengthLong
-                                    conn.inputStream.use { input ->
-                                        outFile.outputStream().use { output ->
-                                            val buf = ByteArray(16 * 1024)
-                                            var done = 0L
-                                            var lastPct = -1
-                                            while (true) {
-                                                val n = input.read(buf)
-                                                if (n <= 0) break
-                                                output.write(buf, 0, n)
-                                                done += n
-                                                if (total > 0L) {
-                                                    val pct = ((done * 100L) / total).toInt().coerceIn(0, 100)
-                                                    if (pct >= lastPct + 3 || pct == 100) {
-                                                        lastPct = pct
-                                                        val mbDone = String.format(java.util.Locale.US, "%.1f", done / (1024.0 * 1024.0))
-                                                        val mbTotal = String.format(java.util.Locale.US, "%.1f", total / (1024.0 * 1024.0))
-                                                        withContext(Dispatchers.Main) {
-                                                            progressText = "正在下载 $mbDone / $mbTotal MB ($pct%)"
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    conn.disconnect()
-                                    outFile
-                                }
-                            }
-                            downloading = false
-                            apkRes.onSuccess { apkFile ->
-                                progressText = "下载完成，正在拉起系统安装..."
-                                runCatching {
-                                    val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-                                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(uri, "application/vnd.android.package-archive")
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(installIntent)
-                                    pendingVer = null
-                                }.onFailure { e ->
-                                    progressText = "拉起安装失败：${e.message}，可改用浏览器下载"
-                                }
-                            }.onFailure { e ->
-                                progressText = "下载失败：${e.message ?: "网络异常"}，可改用浏览器下载"
-                            }
-                        }
-                    }
-                ) {
-                    Text(if (downloading) "下载中..." else "立即下载并安装")
-                }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(
-                        enabled = !downloading,
-                        onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(pendingUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            }
-                        }
-                    ) { Text("浏览器下载") }
-                    TextButton(
-                        enabled = !downloading,
-                        onClick = { pendingVer = null }
-                    ) { Text("稍后再说") }
-                }
-            }
+        SolisUpdateDialog(
+            currentVersion = currentVer,
+            latestVersion = pendingVer!!,
+            notes = pendingNotes,
+            downloadUrl = pendingUrl,
+            updatedAt = pendingUpdatedAt,
+            onDismiss = { pendingVer = null }
         )
     }
 }
