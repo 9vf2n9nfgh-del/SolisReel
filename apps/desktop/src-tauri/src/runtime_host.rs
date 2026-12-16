@@ -101,10 +101,13 @@ impl RuntimeHost {
                 sync_file_if_changed(&src_jvm_dir.join("enjarify_cli.py"), &jvm_dir.join("enjarify_cli.py"));
                 sync_dir_recursive(&src_jvm_dir.join("libs"), &jvm_dir.join("libs"));
                 sync_dir_recursive(&src_jvm_dir.join("enjarify"), &jvm_dir.join("enjarify"));
+                sync_dir_recursive(&src_jvm_dir.join("dex2jar"), &jvm_dir.join("dex2jar"));
                 if let Some(bundled_runtimes) = src_jvm_dir.parent() {
-                    let bundled_unidbg = bundled_runtimes.join("unidbg");
-                    if bundled_unidbg.is_dir() {
-                        sync_dir_recursive(&bundled_unidbg, &runtimes_dir.join("unidbg"));
+                    for sub in ["unidbg", "java", "js", "python"] {
+                        let src_sub = bundled_runtimes.join(sub);
+                        if src_sub.is_dir() {
+                            sync_dir_recursive(&src_sub, &runtimes_dir.join(sub));
+                        }
                     }
                 }
             }
