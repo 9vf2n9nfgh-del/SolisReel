@@ -121,7 +121,14 @@ jobs:
       - name: Package portable ZIP
         shell: pwsh
         run: |
-          Compress-Archive -Path "dist\SolisReel\*" -DestinationPath "SolisReel-Windows-x64-Portable.zip" -Force
+          if (Get-Command 7z -ErrorAction SilentlyContinue) {
+            Push-Location "dist\SolisReel"
+            7z a -tzip -mx=9 "..\..\SolisReel-Windows-x64-Portable.zip" * | Out-Null
+            Pop-Location
+            if ($LASTEXITCODE -ne 0) { throw "7z portable zip failed" }
+          } else {
+            Compress-Archive -Path "dist\SolisReel\*" -DestinationPath "SolisReel-Windows-x64-Portable.zip" -Force
+          }
 
       - name: Stage & package full bundled ZIP (all runtimes + VC++ included)
         shell: pwsh
@@ -135,32 +142,30 @@ jobs:
           $tmp = "tmp-full-runtimes"
           New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 
-          # 1. Java 17 JRE (Temurin)
-          Write-Host "Bundling Adoptium JRE 17..."
-          $jreZip = Join-Path $tmp "jre17.zip"
-          Invoke-WebRequest -Uri "https://api.adoptium.net/v3/binary/latest/17/ga/windows/x64/jre/hotspot/normal/eclipse" -OutFile $jreZip
-          $jreExtract = Join-Path $tmp "jre-extract"
-          Expand-Archive -Path $jreZip -DestinationPath $jreExtract -Force
-          $jreInner = Get-ChildItem -Path $jreExtract -Directory | Select-Object -First 1
+          # 1. Java 17 trimmed JRE via jlink (strips debug/man/unused modules)
+          Write-Host "Building trimmed Java 17 JRE with jlink..."
           $jreTarget = Join-Path $rtDir "java\jre"
-          New-Item -ItemType Directory -Force -Path $jreTarget | Out-Null
-          Copy-Item "$($jreInner.FullName)\*" $jreTarget -Recurse -Force
+          if (Test-Path $jreTarget) { Remove-Item $jreTarget -Recurse -Force }
+          $jlinkExe = Join-Path $env:JAVA_HOME "bin\jlink.exe"
+          $mods = "java.base,java.logging,java.net.http,java.sql,java.xml,java.desktop,java.naming,java.management,java.scripting,java.security.jgss,jdk.crypto.ec,jdk.unsupported,jdk.zipfs,jdk.charsets,jdk.httpserver"
+          & $jlinkExe --add-modules $mods --strip-debug --no-man-pages --no-header-files --compress=2 --output $jreTarget
+          if ($LASTEXITCODE -ne 0) { throw "jlink trimmed JRE failed" }
 
-          # 2. Node.js 20
-          Write-Host "Bundling Node.js 20.18.1..."
+          # 2. Node.js 20 (single node.exe only, drop npm/node_modules)
+          Write-Host "Bundling Node.js 20.18.1 (node.exe only)..."
           $nodeZip = Join-Path $tmp "node20.zip"
           Invoke-WebRequest -Uri "https://nodejs.org/dist/v20.18.1/node-v20.18.1-win-x64.zip" -OutFile $nodeZip
           $nodeExtract = Join-Path $tmp "node-extract"
           Expand-Archive -Path $nodeZip -DestinationPath $nodeExtract -Force
-          $nodeInner = Get-ChildItem -Path $nodeExtract -Directory | Select-Object -First 1
+          $nodeExe = Get-ChildItem -Path $nodeExtract -Recurse -Filter "node.exe" | Select-Object -First 1
           $jsTarget = Join-Path $rtDir "js"
-          Copy-Item "$($nodeInner.FullName)\*" $jsTarget -Recurse -Force
+          Copy-Item $nodeExe.FullName (Join-Path $jsTarget "node.exe") -Force
           foreach ($dllName in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")) {
             $sysDll = Join-Path "$env:SystemRoot\System32" $dllName
             if (Test-Path $sysDll) { Copy-Item $sysDll "$jsTarget\$dllName" -Force }
           }
 
-          # 3. Python 3.12 Embed + pip + spider deps
+          # 3. Python 3.12 Embed + spider deps (clean pip & __pycache__ after install)
           Write-Host "Bundling Python 3.12.8 embed + spider deps..."
           $pyZip = Join-Path $tmp "py312.zip"
           Invoke-WebRequest -Uri "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip" -OutFile $pyZip
@@ -176,14 +181,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "get-pip failed" }
           & $pyExe -m pip install --no-warn-script-location --no-cache-dir lxml pycryptodome requests
           if ($LASTEXITCODE -ne 0) { throw "pip install spider deps failed" }
+          & $pyExe -m pip uninstall -y pip | Out-Null
+          Remove-Item (Join-Path $pyTarget "Scripts") -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem -Path $pyTarget -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
-          # 4. dex2jar
+          # 4. dex2jar (remove unused *.sh)
           Write-Host "Bundling dex2jar..."
           $d2jZip = Join-Path $tmp "dex2jar.zip"
           Invoke-WebRequest -Uri "https://github.com/pxb1988/dex2jar/releases/download/v2.4/dex-tools-v2.4.zip" -OutFile $d2jZip
           $d2jTarget = Join-Path $rtDir "jvm\dex2jar"
           New-Item -ItemType Directory -Force -Path $d2jTarget | Out-Null
           Expand-Archive -Path $d2jZip -DestinationPath $d2jTarget -Force
+          Get-ChildItem -Path $d2jTarget -Recurse -Filter "*.sh" | Remove-Item -Force -ErrorAction SilentlyContinue
 
           # 5. Unidbg JARs
           Write-Host "Bundling Unidbg JARs..."
@@ -204,7 +213,14 @@ jobs:
           }
 
           Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
-          Compress-Archive -Path "$fullRoot\*" -DestinationPath "SolisReel-Windows-x64-Full.zip" -Force
+          if (Get-Command 7z -ErrorAction SilentlyContinue) {
+            Push-Location $fullRoot
+            7z a -tzip -mx=9 "..\..\SolisReel-Windows-x64-Full.zip" * | Out-Null
+            Pop-Location
+            if ($LASTEXITCODE -ne 0) { throw "7z full zip failed" }
+          } else {
+            Compress-Archive -Path "$fullRoot\*" -DestinationPath "SolisReel-Windows-x64-Full.zip" -Force
+          }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
