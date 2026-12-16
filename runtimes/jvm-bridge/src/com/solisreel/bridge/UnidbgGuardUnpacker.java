@@ -670,7 +670,7 @@ public class UnidbgGuardUnpacker extends AbstractJni implements IOResolver<Andro
             sb.append("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n");
             boolean hasApiUrl = false;
             if (jsonFile != null && jsonFile.isFile()) {
-                String raw = new String(Files.readAllBytes(jsonFile.toPath()), StandardCharsets.UTF_8).trim();
+                String raw = new String(Files.readAllBytes(jsonFile.toPath()), java.nio.charset.StandardCharsets.UTF_8).trim();
                 if (raw.startsWith("{")) {
                     org.json.JSONObject obj = new org.json.JSONObject(raw);
                     java.util.Iterator<String> it = obj.keys();
@@ -698,7 +698,7 @@ public class UnidbgGuardUnpacker extends AbstractJni implements IOResolver<Andro
                 sb.append("    <string name=\"api_url\">").append(escapeXml(CURRENT_API_URL)).append("</string>\n");
             }
             sb.append("</map>\n");
-            Files.write(xmlFile.toPath(), sb.toString().getBytes(StandardCharsets.UTF_8));
+            Files.write(xmlFile.toPath(), sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         } catch (Throwable ignored) {
         }
     }
