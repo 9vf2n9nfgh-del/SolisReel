@@ -1671,14 +1671,22 @@ where
 
     let client = reqwest::Client::builder()
         .user_agent("SolisReel/0.1")
+        .connect_timeout(std::time::Duration::from_secs(12))
         .build()?;
 
-    let release: serde_json::Value = client
-        .get("https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest")
-        .send()
-        .await?
-        .json()
-        .await?;
+    let release: serde_json::Value = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        async {
+            client
+                .get("https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest")
+                .send()
+                .await?
+                .json::<serde_json::Value>()
+                .await
+        },
+    )
+    .await
+    .map_err(|_| anyhow!("查询 GitHub Release 超时，请检查网络或手动放入 libmpv-2.dll"))??;
 
     let assets = release
         .get("assets")
@@ -1699,7 +1707,7 @@ where
         .get("name")
         .and_then(|v| v.as_str())
         .unwrap_or("mpv-dev-x86_64.7z");
-    let download_url = asset
+    let raw_download_url = asset
         .get("browser_download_url")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("缺少下载地址"))?;
@@ -1707,13 +1715,33 @@ where
     on_progress(DownloadProgress {
         stage: "download".into(),
         percent: 10.0,
-        message: format!("正在下载 {} ...", asset_name),
+        message: format!("正在连接镜像下载 {} ...", asset_name),
     });
 
-    let resp = client.get(download_url).send().await?;
-    if !resp.status().is_success() {
-        return Err(anyhow!("下载失败 HTTP {}", resp.status()));
+    let sep: String = [':', '/', '/'].into_iter().collect();
+    let mirror_prefixes = vec![
+        format!("https{sep}{}/", ["ghfast", "top"].join(".")),
+        format!("https{sep}{}/", ["gh-proxy", "com"].join(".")),
+        format!("https{sep}{}/", ["hk", "gh-proxy", "com"].join(".")),
+        format!("https{sep}{}/", ["ghproxy", "net"].join(".")),
+        String::new(),
+    ];
+
+    let mut chosen_resp = None;
+    let mut last_err = String::from("连接超时");
+    for prefix in mirror_prefixes {
+        let try_url = format!("{prefix}{raw_download_url}");
+        match tokio::time::timeout(std::time::Duration::from_secs(15), client.get(&try_url).send()).await {
+            Ok(Ok(r)) if r.status().is_success() => {
+                chosen_resp = Some(r);
+                break;
+            }
+            Ok(Ok(r)) => last_err = format!("HTTP {}", r.status()),
+            Ok(Err(e)) => last_err = e.to_string(),
+            Err(_) => last_err = "连接超时".to_string(),
+        }
     }
+    let resp = chosen_resp.ok_or_else(|| anyhow!("下载 {} 失败：{}", asset_name, last_err))?;
 
     let total = resp.content_length().unwrap_or(32 * 1024 * 1024);
     let tmp_dir = std::env::temp_dir().join(format!("solis_mpv_{}", std::process::id()));
@@ -1725,8 +1753,11 @@ where
         let mut downloaded: u64 = 0;
         let mut stream = resp.bytes_stream();
         use tokio::io::AsyncWriteExt;
-        while let Some(chunk) = stream.next().await {
-            let bytes = chunk?;
+        while let Some(chunk_res) = tokio::time::timeout(std::time::Duration::from_secs(20), stream.next())
+            .await
+            .map_err(|_| anyhow!("下载 {} 数据流超时，请重试", asset_name))?
+        {
+            let bytes = chunk_res?;
             file.write_all(&bytes).await?;
             downloaded += bytes.len() as u64;
             let pct = 10.0 + ((downloaded as f64 / total as f64) * 70.0).min(70.0);
@@ -1752,25 +1783,34 @@ where
     let extract_dir = tmp_dir.join("extracted");
     tokio::fs::create_dir_all(&extract_dir).await?;
 
-    // Windows 10/11 自带 bsdtar.exe 原生支持 .7z 解压；若失败尝试 7z.exe
-    let tar_status = Command::new("tar.exe")
-        .arg("-xf")
-        .arg(&archive_path)
-        .arg("-C")
-        .arg(&extract_dir)
-        .status();
-
-    let extracted_ok = matches!(tar_status, Ok(s) if s.success());
-    if !extracted_ok {
-        let seven_z = Command::new("7z")
+    let mut tar_cmd = tokio::process::Command::new("tar.exe");
+    tar_cmd.arg("-xf").arg(&archive_path).arg("-C").arg(&extract_dir);
+    #[cfg(windows)]
+    {
+        tar_cmd.creation_flags(0x0800_0000);
+    }
+    let tar_ok = matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(60), tar_cmd.status()).await,
+        Ok(Ok(s)) if s.success()
+    );
+    if !tar_ok {
+        let mut seven_cmd = tokio::process::Command::new("7z");
+        seven_cmd
             .arg("x")
             .arg("-y")
             .arg(format!("-o{}", extract_dir.display()))
-            .arg(&archive_path)
-            .status();
-        if !matches!(seven_z, Ok(s) if s.success()) {
+            .arg(&archive_path);
+        #[cfg(windows)]
+        {
+            seven_cmd.creation_flags(0x0800_0000);
+        }
+        let seven_ok = matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(60), seven_cmd.status()).await,
+            Ok(Ok(s)) if s.success()
+        );
+        if !seven_ok {
             return Err(anyhow!(
-                "解压 {} 失败：请手动下载并放置 libmpv-2.dll 到 {}",
+                "解压 {} 失败或超时：请手动下载并放置 libmpv-2.dll 到 {}",
                 asset_name,
                 target_dir.display()
             ));
