@@ -350,7 +350,8 @@ data class PlayerSession(
     val headers: Map<String, String> = emptyMap(),
     val poster: String = "",
     val liveCandidates: List<LiveChannel> = emptyList(),
-    val liveDefaultUa: String = ""
+    val liveDefaultUa: String = "",
+    val routes: List<VodRoute> = emptyList()
 )
 private var solisSafeBootMode: Boolean = false
 
@@ -1171,7 +1172,8 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                                 episodes = eps,
                                 currentIndex = idx,
                                 directUrl = eps.getOrNull(idx)?.url.orEmpty(),
-                                poster = detail.poster
+                                poster = detail.poster,
+                                routes = detail.routes
                             )
                         },
                         onQuickSearch = { kw ->
@@ -1195,6 +1197,19 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                         activePlayer = session.copy(
                             title = "${session.title.substringBefore(" - ")} - ${ep.name}",
                             currentIndex = newIndex,
+                            directUrl = ep.url
+                        )
+                    }
+                },
+                onSwitchRoute = { newRoute, epIdx ->
+                    val safeIdx = epIdx.coerceIn(0, (newRoute.episodes.size - 1).coerceAtLeast(0))
+                    val ep = newRoute.episodes.getOrNull(safeIdx)
+                    if (ep != null) {
+                        activePlayer = session.copy(
+                            title = "${session.title.substringBefore(" - ")} - ${ep.name}",
+                            routeName = newRoute.name,
+                            episodes = newRoute.episodes,
+                            currentIndex = safeIdx,
                             directUrl = ep.url
                         )
                     }
@@ -2101,7 +2116,8 @@ Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
                             episodes = eps,
                             currentIndex = idx,
                             directUrl = eps[idx].url,
-                            poster = detail.poster
+                            poster = detail.poster,
+                            routes = detail.routes
                         )
                     )
                 },
@@ -3730,7 +3746,8 @@ private fun formatTimeMs(ms: Long): String {
 fun Media3PlayerOverlay(
     session: PlayerSession,
     onClose: () -> Unit,
-    onSwitchEpisode: (Int) -> Unit
+    onSwitchEpisode: (Int) -> Unit,
+    onSwitchRoute: (VodRoute, Int) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -3991,7 +4008,7 @@ fun Media3PlayerOverlay(
         exoPlayer.addListener(listener)
         onDispose { exoPlayer.removeListener(listener) }
     }
-    LaunchedEffect(session.directUrl, session.currentIndex, session.isLive, reloadNonce, liveAttemptIndex) { exoPlayer.stop(); exoPlayer.clearMediaItems();
+    LaunchedEffect(session.routeName, session.directUrl, session.currentIndex, session.isLive, reloadNonce, liveAttemptIndex) { exoPlayer.stop(); exoPlayer.clearMediaItems();
         resolving = true
         playErrorMsg = null
         if (!session.isLive) { val hint = "${session.routeName} ${session.directUrl}".lowercase(); val detectedProvider = when { hint.contains("夸克") || hint.contains("夸父") || hint.contains("quark") -> "quark"; hint.contains("uc") || hint.contains("优汐") || hint.contains("优视") -> "uc"; else -> null }; val directLower = session.directUrl.lowercase(); val isDirectStream = directLower.contains(".m3u8") || directLower.contains(".mp4") || directLower.contains(".mkv"); if (detectedProvider != null && !isDirectStream) { val savedCookies = withContext(Dispatchers.IO) { AndroidSpiderBridge.readDriveCookiesFromDisk(context) }; val hasCred = if (detectedProvider == "uc") !savedCookies["uc"].isNullOrBlank() || !savedCookies["uc_tv"].isNullOrBlank() else !savedCookies[detectedProvider].isNullOrBlank(); if (!hasCred) { playerAutoAuthProvider = detectedProvider; playErrorMsg = "检测到网盘未配置 Cookie，请扫码登录授权（成功后自动播放）"; resolving = false; return@LaunchedEffect } } }
@@ -5257,7 +5274,17 @@ if (showDownloaderPickerDialog) {
             }
 
             // 选集弹窗
-            if (showEpisodePicker && session.episodes.isNotEmpty()) {
+            if (showEpisodePicker && (session.episodes.isNotEmpty() || session.routes.isNotEmpty())) {
+                val availableRoutes = remember(session.routes, session.routeName, session.episodes) {
+                    val base = session.routes.filter { it.episodes.isNotEmpty() }
+                    if (base.isNotEmpty()) base
+                    else listOf(VodRoute(session.routeName.ifBlank { "默认线路" }, session.episodes))
+                }
+                var pickerRouteName by remember(showEpisodePicker, session.routeName) {
+                    mutableStateOf(session.routeName.ifBlank { availableRoutes.firstOrNull()?.name.orEmpty() })
+                }
+                val selectedRoute = availableRoutes.firstOrNull { it.name == pickerRouteName } ?: availableRoutes.first()
+                val isCurrentRoute = selectedRoute.name == session.routeName || availableRoutes.size <= 1
                 Box(
             modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable { showEpisodePicker = false },
             contentAlignment = Alignment.BottomCenter
@@ -5265,7 +5292,7 @@ if (showDownloaderPickerDialog) {
             Surface(
                 modifier = (if (isLandscape) Modifier.fillMaxWidth(0.86f) else Modifier.fillMaxWidth()).clickable {},
                 shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -5273,32 +5300,55 @@ if (showDownloaderPickerDialog) {
                         Box(modifier = Modifier.width(36.dp).height(4.dp).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f), RoundedCornerShape(2.dp)))
                     }
                     Spacer(modifier = Modifier.height(10.dp))
-                    Text("选集", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("线路", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
-                        ) {
-                            Text(
-                                text = session.routeName.ifBlank { "默认线路" },
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("选集与线路", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            text = session.routeName.ifBlank { "默认线路" } + " · 共 " + session.episodes.size + " 集",
+                            text = selectedRoute.name.ifBlank { "默认线路" } + " · 共 " + selectedRoute.episodes.size + " 集",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("线路", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        LazyRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            items(availableRoutes) { route ->
+                                val isSelected = route.name == selectedRoute.name
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                    ),
+                                    modifier = Modifier.clickable { pickerRouteName = route.name }
+                                ) {
+                                    Text(
+                                        text = route.name.ifBlank { "默认线路" },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     LazyVerticalGrid(
@@ -5308,15 +5358,19 @@ if (showDownloaderPickerDialog) {
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = 8.dp)
                     ) {
-                        itemsIndexed(session.episodes) { idx, ep ->
-                            val isCurrent = idx == session.currentIndex
+                        itemsIndexed(selectedRoute.episodes) { idx, ep ->
+                            val isCurrent = isCurrentRoute && idx == session.currentIndex
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                                 border = if (isCurrent) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
                                 modifier = Modifier.fillMaxWidth().height(40.dp).clickable {
                                     showEpisodePicker = false
-                                    onSwitchEpisode(idx)
+                                    if (isCurrentRoute) {
+                                        onSwitchEpisode(idx)
+                                    } else {
+                                        onSwitchRoute(selectedRoute, idx)
+                                    }
                                 }
                             ) {
                                 Box(modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
