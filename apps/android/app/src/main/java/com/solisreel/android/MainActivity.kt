@@ -859,10 +859,12 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                 TvQrPushDialog(
                     onPushSubscription = { pushedName, pushedUrl ->
                         try {
-                            val res = SolisNative.call("import_subscription", JSONObject().apply {
-                                put("url", pushedUrl)
-                                if (pushedName.isNotBlank()) put("name", pushedName)
-                            })
+                            val res = kotlinx.coroutines.runBlocking {
+                                SolisNative.call("import_subscription", JSONObject().apply {
+                                    put("url", pushedUrl)
+                                    if (pushedName.isNotBlank()) put("name", pushedName)
+                                })
+                            }
                             val obj = res as? JSONObject ?: JSONObject()
                             val count = obj.optInt("imported_count", obj.optInt("sources_count", 0))
                             android.os.Handler(android.os.Looper.getMainLooper()).post {
