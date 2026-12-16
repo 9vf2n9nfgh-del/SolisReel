@@ -2728,7 +2728,11 @@ async function startPlayback(req, episodeList = []) {
     state.autoNextTriggered = false;
     state.playbackStartedAt = Date.now();
     state.playbackSeenActive = false; state.abnormalStopStreak = 0;
-    state.playerContext = { req, episodeList };
+    const prevCtx = state.playerContext;
+    const matchedRoutes = (state.detail && state.detail.vod_id === req.vod_id && state.detail.source_id === req.source_id && Array.isArray(state.detail.routes) && state.detail.routes.length > 0)
+      ? state.detail.routes
+      : (prevCtx?.req?.vod_id === req.vod_id && prevCtx?.req?.source_id === req.source_id && Array.isArray(prevCtx?.routes) ? prevCtx.routes : []);
+    state.playerContext = { req, episodeList, routes: matchedRoutes };
 
     $('player-title-text').textContent = req.vod_name;
     $('player-episode-text').textContent = `${req.route_name} · ${req.episode_name}`;
@@ -2765,21 +2769,51 @@ async function startPlayback(req, episodeList = []) {
   }
 }
 
-function renderDrawerEpisodes(episodes, activeIdx) {
+function renderDrawerEpisodes(episodes, activeIdx, previewRouteName = null) {
+  const routeBox = $('drawer-route-list');
+  const ctx = state.playerContext;
+  const routes = Array.isArray(ctx?.routes) ? ctx.routes.filter((r) => Array.isArray(r?.episodes) && r.episodes.length > 0) : [];
+  const currentRouteName = ctx?.req?.route_name || '';
+  const selectedRouteName = previewRouteName || currentRouteName || routes[0]?.name || '';
+  const selectedRoute = routes.find((r) => r.name === selectedRouteName) || null;
+  const displayEpisodes = selectedRoute ? selectedRoute.episodes : episodes;
+  const isCurrentRoute = !selectedRoute || selectedRoute.name === currentRouteName;
+
+  if (routeBox) {
+    routeBox.innerHTML = '';
+    if (routes.length > 0 && ctx?.req?.source_id !== 'live') {
+      routeBox.classList.remove('hidden');
+      const rFrag = document.createDocumentFragment();
+      routes.forEach((r) => {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = `drawer-route-pill ${r.name === selectedRouteName ? 'active' : ''}`;
+        pill.textContent = r.name || '默认线路';
+        pill.addEventListener('click', () => {
+          renderDrawerEpisodes(r.episodes, r.name === currentRouteName ? (ctx?.req?.episode_index ?? activeIdx) : -1, r.name);
+        });
+        rFrag.appendChild(pill);
+      });
+      routeBox.appendChild(rFrag);
+    } else {
+      routeBox.classList.add('hidden');
+    }
+  }
+
   const box = $('drawer-episode-list');
   box.innerHTML = '';
-  if (!episodes || episodes.length === 0) {
+  if (!displayEpisodes || displayEpisodes.length === 0) {
     box.innerHTML = '<div style="grid-column:1/-1;color:#98A0B5;font-size:12px;">单集直链模式</div>';
     return;
   }
-const frag = document.createDocumentFragment();
-  episodes.forEach((ep, idx) => {
+  const frag = document.createDocumentFragment();
+  displayEpisodes.forEach((ep, idx) => {
     const btn = document.createElement('button');
-    btn.className = `ep-btn ${idx === activeIdx ? 'active' : ''}`;
+    btn.className = `ep-btn ${isCurrentRoute && idx === activeIdx ? 'active' : ''}`;
     btn.textContent = ep.name;
     btn.addEventListener('click', async () => {
       if (state.playerContext?.req?.is_quark && ep.fid) {
-        await playQuarkItem({ fid: ep.fid, file_name: ep.name }, episodes, idx);
+        await playQuarkItem({ fid: ep.fid, file_name: ep.name }, displayEpisodes, idx);
       } else {
         const isLive = state.playerContext.req.source_id === 'live';
         const custom_headers = isLive
@@ -2788,6 +2822,7 @@ const frag = document.createDocumentFragment();
         const nextReq = {
           ...state.playerContext.req,
           vod_name: isLive ? ep.name : state.playerContext.req.vod_name,
+          route_name: selectedRoute ? selectedRoute.name : state.playerContext.req.route_name,
           episode_index: idx,
           episode_name: ep.name,
           url: ep.url,
@@ -2795,12 +2830,12 @@ const frag = document.createDocumentFragment();
           custom_headers,
           use_relay: isLive ? false : !ep.url.includes('.m3u8'),
         };
-        await startPlayback(nextReq, episodes);
+        await startPlayback(nextReq, displayEpisodes);
       }
     });
     frag.appendChild(btn);
   });
-box.appendChild(frag);
+  box.appendChild(frag);
 }
 
 async function playPrevEpisode() { if (!state.playerContext) return; const { req, episodeList } = state.playerContext; if (!episodeList || episodeList.length === 0) return; const curIdx = episodeList.findIndex((e) => (req.is_quark && e.fid ? e.fid === req.fid : e.url === req.url)); const prevIdx = (curIdx >= 0 ? curIdx : (req.episode_index || 0)) - 1; if (prevIdx < 0) { showToast('已经是第一集了'); return; } const ep = episodeList[prevIdx]; if (req.is_quark && ep.fid) { await playQuarkItem({ fid: ep.fid, file_name: ep.name }, episodeList, prevIdx); } else { const isLive = req.source_id === 'live'; const custom_headers = isLive ? (ep.ua ? { 'User-Agent': ep.ua } : {}) : (req.custom_headers || {}); await startPlayback({ ...req, vod_name: isLive ? ep.name : req.vod_name, episode_index: prevIdx, episode_name: ep.name, url: ep.url, start_pos_secs: 0, custom_headers, use_relay: isLive ? false : !ep.url.includes('.m3u8') }, episodeList); } }async function reloadCurrentPlayback() { if (!state.playerContext?.req) { showToast('当前没有正在播放的视频'); return; } const { req, episodeList } = state.playerContext; showToast('正在重载当前播放流...'); try { if (req.is_quark && req.fid) { await playQuarkItem({ fid: req.fid, file_name: req.episode_name || req.vod_name }, episodeList || [], req.episode_index || 0); } else { await startPlayback(req, episodeList || []); } } catch (err) { showToast(`重载失败: ${err}`); } }
