@@ -121,11 +121,13 @@ html[data-theme="sky_light"] {
   position: fixed;
   inset: 0;
   background-size: cover !important;
-  background-position: center center !important;
+  background-position: center top !important;
   background-repeat: no-repeat !important;
-  filter: blur(36px) saturate(1.25) !important;
-  transform: scale(1.14) !important;
-  opacity: 0.38 !important;
+  filter: blur(6px) saturate(1.12) !important;
+  transform: scale(1.04) !important;
+  opacity: 0.46 !important;
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.45) 55%, rgba(0, 0, 0, 0.12) 100%);
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.45) 55%, rgba(0, 0, 0, 0.12) 100%);
   pointer-events: none;
   z-index: 0;
 }
@@ -876,9 +878,9 @@ select optgroup {
   position: fixed;
   inset: 0;
   background-size: cover;
-  background-position: center;
-  filter: blur(42px);
-  opacity: 0.22;
+  background-position: center top;
+  filter: blur(6px);
+  opacity: 0.46;
   pointer-events: none;
 }
 .detail-shell {
