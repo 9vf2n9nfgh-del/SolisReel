@@ -207,8 +207,8 @@ val displayCast: List<CastAvatar> = remember(scrapedMeta, castMembers) {
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .blur(28.dp)
-                        .alpha(0.32f)
+                        .blur(4.dp)
+                        .alpha(0.62f)
                 )
                 Box(
                     modifier = Modifier
@@ -216,8 +216,8 @@ val displayCast: List<CastAvatar> = remember(scrapedMeta, castMembers) {
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    MaterialTheme.colorScheme.background.copy(alpha = 0.25f),
-                                    MaterialTheme.colorScheme.background.copy(alpha = 0.78f),
+                                    MaterialTheme.colorScheme.background.copy(alpha = 0.15f),
+                                    MaterialTheme.colorScheme.background.copy(alpha = 0.62f),
                                     MaterialTheme.colorScheme.background
                                 )
                             )
