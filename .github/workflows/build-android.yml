@@ -115,24 +115,29 @@ jobs:
           BASE_URL="${{ github.server_url }}/${{ github.repository }}/releases/download/latest"
           python3 - << PYEOF
           import json, re, subprocess
-          raw = subprocess.check_output(["git", "log", "--no-merges", "-n", "8", "--pretty=%s"], text=True, errors="ignore")
+          raw = subprocess.check_output(["git", "log", "--no-merges", "-n", "16", "--pretty=%s"], text=True, errors="ignore")
           items = []
           for line in raw.splitlines():
               t = line.strip()
-              if not t or re.match(r"^(chore|ci|merge)\b", t, re.I):
+              if not t or re.match(r"^(chore|ci|docs|merge)\b", t, re.I):
                   continue
-              m = re.match(r"^(feat|perf|fix)(?:\([^)]*\))?:\s*(.+)$", t, re.I)
+              if re.match(r"^[a-z]+\((desktop|windows)\)", t, re.I):
+                  continue
+              m = re.match(r"^(feat|perf|fix|style)(?:\([^)]*\))?:\s*(.+)$", t, re.I)
+              body = m.group(2).strip() if m else t
+              if not re.search(r"[\u4e00-\u9fff]", body):
+                  continue
               if m:
                   kind = m.group(1).lower()
-                  prefix = "✨ 新增：" if kind == "feat" else ("⚡ 优化：" if kind == "perf" else "🐛 修复：")
-                  entry = prefix + m.group(2).strip()
+                  prefix = "✨ 新增：" if kind == "feat" else ("⚡ 优化：" if kind == "perf" else ("🎨 优化：" if kind == "style" else "🐛 修复："))
+                  entry = prefix + body
               else:
-                  entry = "• " + t
+                  entry = "• " + body
               if entry not in items:
                   items.append(entry)
               if len(items) >= 6:
                   break
-          notes = "\n".join(items) if items else subprocess.check_output(["git", "log", "-1", "--pretty=%s"], text=True, errors="ignore").strip()
+          notes = "\n".join(items) if items else "✨ 优化界面体验与稳定性，修复已知问题，下载后可直接覆盖安装。"
           data = {
               "version": "0.1.${{ github.run_number }}",
               "version_code": int("${{ github.run_number }}"),
