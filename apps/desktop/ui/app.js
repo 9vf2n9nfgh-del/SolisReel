@@ -407,8 +407,18 @@ function activateSettingsTab(tabName, recordHistory = false) {
   }
   const tabs = document.querySelectorAll('.settings-tab');
   const panes = document.querySelectorAll('[data-settings-pane]');
+  const fxPool = ['view-fx-fade-up', 'view-fx-slide-left', 'view-fx-slide-right', 'view-fx-zoom-in'];
   tabs.forEach((t) => t.classList.toggle('active', (t.dataset.settingsTab || t.dataset.tab) === target));
-  panes.forEach((p) => p.classList.toggle('active', p.dataset.settingsPane === target));
+  panes.forEach((p) => {
+    p.classList.remove(...fxPool);
+    const isTarget = p.dataset.settingsPane === target;
+    p.classList.toggle('active', isTarget);
+    if (isTarget) {
+      const fx = fxPool[Math.floor(Math.random() * fxPool.length)];
+      void p.offsetWidth;
+      p.classList.add(fx);
+    }
+  });
   updateGlobalBackBar();
 }
 
@@ -518,8 +528,16 @@ function switchView(viewName, opts = {}) {
       b.classList.toggle('active', b.dataset.tab === targetTab);
     });
     const isHist = targetTab === 'history';
-    $('library-history-list')?.classList.toggle('hidden', !isHist);
-    $('library-favorites-grid')?.classList.toggle('hidden', isHist);
+    const histEl = $('library-history-list');
+    const favEl = $('library-favorites-grid');
+    histEl?.classList.toggle('hidden', !isHist);
+    favEl?.classList.toggle('hidden', isHist);
+    const activeLibEl = isHist ? histEl : favEl;
+    if (activeLibEl) {
+      activeLibEl.classList.remove('view-fx-slide-left', 'view-fx-slide-right');
+      void activeLibEl.offsetWidth;
+      activeLibEl.classList.add(isHist ? 'view-fx-slide-left' : 'view-fx-slide-right');
+    }
     refreshLibrary();
   } else if (actualView === 'quark' && state.quarkItems.length === 0) {
     loadQuarkDir('0', '根目录', true);
@@ -3363,8 +3381,16 @@ function bindEvents() {
       btn.classList.add('active');
       const isHist = nextTab === 'history';
       state.currentNavKey = isHist ? 'history' : 'library';
-      $('library-history-list').classList.toggle('hidden', !isHist);
-      $('library-favorites-grid').classList.toggle('hidden', isHist);
+      const histEl = $('library-history-list');
+      const favEl = $('library-favorites-grid');
+      histEl.classList.toggle('hidden', !isHist);
+      favEl.classList.toggle('hidden', isHist);
+      const activeLibEl = isHist ? histEl : favEl;
+      if (activeLibEl) {
+        activeLibEl.classList.remove('view-fx-slide-left', 'view-fx-slide-right');
+        void activeLibEl.offsetWidth;
+        activeLibEl.classList.add(isHist ? 'view-fx-slide-left' : 'view-fx-slide-right');
+      }
       document.querySelectorAll('.nav-item').forEach((nav) => {
         nav.classList.toggle('active', nav.dataset.view === state.currentNavKey);
       });
