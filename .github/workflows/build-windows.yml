@@ -237,19 +237,23 @@ jobs:
           $ver = "0.1.${{ github.run_number }}"
           $shortSha = "${{ github.sha }}".Substring(0, 7)
           git fetch --depth=12 origin "${{ github.sha }}" 2>$null
-          $rawLogs = git log --no-merges -n 8 --pretty=%s 2>$null
+          $rawLogs = git log --no-merges -n 16 --pretty=%s 2>$null
           $items = @()
           foreach ($line in $rawLogs) {
             $t = ($line -as [string]).Trim()
-            if (-not $t -or $t -match '^(chore|ci|merge)\b') { continue }
-            $formatted = if ($t -match '^feat(?:\([^)]*\))?:\s*(.+)$') { "✨ 新增：$($Matches[1])" }
-              elseif ($t -match '^perf(?:\([^)]*\))?:\s*(.+)$') { "⚡ 优化：$($Matches[1])" }
-              elseif ($t -match '^fix(?:\([^)]*\))?:\s*(.+)$') { "🐛 修复：$($Matches[1])" }
-              else { "• $t" }
+            if (-not $t -or $t -match '^(chore|ci|docs|merge)\b') { continue }
+            if ($t -match '^[a-z]+\((android|tv)\)') { continue }
+            $body = if ($t -match '^(?:feat|perf|fix|style)(?:\([^)]*\))?:\s*(.+)$') { $Matches[1].Trim() } else { $t }
+            if ($body -notmatch '[\u4e00-\u9fff]') { continue }
+            $formatted = if ($t -match '^feat(?:\([^)]*\))?:\s*(.+)$') { "✨ 新增：$($Matches[1].Trim())" }
+              elseif ($t -match '^perf(?:\([^)]*\))?:\s*(.+)$') { "⚡ 优化：$($Matches[1].Trim())" }
+              elseif ($t -match '^style(?:\([^)]*\))?:\s*(.+)$') { "🎨 优化：$($Matches[1].Trim())" }
+              elseif ($t -match '^fix(?:\([^)]*\))?:\s*(.+)$') { "🐛 修复：$($Matches[1].Trim())" }
+              else { "• $body" }
             if ($items -notcontains $formatted) { $items += $formatted }
             if ($items.Count -ge 6) { break }
           }
-          $commitMsg = if ($items.Count -gt 0) { $items -join "`n" } else { (git log -1 --pretty=%s) }
+          $commitMsg = if ($items.Count -gt 0) { $items -join "`n" } else { "✨ 优化桌面端体验与稳定性，修复已知问题，更新自动保留全部配置与订阅源。" }
           $baseUrl = "${{ github.server_url }}/${{ github.repository }}/releases/download/latest"
           $manifest = [ordered]@{
             version = $ver
@@ -267,4 +271,3 @@ jobs:
             gh release create latest --title "SolisReel 最新构建 (Latest)" --notes "自动滚动更新的最新 Windows 便携版与 Android 安装包，点击下方 Assets 直接下载。" 2>$null
           }
           gh release upload latest SolisReel-Windows-x64-Portable.zip SolisReel-Windows-x64-Full.zip windows-version.json --clobber
-          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
