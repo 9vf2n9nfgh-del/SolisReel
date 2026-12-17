@@ -5,9 +5,9 @@ import android.os.Handler
 import android.os.Looper
 import android.util.AttributeSet
 import android.util.Log
-import is.xyz.mpv.BaseMPVView
-import is.xyz.mpv.MPV
-import is.xyz.mpv.MPVNode
+import `is`.xyz.mpv.BaseMPVView
+import `is`.xyz.mpv.MPV
+import `is`.xyz.mpv.MPVNode
 import java.io.File
 
 data class MpvTrackInfo(
