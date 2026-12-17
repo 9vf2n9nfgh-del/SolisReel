@@ -3811,3 +3811,126 @@ html[data-theme="light"] .search-source-pill.active {
   border-radius: 12px;
   border: 1px solid var(--border-subtle);
 }
+
+/* === SolisReel Dynamic Cinema Effects === */
+@keyframes solisAuroraFloat {
+  0% { transform: translate3d(0, 0, 0) scale(1); opacity: 0.72; }
+50% { transform: translate3d(3%, -3%, 0) scale(1.06); opacity: 0.95; }
+100% { transform: translate3d(-2%, 2%, 0) scale(1); opacity: 0.72; }
+}
+@keyframes solisCardRise {
+from { opacity: 0; transform: translateY(14px) scale(0.98); }
+to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes solisViewReveal {
+from { opacity: 0; transform: translateY(8px); }
+to { opacity: 1; transform: translateY(0); }
+}
+@keyframes solisBtnSheen {
+0%, 62% { transform: translateX(-140%) skewX(-22deg); }
+100% { transform: translateX(260%) skewX(-22deg); }
+}
+@keyframes solisShimmer {
+0% { background-position: -200% 0; }
+100% { background-position: 200% 0; }
+}
+@keyframes solisEqBounce {
+0%, 100% { transform: scaleY(0.28); }
+50% { transform: scaleY(1); }
+}
+
+body::before {
+content: "";
+position: fixed;
+inset: -12%;
+pointer-events: none;
+z-index: 0;
+background:
+radial-gradient(circle at 18% 18%, var(--accent-gold-glow), transparent 44%),
+radial-gradient(circle at 82% 36%, rgba(76, 201, 240, 0.14), transparent 46%),
+radial-gradient(circle at 52% 84%, rgba(249, 115, 22, 0.10), transparent 45%);
+animation: solisAuroraFloat 18s ease-in-out infinite;
+will-change: transform, opacity;
+}
+.view.active {
+animation: solisViewReveal 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.poster-card {
+animation: solisCardRise 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+animation-delay: calc(var(--card-idx, 0) * 24ms);
+transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease, border-color 220ms ease;
+}
+.poster-card:hover {
+transform: translateY(-5px) scale(1.02);
+box-shadow: 0 18px 36px rgba(0, 0, 0, 0.42), 0 0 0 1px var(--accent-gold-glow);
+}
+.nav-item {
+transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1), background-color 200ms ease, color 200ms ease;
+}
+.nav-item.active svg {
+transform: scale(1.12);
+filter: drop-shadow(0 0 8px var(--accent-gold-glow));
+transition: transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1), filter 240ms ease;
+}
+.btn-gold {
+position: relative;
+overflow: hidden;
+transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 200ms ease, filter 180ms ease;
+}
+.btn-gold::after {
+content: "";
+position: absolute;
+inset: 0;
+width: 45%;
+background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.32), transparent);
+animation: solisBtnSheen 3.6s ease-in-out infinite;
+pointer-events: none;
+}
+.btn-gold:active {
+transform: scale(0.96);
+}
+.solis-skeleton {
+background: linear-gradient(110deg, var(--bg-elevated) 25%, rgba(255, 255, 255, 0.10) 50%, var(--bg-elevated) 75%);
+background-size: 200% 100%;
+animation: solisShimmer 1.4s linear infinite;
+}
+.solis-eq {
+display: inline-flex;
+align-items: flex-end;
+gap: 2px;
+height: 12px;
+}
+.solis-eq i {
+display: block;
+width: 2.5px;
+height: 100%;
+border-radius: 2px;
+background: var(--accent-gold);
+transform-origin: bottom;
+animation: solisEqBounce 0.72s ease-in-out infinite;
+}
+.solis-eq i:nth-child(2) { animation-delay: 0.16s; }
+.solis-eq i:nth-child(3) { animation-delay: 0.32s; }
+
+html[data-motion="off"] body::before,
+html[data-motion="off"] .view.active,
+html[data-motion="off"] .poster-card,
+html[data-motion="off"] .btn-gold::after,
+html[data-motion="off"] .solis-skeleton,
+html[data-motion="off"] .solis-eq i {
+animation: none !important;
+transition: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+body::before,
+.view.active,
+.poster-card,
+.btn-gold::after,
+.solis-skeleton,
+.solis-eq i {
+animation: none !important;
+transition: none !important;
+}
+}
+html[data-motion="off"] .btn-gold::after { display: none; }
+
