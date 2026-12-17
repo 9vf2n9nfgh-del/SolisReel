@@ -343,8 +343,9 @@ mainHandler.post {
         isBufferingState = true
         fileActive = true
         runCatching {
-            if (!lastLoadedUa.isNullOrBlank()) {
-                mpv.setPropertyString("user-agent", lastLoadedUa)
+            val ua = lastLoadedUa
+            if (!ua.isNullOrBlank()) {
+                mpv.setPropertyString("user-agent", ua)
             }
             if (lastLoadedHeaders.isNotEmpty()) {
                 val nodes: Array<MPVNode> = lastLoadedHeaders.entries
@@ -415,14 +416,13 @@ mainHandler.post {
             } else {
                 mpv.setPropertyNode("http-header-fields", MPVNode.ArrayNode(emptyArray()))
             }
-            if (holder.surface?.isValid == true) {
-               
             val startStr = if (startPositionMs > 1_000L) {
                 String.format(Locale.US, "%.1f", startPositionMs / 1000.0)
             } else {
                 "none"
             }
-            mpv.setPropertyString("start", startStr) 
+            mpv.setPropertyString("start", startStr)
+            if (holder.surface?.isValid == true) {
                 mpv.command("loadfile", url, "replace")
                 mpv.setPropertyBoolean("pause", false)
             } else {
@@ -467,7 +467,7 @@ mainHandler.post {
         lastSeekTargetMs = safeMs
         lastSeekWallMs = System.currentTimeMillis()
         currentPositionMs = safeMs
-        val isIdle = runCatching { mpv.getPropertyBoolean("idle-active") }.getOrDefault(false)
+        val isIdle = runCatching { mpv.getPropertyBoolean("idle-active") }.getOrNull() == true
         if ((isIdle || !fileActive) && lastLoadedUrl.isNotBlank()) {
             reloadCurrentAt(safeMs)
             return
