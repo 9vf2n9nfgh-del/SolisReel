@@ -5978,10 +5978,10 @@ private fun solisReleaseAssetUrl(fileName: String): String {
 private fun solisUpdateMirrorPrefixes(): List<String> {
     val s = "https" + "://"
     return listOf(
-        s + listOf("ghfast", "top").joinToString(".") + "/",
         s + listOf("gh-proxy", "com").joinToString(".") + "/",
-        s + listOf("hk", "gh-proxy", "com").joinToString(".") + "/",
         s + listOf("gh-proxy", "org").joinToString(".") + "/",
+        s + listOf("hk", "gh-proxy", "com").joinToString(".") + "/",
+        s + listOf("ghfast", "top").joinToString(".") + "/",
         s + listOf("ghproxy", "net").joinToString(".") + "/",
         ""
     )
@@ -6080,16 +6080,18 @@ private fun downloadAndroidUpdateFast(
 
     if (rangeMirrors.isNotEmpty() && totalSize > 2L * 1024L * 1024L) {
         val primaryLabel = rangeMirrors.first().label
-        onProgress(4, "已优选 $primaryLabel，正在 8 路并发高速下载...")
-        val chunkSize = 2L * 1024L * 1024L
+        val concurrency = 4
+        onProgress(4, "已优选 $primaryLabel，正在 ${concurrency} 路并发下载...")
+        val chunkSize = 1L * 1024L * 1024L
         val numChunks = ((totalSize + chunkSize - 1L) / chunkSize).toInt()
         val rafLock = Any()
         val raf = java.io.RandomAccessFile(outFile, "rw")
         raf.setLength(totalSize)
         val doneBytes = java.util.concurrent.atomic.AtomicLong(0L)
         val lastEmitMs = java.util.concurrent.atomic.AtomicLong(0L)
+        val mirrorFails = java.util.concurrent.atomic.AtomicIntegerArray(rangeMirrors.size)
         val startMs = System.currentTimeMillis()
-        val dlPool = java.util.concurrent.Executors.newFixedThreadPool(8)
+        val dlPool = java.util.concurrent.Executors.newFixedThreadPool(concurrency)
         var multiOk = true
         try {
             val tasks = (0 until numChunks).map { idx ->
@@ -6097,14 +6099,18 @@ private fun downloadAndroidUpdateFast(
                     val start = idx.toLong() * chunkSize
                     val end = minOf(totalSize - 1L, start + chunkSize - 1L)
                     val expected = (end - start + 1L).toInt()
-                    for (attempt in 0 until 4) {
-                        val m = rangeMirrors[(idx + attempt) % rangeMirrors.size]
+                    for (attempt in 0 until 6) {
+                        val mIdx = (0 until rangeMirrors.size).minByOrNull { i ->
+                            mirrorFails.get(i) * 100 + ((i + idx + attempt) % rangeMirrors.size)
+                        } ?: ((idx + attempt) % rangeMirrors.size)
+                        val m = rangeMirrors[mIdx]
                         var added = 0L
+                        val chunkStartMs = System.currentTimeMillis()
                         val ok = runCatching {
                             val conn = (java.net.URL(m.url).openConnection() as java.net.HttpURLConnection).apply {
                                 requestMethod = "GET"
-                                connectTimeout = 12_000
-                                readTimeout = 35_000
+                                connectTimeout = 7_000
+                                readTimeout = 10_000
                                 instanceFollowRedirects = true
                                 setRequestProperty("User-Agent", "SolisReel-Android-Updater")
                                 setRequestProperty("Range", "bytes=$start-$end")
@@ -6119,8 +6125,11 @@ private fun downloadAndroidUpdateFast(
                                         if (n <= 0) break
                                         bos.write(buf, 0, n)
                                         added += n
-                                        val totDone = doneBytes.addAndGet(n.toLong())
                                         val now = System.currentTimeMillis()
+                                        if (now - chunkStartMs > 22_000L && added < expected) {
+                                            return@runCatching false
+                                        }
+                                        val totDone = doneBytes.addAndGet(n.toLong())
                                         val prev = lastEmitMs.get()
                                         if (now - prev >= 300L && lastEmitMs.compareAndSet(prev, now)) {
                                             val pct = ((totDone * 100L) / totalSize).toInt().coerceIn(4, 99)
@@ -6128,7 +6137,7 @@ private fun downloadAndroidUpdateFast(
                                             val mbTot = String.format(java.util.Locale.US, "%.1f", totalSize / (1024.0 * 1024.0))
                                             val secs = ((now - startMs) / 1000.0).coerceAtLeast(0.2)
                                             val speed = String.format(java.util.Locale.US, "%.1f", (totDone / (1024.0 * 1024.0)) / secs)
-                                            onProgress(pct, "8路高速下载 $mbDone / $mbTot MB · $speed MB/s ($primaryLabel)")
+                                            onProgress(pct, "${concurrency}路高速下载 $mbDone / $mbTot MB · $speed MB/s (${m.label})")
                                         }
                                     }
                                 }
@@ -6144,6 +6153,7 @@ private fun downloadAndroidUpdateFast(
                             }
                         }.getOrDefault(false)
                         if (ok) return@submit true
+                        mirrorFails.incrementAndGet(mIdx)
                         doneBytes.addAndGet(-added)
                     }
                     false
