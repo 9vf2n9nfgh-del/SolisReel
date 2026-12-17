@@ -2,13 +2,20 @@ name: Build Android Car APK (arm64 + armv7)
 
 on:
   push:
-    branches: [main]
-    paths:
-      - 'crates/solis-core/**'
-      - 'crates/solis-android-jni/**'
-      - 'apps/android/**'
-      - '.github/workflows/build-car.yml'
+    tags:
+      - 'v*'
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: '是否推送正式更新到 latest（默认关闭，仅生成 Actions 测试包）'
+        type: boolean
+        required: false
+        default: false
+      release_notes:
+        description: '可选：自定义本次中文更新公告（留空则自动汇总近期中文提交记录）'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -113,9 +120,11 @@ jobs:
             dist-car/*.apk
 
       - name: Publish rolling latest release (Car)
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
           set -euo pipefail
           git fetch --depth=16 origin "$GITHUB_SHA" >/dev/null 2>&1 || true
@@ -146,7 +155,9 @@ jobs:
                   items.append(entry)
               if len(items) >= 6:
                   break
-          notes = "\n".join(items) if items else "✨ 曜影车机版：强制横屏宽屏大触控热区、局域网扫码推源与方向盘媒体键支持。"
+          import os
+          custom_notes = os.environ.get("RELEASE_NOTES", "").strip()
+          notes = custom_notes if custom_notes else ("\n".join(items) if items else "✨ 曜影车机版：强制横屏宽屏大触控热区、局域网扫码推源与方向盘媒体键支持。")
           data = {
               "version": "0.1.${{ github.run_number }}",
               "version_code": int("${{ github.run_number }}"),
