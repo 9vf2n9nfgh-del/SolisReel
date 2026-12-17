@@ -6376,10 +6376,11 @@ private fun fetchAndroidUpdateManifest(): JSONObject {
         isTv -> "tv-version.json"
         else -> "android-version.json"
     }
+    val isArmv7 = abiTag.contains("armeabi-v7a")
     val defaultApk = when {
-        isCar -> "SolisReel-Car-arm64-v8a.apk"
-        isTv -> if (abiTag.contains("armeabi-v7a")) "SolisReel-TV-armeabi-v7a.apk" else "SolisReel-TV-arm64-v8a.apk"
-        else -> "SolisReel-Android-arm64-v8a.apk"
+        isCar -> if (isArmv7) "SolisReel-Car-armeabi-v7a.apk" else "SolisReel-Car-arm64-v8a.apk"
+        isTv -> if (isArmv7) "SolisReel-TV-armeabi-v7a.apk" else "SolisReel-TV-arm64-v8a.apk"
+        else -> if (isArmv7) "SolisReel-Android-armeabi-v7a.apk" else "SolisReel-Android-arm64-v8a.apk"
     }
     val rawManifest = solisReleaseAssetUrl(manifestFile) + "?_t=" + System.currentTimeMillis()
     var lastErr: Throwable? = null
@@ -6403,10 +6404,11 @@ private fun fetchAndroidUpdateManifest(): JSONObject {
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             conn.disconnect()
             val obj = JSONObject(body)
-            val abiSpecificUrl = if (isTv) {
-                if (abiTag.contains("armeabi-v7a")) obj.optString("download_url_armv7").trim()
-                else obj.optString("download_url_arm64").trim()
-            } else ""
+            val abiSpecificUrl = if (isArmv7) {
+                obj.optString("download_url_armv7").trim()
+            } else {
+                obj.optString("download_url_arm64").trim()
+            }
             val rawDl = abiSpecificUrl.ifBlank { obj.optString("download_url").trim() }.ifBlank { solisReleaseAssetUrl(defaultApk) }
             obj.put("download_url", if (prefix.isNotEmpty()) (prefix + rawDl) else rawDl)
             return obj
