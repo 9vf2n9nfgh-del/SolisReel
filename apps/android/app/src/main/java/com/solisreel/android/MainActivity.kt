@@ -3929,7 +3929,7 @@ fun Media3PlayerOverlay(
     var mpvAudioTracks by remember(session.directUrl, session.currentIndex, reloadNonce, playerEngine) { mutableStateOf<List<MpvTrackInfo>>(emptyList()) }
     var mpvSubTracks by remember(session.directUrl, session.currentIndex, reloadNonce, playerEngine) { mutableStateOf<List<MpvTrackInfo>>(emptyList()) }
     var selectedMpvSubId by remember(session.directUrl, session.currentIndex, reloadNonce, playerEngine) { mutableStateOf<Int?>(null) }
-
+    var pendingRefreshResumeMs by remember { mutableStateOf<Long?>(null) }
     fun engineIsPlaying(): Boolean = if (useMpv) (mpvViewRef?.isPlayingState ?: isPlaying) else exoPlayer.isPlaying
     fun engineCurrentPosMs(): Long = if (useMpv) (mpvViewRef?.currentPositionMs ?: currentPosMs) else exoPlayer.currentPosition.coerceAtLeast(0L)
     fun engineDurationMs(): Long = if (useMpv) (mpvViewRef?.durationMs ?: durationMs) else exoPlayer.duration.coerceAtLeast(0L)
@@ -4011,7 +4011,7 @@ fun Media3PlayerOverlay(
         }
     }
 
-    var introAppliedForEp by remember(session.currentIndex, session.directUrl) { mutableStateOf(false) }; var autoRecoverCount by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableIntStateOf(0) }; var lastRecoverPosMs by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableStateOf(-1L) }; var lastRecoverResetPosMs by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableStateOf(0L) }; var pendingRefreshResumeMs by remember { mutableStateOf<Long?>(null) }; var resumeAppliedForEp by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableStateOf(false) }; var lastSaveWallMs by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableStateOf(0L) }
+    var introAppliedForEp by remember(session.currentIndex, session.directUrl) { mutableStateOf(false) }; var autoRecoverCount by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableIntStateOf(0) }; var lastRecoverPosMs by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableStateOf(-1L) }; var lastRecoverResetPosMs by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableStateOf(0L) }; var resumeAppliedForEp by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableStateOf(false) }; var lastSaveWallMs by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableStateOf(0L) }
     var outroTriggeredForEp by remember(session.currentIndex, session.directUrl) { mutableStateOf(false) }
 
     LaunchedEffect(exoPlayer, session.currentIndex, session.directUrl, playerEngine) {
