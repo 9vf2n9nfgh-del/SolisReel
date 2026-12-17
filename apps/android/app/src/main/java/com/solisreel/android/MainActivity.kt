@@ -2906,6 +2906,8 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
             Text("保存外观设置")
         }
                 HorizontalDivider()
+        MobilePlayerSettingsCard()
+                HorizontalDivider()
         Text("第三方下载软件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text("配置后，在播放界面点击「下载」将直接调用手机上的下载软件（如 ADM / 1DM / 迅雷 / Aria2 等）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         var extDownloaders by remember { mutableStateOf(PlayerPrefs.listExternalDownloaders(context)) }
@@ -3945,13 +3947,18 @@ fun Media3PlayerOverlay(
             .setMediaCodecSelector(codecSelector)
         ExoPlayer.Builder(context, renderersFactory).setLoadControl(loadControl).build()
     }
-    var playerEngine by remember { mutableStateOf(PlayerPrefs.getPlayerEngine(context)) }
+    val preferredEngineMode = remember { PlayerPrefs.getPlayerEngine(context) }
+    val isLikelyDolbyVision = remember(session.title, session.routeName, session.currentIndex, resolvedUrl) { val hint = "${session.title} ${session.episodes.getOrNull(session.currentIndex)?.name.orEmpty()} ${session.routeName} ${resolvedUrl.orEmpty()}".lowercase(); hint.contains("dolby") || hint.contains("dovi") || hint.contains("杜比") || Regex("(^|[^a-z0-9])dv([^a-z0-9]|$)").containsMatchIn(hint) }
+    var playerEngine by remember(session.directUrl, session.currentIndex) { mutableStateOf(if (preferredEngineMode == "auto") { if (isLikelyDolbyVision) "mpv" else "exo" } else preferredEngineMode) }
+    var autoFallbackUsedForEp by remember(session.directUrl, session.currentIndex) { mutableStateOf(false) }
     val useMpv = playerEngine == "mpv"
-    var mpvViewRef by remember { mutableStateOf<SolisMpvView?>(null) }; val isLikelyDolbyVision = remember(session.title, session.routeName, session.currentIndex, resolvedUrl) { val hint = "${session.title} ${session.episodes.getOrNull(session.currentIndex)?.name.orEmpty()} ${session.routeName} ${resolvedUrl.orEmpty()}".lowercase(); hint.contains("dolby") || hint.contains("dovi") || hint.contains("杜比") || Regex("(^|[^a-z0-9])dv([^a-z0-9]|$)").containsMatchIn(hint) }
+    var mpvViewRef by remember { mutableStateOf<SolisMpvView?>(null) }
     var mpvPendingUrl by remember { mutableStateOf("") }
     var mpvPendingUa by remember { mutableStateOf("") }
     var mpvPendingHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var mpvLoadNonce by remember { mutableIntStateOf(0) }
+    var mpvPendingStartMs by remember { mutableStateOf(0L) }
+    var mpvSoftwareDecode by remember { mutableStateOf(false) }
     var mpvReadyForProgress by remember(session.directUrl, session.currentIndex, reloadNonce, playerEngine) { mutableStateOf(false) }
     var mpvVideoCodec by remember(session.directUrl, session.currentIndex, reloadNonce, playerEngine) { mutableStateOf("") }
     var mpvAudioCodec by remember(session.directUrl, session.currentIndex, reloadNonce, playerEngine) { mutableStateOf("") }
@@ -4003,7 +4010,7 @@ fun Media3PlayerOverlay(
             exoPlayer.clearMediaItems()
         }
         playerEngine = targetEngine
-        PlayerPrefs.setPlayerEngine(context, targetEngine)
+        if (preferredEngineMode != "auto") PlayerPrefs.setPlayerEngine(context, targetEngine)
         reloadNonce += 1
         Toast.makeText(
             context,
@@ -4245,7 +4252,7 @@ fun Media3PlayerOverlay(
         }
         val routeLowerForUc = session.routeName.lowercase()
         val isUcRouteHint = routeLowerForUc.contains("uc") || routeLowerForUc.contains("优视") || routeLowerForUc.contains("优汐")
-        if (!session.isLive && finalUrl.contains("127.0.0.1:") && finalUrl.contains("/proxy?") && (isUcRouteHint || finalUrl.lowercase().contains("do=uc"))) {
+        val isQuarkOrCloudProxy = routeLowerForUc.contains("夸克") || routeLowerForUc.contains("quark") || finalUrl.lowercase().contains("do=quark"); if (!session.isLive && finalUrl.contains("127.0.0.1:") && finalUrl.contains("/proxy?") && (isUcRouteHint || isQuarkOrCloudProxy || finalUrl.lowercase().contains("do=uc"))) {
             val unwrappedRedirect = withContext(Dispatchers.IO) { AndroidSpiderBridge.tryUnwrapLocalProxyRedirect(finalUrl) }
             if (unwrappedRedirect != null) {
                 proxyDirectUrl = unwrappedRedirect.first
