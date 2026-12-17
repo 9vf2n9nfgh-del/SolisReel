@@ -68,7 +68,10 @@ class SolisMpvView @JvmOverloads constructor(
         private set
     @Volatile var audioCodecName: String = ""
         private set
+    @Volatile var isSoftwareDecode: Boolean = false
+        private set
 
+    private var userPaused: Boolean = false
     private var pendingSpeed: Float = 1.0f
     private var pendingVolumePercent: Float = 100f
     private var pendingResizeMode: Int = 0
@@ -167,6 +170,9 @@ class SolisMpvView @JvmOverloads constructor(
                 }
                 MPV.mpvEvent.MPV_EVENT_FILE_LOADED,
                 MPV.mpvEvent.MPV_EVENT_PLAYBACK_RESTART -> {
+                    if (eventId == MPV.mpvEvent.MPV_EVENT_FILE_LOADED && !userPaused) {
+                        runCatching { mpv.setPropertyBoolean("pause", false) }
+                    }
                     isBufferingState = false
                     val paused = runCatching { mpv.getPropertyBoolean("pause") }.getOrNull() ?: false
                     isPlayingState = !paused
@@ -243,16 +249,17 @@ class SolisMpvView @JvmOverloads constructor(
 
     override fun initOptions() {
         setVo("gpu-next")
-        mpv.setOptionString("vo", "gpu-next")
         mpv.setOptionString("gpu-context", "android")
         mpv.setOptionString("opengl-es", "yes")
-        mpv.setOptionString("hwdec", "mediacodec-copy")
+        mpv.setOptionString("profile", "fast")
+        mpv.setOptionString("vd-lavc-threads", "0")
+        mpv.setOptionString("hwdec", "mediacodec,mediacodec-copy")
         mpv.setOptionString("hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1")
         mpv.setOptionString("ao", "audiotrack,opensles")
         mpv.setOptionString("tone-mapping", "auto")
         mpv.setOptionString("hdr-compute-peak", "yes")
-        mpv.setOptionString("target-colorspace-hint", "yes")
-        mpv.setOptionString("keep-open", "yes")
+        mpv.setOptionString("force-seekable", "yes")
+        mpv.setOptionString("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5")
         mpv.setOptionString("cache", "yes")
         mpv.setOptionString("demuxer-max-bytes", "64MiB")
         mpv.setOptionString("demuxer-max-back-bytes", "32MiB")
@@ -281,11 +288,18 @@ class SolisMpvView @JvmOverloads constructor(
         mpv.observeProperty("audio-codec-name", MPV.mpvFormat.MPV_FORMAT_STRING)
     }
 
-    fun loadMediaIfChanged(nonce: Int, url: String, userAgent: String?, headers: Map<String, String>) {
+    fun loadMediaIfChanged(
+        nonce: Int,
+        url: String,
+        userAgent: String?,
+        headers: Map<String, String>,
+        preferSoftwareForDv: Boolean = false
+    ) {
         if (destroyed || !initialized || url.isBlank()) return
         if (nonce == lastLoadedNonce) return
         lastLoadedNonce = nonce
         endHandledForCurrentFile = false
+        userPaused = false
         currentPositionMs = 0L
         durationMs = 0L
         videoWidth = 0
@@ -294,6 +308,8 @@ class SolisMpvView @JvmOverloads constructor(
         audioCodecName = ""
         isBufferingState = true
         runCatching {
+            isSoftwareDecode = preferSoftwareForDv
+            mpv.setPropertyString("hwdec", if (preferSoftwareForDv) "no" else "mediacodec,mediacodec-copy")
             if (!userAgent.isNullOrBlank()) {
                 mpv.setPropertyString("user-agent", userAgent)
             }
@@ -320,12 +336,14 @@ class SolisMpvView @JvmOverloads constructor(
 
     fun play() {
         if (!initialized || destroyed) return
+        userPaused = false
         runCatching { mpv.setPropertyBoolean("pause", false) }
         isPlayingState = true
     }
 
     fun pause() {
         if (!initialized || destroyed) return
+        userPaused = true
         runCatching { mpv.setPropertyBoolean("pause", true) }
         isPlayingState = false
     }
@@ -340,8 +358,18 @@ class SolisMpvView @JvmOverloads constructor(
     fun seekTo(positionMs: Long) {
         if (!initialized || destroyed) return
         val sec = (positionMs.coerceAtLeast(0L) / 1000.0)
-        runCatching { mpv.command("seek", sec.toString(), "absolute") }
+        runCatching { mpv.command("seek", sec.toString(), "absolute+keyframes") }
         currentPositionMs = positionMs.coerceAtLeast(0L)
+    }
+
+    fun toggleSoftwareDecode(): Boolean {
+        isSoftwareDecode = !isSoftwareDecode
+        if (initialized && !destroyed) {
+            runCatching {
+                mpv.setPropertyString("hwdec", if (isSoftwareDecode) "no" else "mediacodec,mediacodec-copy")
+            }
+        }
+        return isSoftwareDecode
     }
 
     fun setSpeed(speed: Float) {
