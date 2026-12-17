@@ -476,7 +476,8 @@ class MainActivity : AppCompatActivity() {
 val mobilePrefs = remember { getSharedPreferences("solis_mobile_prefs", Context.MODE_PRIVATE) }
 var themeName by remember { mutableStateOf(mobilePrefs.getString("theme_name", "dark") ?: "dark") }
 var fontScale by remember { mutableFloatStateOf(mobilePrefs.getFloat("font_scale", 1.0f).coerceIn(0.85f, 1.4f)) }
-var posterColumns by remember { mutableIntStateOf(mobilePrefs.getInt("poster_columns", 3).coerceIn(2, 5)) }
+val defaultCols = if (TvMode.isCarFlavor) 5 else 3
+            var posterColumns by remember { mutableIntStateOf(mobilePrefs.getInt("poster_columns", defaultCols).coerceIn(2, 6)) }
             var showSafeRecovery by remember { mutableStateOf(solisSafeBootMode) }; LaunchedEffect(showSafeRecovery) { if (showSafeRecovery || initialized) return@LaunchedEffect
                 try {
                     val storePath = File(filesDir, "solis_store.json").absolutePath
@@ -512,7 +513,7 @@ var posterColumns by remember { mutableIntStateOf(mobilePrefs.getInt("poster_col
                     if (settingsObj != null) {
                         if (!mobilePrefs.contains("theme_name")) themeName = settingsObj.optString("theme", "dark").ifBlank { "dark" }
                         if (!mobilePrefs.contains("font_scale")) fontScale = settingsObj.optDouble("fontScale", 1.0).toFloat().coerceIn(0.85f, 1.4f)
-                        if (!mobilePrefs.contains("poster_columns")) posterColumns = settingsObj.optInt("posterColumns", 3).coerceIn(2, 5)
+                        if (!mobilePrefs.contains("poster_columns")) posterColumns = settingsObj.optInt("posterColumns", 3).coerceIn(2, 6)
                     }
                     initialized = true
                 } catch (e: Throwable) {
@@ -558,7 +559,7 @@ var posterColumns by remember { mutableIntStateOf(mobilePrefs.getInt("poster_col
                                 posterColumns = posterColumns,
 onThemeChange = { themeName = it; getSharedPreferences("solis_mobile_prefs", Context.MODE_PRIVATE).edit().putString("theme_name", it).apply() },
 onFontScaleChange = { val v = it.coerceIn(0.85f, 1.4f); fontScale = v; getSharedPreferences("solis_mobile_prefs", Context.MODE_PRIVATE).edit().putFloat("font_scale", v).apply() },
-onPosterColumnsChange = { val v = it.coerceIn(2, 5); posterColumns = v; getSharedPreferences("solis_mobile_prefs", Context.MODE_PRIVATE).edit().putInt("poster_columns", v).apply() }
+onPosterColumnsChange = { val v = it.coerceIn(2, 6); posterColumns = v; getSharedPreferences("solis_mobile_prefs", Context.MODE_PRIVATE).edit().putInt("poster_columns", v).apply() }
                             )
                         }
                     }
@@ -777,7 +778,7 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                 }
             },
             bottomBar = {
-                val isTvNav = remember { TvMode.isTv(context) }
+                val isTvNav = remember { TvMode.isWideRailLayout(context) }
                 if (!isTvNav) Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -851,7 +852,7 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                 }
             }
         ) { innerPadding ->
-            val isTvLayout = remember { TvMode.isTv(context) }
+            val isTvLayout = remember { TvMode.isWideRailLayout(context) }
             var showTvQrPushDialog by remember { mutableStateOf(false) }
             val tvAppVer = remember {
                 runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }.getOrDefault("0.1")
@@ -894,6 +895,7 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                         else -> "settings"
                     }
                     TvSideRail(
+                        isCarMode = TvMode.isCar(context),
                         currentRoute = tvRoute,
                         onSelectRoute = { r ->
                             selectedTab = when (r) {
@@ -2843,7 +2845,7 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
 
         Text("封面网格列数: $posterColumns 列")
         FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(2, 3, 4, 5).forEach { cols ->
+            listOf(2, 3, 4, 5, 6).forEach { cols ->
                 FilterChip(
                     selected = posterColumns == cols,
                     onClick = { onPosterColumnsChange(cols) },
@@ -4209,6 +4211,37 @@ fun Media3PlayerOverlay(
             .fillMaxSize()
             .background(Color.Black)
             .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown) {
+                    when (ev.key) {
+                        Key.MediaPlayPause -> {
+                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            showControls = true
+                            return@onPreviewKeyEvent true
+                        }
+                        Key.MediaPlay -> {
+                            exoPlayer.play()
+                            showControls = true
+                            return@onPreviewKeyEvent true
+                        }
+                        Key.MediaPause -> {
+                            exoPlayer.pause()
+                            showControls = true
+                            return@onPreviewKeyEvent true
+                        }
+                        Key.MediaNext -> {
+                            if (!session.isLive && session.currentIndex + 1 < session.episodes.size) {
+                                onSwitchEpisode(session.currentIndex + 1)
+                            }
+                            return@onPreviewKeyEvent true
+                        }
+                        Key.MediaPrevious -> {
+                            if (!session.isLive && session.currentIndex > 0) {
+                                onSwitchEpisode(session.currentIndex - 1)
+                            }
+                            return@onPreviewKeyEvent true
+                        }
+                    }
+                }
                 if (!tvPlayerMode || ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val hasOverlay = showEpisodePicker || showSettingsSheet || showSleepDialog || activeBottomPanel.isNotEmpty()
                 when (ev.key) {
@@ -6336,12 +6369,17 @@ private fun isSolisVersionNewer(currentVer: String, currentCode: Long, remoteVer
 
 private fun fetchAndroidUpdateManifest(): JSONObject {
     val isTv = BuildConfig.IS_TV_FLAVOR
+    val isCar = BuildConfig.IS_CAR_FLAVOR
     val abiTag = BuildConfig.SOLIS_ABI_TAG
-    val manifestFile = if (isTv) "tv-version.json" else "android-version.json"
-    val defaultApk = if (isTv) {
-        if (abiTag.contains("armeabi-v7a")) "SolisReel-TV-armeabi-v7a.apk" else "SolisReel-TV-arm64-v8a.apk"
-    } else {
-        "SolisReel-Android-arm64-v8a.apk"
+    val manifestFile = when {
+        isCar -> "car-version.json"
+        isTv -> "tv-version.json"
+        else -> "android-version.json"
+    }
+    val defaultApk = when {
+        isCar -> "SolisReel-Car-arm64-v8a.apk"
+        isTv -> if (abiTag.contains("armeabi-v7a")) "SolisReel-TV-armeabi-v7a.apk" else "SolisReel-TV-arm64-v8a.apk"
+        else -> "SolisReel-Android-arm64-v8a.apk"
     }
     val rawManifest = solisReleaseAssetUrl(manifestFile) + "?_t=" + System.currentTimeMillis()
     var lastErr: Throwable? = null
@@ -6355,7 +6393,7 @@ private fun fetchAndroidUpdateManifest(): JSONObject {
                 useCaches = false
                 setRequestProperty("Cache-Control", "no-cache")
                 setRequestProperty("Pragma", "no-cache")
-                setRequestProperty("User-Agent", if (isTv) "SolisReel-TV-Updater" else "SolisReel-Android-Updater")
+                setRequestProperty("User-Agent", when { isCar -> "SolisReel-Car-Updater"; isTv -> "SolisReel-TV-Updater"; else -> "SolisReel-Android-Updater" })
             }
             val code = conn.responseCode
             if (code !in 200..299) {
