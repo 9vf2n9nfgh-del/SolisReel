@@ -465,7 +465,16 @@ impl RuntimeHost {
                 on_progress(70, "正在安装 dex2jar...");
                 let dex2jar_dir = jvm_dir.join("dex2jar");
                 let dex2jar_zip = jvm_dir.join("_dex2jar.zip");
-                match install_dex2jar(client, &dex2jar_zip, &dex2jar_dir).await {
+                let dex2jar_res = match tokio::time::timeout(
+                    Duration::from_secs(45),
+                    install_dex2jar(client, &dex2jar_zip, &dex2jar_dir, &mut on_progress),
+                )
+                .await
+                {
+                    Ok(res) => res,
+                    Err(_) => Err(anyhow!("dex2jar 下载/解压超过 45 秒已自动跳过")),
+                };
+                match dex2jar_res {
                     Ok(()) => {
                         self.logs.push(
                             "info",
@@ -475,6 +484,7 @@ impl RuntimeHost {
                     }
                     Err(err) => {
                         let _ = tokio::fs::remove_file(&dex2jar_zip).await;
+                        on_progress(84, "dex2jar 网络较慢已跳过，继续安装加固壳支持...");
                         self.logs.push(
                             "warn",
                             "runtime_installer",
@@ -827,17 +837,50 @@ async fn resolve_tuna_jre17_url(client: &reqwest::Client) -> Option<String> {
     best
 }
 
-async fn install_dex2jar(
+async fn install_dex2jar<F>(
     client: &reqwest::Client,
     zip_path: &Path,
     dest_dir: &Path,
-) -> Result<()> {
+    on_progress: &mut F,
+) -> Result<()>
+where
+    F: FnMut(u8, &str),
+{
+    if find_file_recursive(dest_dir, "d2j-dex2jar.bat").is_some() {
+        on_progress(83, "dex2jar 已就绪，继续安装...");
+        return Ok(());
+    }
     let dex2jar_urls = vec![
         "https://gh-proxy.com/https://github.com/pxb1988/dex2jar/releases/download/v2.4/dex-tools-v2.4.zip".to_string(),
-        "https://ghfast.top/https://github.com/pxb1988/dex2jar/releases/download/v2.4/dex-tools-v2.4.zip".to_string(),
+        "https://gh-proxy.org/https://github.com/pxb1988/dex2jar/releases/download/v2.4/dex-tools-v2.4.zip".to_string(),
         "https://github.com/pxb1988/dex2jar/releases/download/v2.4/dex-tools-v2.4.zip".to_string(),
     ];
-    download_with_mirrors_progress(client, &dex2jar_urls, zip_path, |_, _| {}).await?;
+    download_with_mirrors_progress(client, &dex2jar_urls, zip_path, |dl, total| {
+        let dl_mb = dl as f64 / (1024.0 * 1024.0);
+        if total > 0 {
+            let ratio = (dl as f64 / total as f64).min(1.0);
+            let pct = (ratio * 100.0).round() as u8;
+            let overall = 70 + (ratio * 12.0).round() as u8;
+            let total_mb = total as f64 / (1024.0 * 1024.0);
+            on_progress(
+                overall.min(82),
+                &format!("下载 dex2jar {pct}% ({dl_mb:.1}/{total_mb:.1} MB)"),
+            );
+        } else {
+            on_progress(75, &format!("下载 dex2jar ({dl_mb:.1} MB)"));
+        }
+    })
+    .await?;
+    let mut magic = [0u8; 4];
+    let valid_zip = std::fs::File::open(zip_path)
+        .and_then(|mut f| std::io::Read::read(&mut f, &mut magic))
+        .map(|n| n >= 2 && &magic[..2] == b"PK")
+        .unwrap_or(false);
+    if !valid_zip {
+        let _ = tokio::fs::remove_file(zip_path).await;
+        return Err(anyhow!("dex2jar 下载文件无效（非 ZIP 压缩包）"));
+    }
+    on_progress(83, "正在解压 dex2jar...");
     if dest_dir.exists() {
         let _ = tokio::fs::remove_dir_all(dest_dir).await;
     }
