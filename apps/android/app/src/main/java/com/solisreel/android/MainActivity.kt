@@ -26,6 +26,17 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.material.icons.filled.*
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Switch
@@ -809,12 +820,30 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                         ) {
                             navItems.forEachIndexed { index, (label, icon) ->
                                 val selected = selectedTab == index
-                                val pillModifier = if (selected) {
+                                val motionOn = SolisMotionPrefs.enabled
+                                val pillAlpha by animateFloatAsState(
+                                    targetValue = if (selected) 1f else 0f,
+                                    animationSpec = if (motionOn) tween(240) else tween(0),
+                                    label = "nav_pill_alpha"
+                                )
+                                val iconScale by animateFloatAsState(
+                                    targetValue = if (selected && motionOn) 1.15f else 1.0f,
+                                    animationSpec = if (motionOn) {
+                                        spring(
+                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                            stiffness = Spring.StiffnessMedium
+                                        )
+                                    } else {
+                                        tween(0)
+                                    },
+                                    label = "nav_icon_scale"
+                                )
+                                val pillModifier = if (pillAlpha > 0.01f) {
                                     Modifier.background(
                                         brush = Brush.horizontalGradient(
                                             listOf(
-                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-                                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.22f * pillAlpha),
+                                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f * pillAlpha)
                                             )
                                         ),
                                         shape = RoundedCornerShape(20.dp)
@@ -835,7 +864,7 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                                         imageVector = icon,
                                         contentDescription = label,
                                         tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(20.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale }
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
@@ -1848,7 +1877,7 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
 
         if (loading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+                SolisPosterShimmerGrid(columns = posterColumns)
             }
         } else if (vodItems.isEmpty() && homeError != null) { Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) { val displayErr = homeError?.let { if (it.contains("JSONArray.length()") || it.contains("NullPointerException")) "该线路上游接口返回数据异常（空列表），请点击重试或切换其他线路" else it } ?: "加载失败"; Text(displayErr, color = MaterialTheme.colorScheme.error); Button(onClick = { loadHome(selectedSourceKey) }) { Text("重试") } } } } else if (vodItems.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -4919,7 +4948,7 @@ if (showDownloaderPickerDialog) {
     )
 }
             // 3. 顶部悬浮条（左：返回 + 标题/副标题；右上角：睡眠定时 + 选集，纯图标无文字）
-            if (showControls && !isLocked) {
+            androidx.compose.animation.AnimatedVisibility(visible = showControls && !isLocked, modifier = Modifier, enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 2 }, exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 2 }) {
                 val mainTitle = session.title.substringBefore(" - ")
                 val subTitle = listOfNotNull(
                     session.title.substringAfter(" - ", "").takeIf { it.isNotBlank() },
@@ -4927,7 +4956,7 @@ if (showDownloaderPickerDialog) {
                 ).joinToString(" · ")
                 Row(
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
+                        
                         .fillMaxWidth()
                         .background(
                             androidx.compose.ui.graphics.Brush.verticalGradient(
@@ -4990,7 +5019,7 @@ if (showDownloaderPickerDialog) {
             }
 
             // 4. 画面正中悬浮播放控制（上一集 / 播放暂停 / 下一集）
-            if (showControls && !isLocked && !resolving && playErrorMsg == null) {
+            androidx.compose.animation.AnimatedVisibility(visible = showControls && !isLocked && !resolving && playErrorMsg == null, modifier = Modifier.align(Alignment.Center), enter = fadeIn(tween(220)) + scaleIn(initialScale = 0.88f, animationSpec = tween(220)), exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.92f, animationSpec = tween(180))) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -5040,10 +5069,10 @@ if (showDownloaderPickerDialog) {
             }
 
             // 5. 底部悬浮渐隐控制栏（进度条 + 12 个纯图标按钮，从左往右无文字）
-            if (showControls && !isLocked) {
+            androidx.compose.animation.AnimatedVisibility(visible = showControls && !isLocked, modifier = Modifier.align(Alignment.BottomCenter), enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 2 }, exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 2 }) {
                 Column(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
+                        
                         .fillMaxWidth()
                         .background(
                             androidx.compose.ui.graphics.Brush.verticalGradient(

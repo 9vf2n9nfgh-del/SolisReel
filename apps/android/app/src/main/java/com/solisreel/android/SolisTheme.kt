@@ -2,21 +2,40 @@ package com.solisreel.android
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
 import java.io.File
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -372,18 +391,52 @@ fun SolisGradientCtaButton(
                     listOf(MaterialTheme.colorScheme.primary, accentEnd)
                 )
             )
-            .clickable(interactionSource = interactionSource, indication = LocalIndication.current, onClick = onClick)
-            .padding(horizontal = 24.dp),
+            .clickable(interactionSource = interactionSource, indication = LocalIndication.current, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = text,
-            color = Color.White,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        if (SolisMotionPrefs.enabled) {
+            val shimmerTransition = rememberInfiniteTransition(label = "solis_cta_shimmer")
+            val shimmerProgress by shimmerTransition.animateFloat(
+                initialValue = -0.35f,
+                targetValue = 1.35f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 3600, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "solis_cta_shimmer_progress"
+            )
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val w = size.width
+                val h = size.height
+                val bandWidth = w * 0.28f
+                val startX = w * shimmerProgress - bandWidth
+                val endX = startX + bandWidth
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = 0.24f),
+                            Color.Transparent
+                        ),
+                        start = Offset(startX, 0f),
+                        end = Offset(endX, h)
+                    )
+                )
+            }
+        }
+        Box(
+            modifier = Modifier.padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = text,
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -449,6 +502,38 @@ object SolisBgPrefs {
     }
 }
 
+object SolisMotionPrefs {
+    private const val PREF_NAME = "solis_theme_bg"
+    private const val KEY_MOTION_ENABLED = "motion_enabled"
+    private var loaded = false
+    var enabled by mutableStateOf(true)
+        private set
+
+    fun init(context: Context) {
+        if (!loaded) {
+            loaded = true
+            enabled = context.applicationContext
+                .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_MOTION_ENABLED, true)
+        }
+    }
+
+    fun isEnabled(context: Context): Boolean {
+        init(context)
+        return enabled
+    }
+
+    fun setEnabled(context: Context, value: Boolean) {
+        loaded = true
+        enabled = value
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_MOTION_ENABLED, value)
+            .apply()
+    }
+}
+
 @Composable
 fun SolisAmbientBackdrop(
     theme: SolisThemeSpec,
@@ -456,6 +541,8 @@ fun SolisAmbientBackdrop(
     bgAlpha: Float = 0.76f,
     modifier: Modifier = Modifier
 ) {
+    val ctx = LocalContext.current
+    LaunchedEffect(Unit) { SolisMotionPrefs.init(ctx) }
     val hasCustomBg = !customBgPath.isNullOrBlank() && File(customBgPath).exists()
     Box(
         modifier = modifier
@@ -475,16 +562,54 @@ fun SolisAmbientBackdrop(
                     .background(theme.scheme.background.copy(alpha = bgAlpha.coerceIn(0.42f, 0.94f)))
             )
         } else {
-            val glow1 = theme.previewColor.copy(alpha = 0.20f)
-            val glow2 = theme.accentEnd.copy(alpha = 0.17f)
-            val glow3 = theme.scheme.tertiary.copy(alpha = 0.15f)
+            val motionOn = SolisMotionPrefs.enabled
+            val phase16: Float
+            val phase22: Float
+            if (motionOn) {
+                val infiniteTransition = rememberInfiniteTransition(label = "solis_aurora")
+                val p16 by infiniteTransition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = (2.0 * PI).toFloat(),
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 16000, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart
+                    ),
+                    label = "solis_aurora_16s"
+                )
+                val p22 by infiniteTransition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = (2.0 * PI).toFloat(),
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 22000, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart
+                    ),
+                    label = "solis_aurora_22s"
+                )
+                phase16 = p16
+                phase22 = p22
+            } else {
+                phase16 = 0f
+                phase22 = 0f
+            }
+            val glow1 = theme.previewColor.copy(
+                alpha = if (motionOn) (0.20f + 0.04f * sin(phase16.toDouble()).toFloat()) else 0.20f
+            )
+            val glow2 = theme.accentEnd.copy(
+                alpha = if (motionOn) (0.17f + 0.04f * cos(phase22.toDouble()).toFloat()) else 0.17f
+            )
+            val glow3 = theme.scheme.tertiary.copy(
+                alpha = if (motionOn) (0.15f + 0.03f * sin(phase22.toDouble()).toFloat()) else 0.15f
+            )
 
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
                 val maxDim = size.maxDimension
 
-              val center1 = Offset(x = w * 0.24f, y = h * 0.20f) 
+                val center1 = Offset(
+                    x = w * (0.24f + if (motionOn) 0.07f * cos(phase16.toDouble()).toFloat() else 0f),
+                    y = h * (0.20f + if (motionOn) 0.06f * sin(phase16.toDouble()).toFloat() else 0f)
+                )
                 val radius1 = maxDim * 0.56f
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -496,7 +621,10 @@ fun SolisAmbientBackdrop(
                     center = center1
                 )
 
-               val center2 = Offset(x = w * 0.77f, y = h * 0.41f)
+                val center2 = Offset(
+                    x = w * (0.77f + if (motionOn) 0.08f * sin(phase22.toDouble()).toFloat() else 0f),
+                    y = h * (0.41f + if (motionOn) 0.06f * cos(phase22.toDouble()).toFloat() else 0f)
+                )
                 val radius2 = maxDim * 0.50f
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -507,8 +635,11 @@ fun SolisAmbientBackdrop(
                     radius = radius2,
                     center = center2
                 )
-                
-                val center3 = Offset(x = w * 0.50f, y = h * 0.77f)
+
+                val center3 = Offset(
+                    x = w * (0.50f + if (motionOn) 0.07f * cos((phase16 + phase22).toDouble() * 0.5).toFloat() else 0f),
+                    y = h * (0.77f + if (motionOn) 0.05f * sin((phase22 - phase16).toDouble() * 0.5).toFloat() else 0f)
+                )
                 val radius3 = maxDim * 0.48f
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -521,5 +652,169 @@ fun SolisAmbientBackdrop(
                 )
             }
         }
+    }
+}
+
+@Composable
+fun SolisPosterShimmerGrid(
+    columns: Int,
+    count: Int = 12,
+    modifier: Modifier = Modifier
+) {
+    val motionOn = SolisMotionPrefs.enabled
+    val progress = if (motionOn) {
+        val transition = rememberInfiniteTransition(label = "solis_poster_shimmer")
+        val anim by transition.animateFloat(
+            initialValue = -0.5f,
+            targetValue = 1.5f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "solis_poster_shimmer_progress"
+        )
+        anim
+    } else {
+        0f
+    }
+    val baseColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    val highlightColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(columns.coerceAtLeast(1)),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier.fillMaxSize()
+    ) {
+        items(count) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(0.72f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(baseColor)
+                ) {
+                    if (motionOn) {
+                        Canvas(modifier = Modifier.matchParentSize()) {
+                            val w = size.width
+                            val h = size.height
+                            val band = w * 0.65f
+                            val startX = w * progress - band
+                            drawRect(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(Color.Transparent, highlightColor, Color.Transparent),
+                                    start = Offset(startX, 0f),
+                                    end = Offset(startX + band, h)
+                                )
+                            )
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.84f)
+                        .height(12.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(baseColor)
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.56f)
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(baseColor.copy(alpha = 0.40f))
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SolisAnimatedEqualizer(
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    val motionOn = SolisMotionPrefs.enabled
+    val h1: Float
+    val h2: Float
+    val h3: Float
+    if (motionOn) {
+        val transition = rememberInfiniteTransition(label = "solis_eq")
+        val a1 by transition.animateFloat(
+            initialValue = 0.30f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "solis_eq_1"
+        )
+        val a2 by transition.animateFloat(
+            initialValue = 0.95f,
+            targetValue = 0.25f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 560, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "solis_eq_2"
+        )
+        val a3 by transition.animateFloat(
+            initialValue = 0.40f,
+            targetValue = 0.90f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 490, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "solis_eq_3"
+        )
+        h1 = a1
+        h2 = a2
+        h3 = a3
+    } else {
+        h1 = 0.65f
+        h2 = 0.95f
+        h3 = 0.50f
+    }
+
+    Row(
+        modifier = modifier.height(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        listOf(h1, h2, h3).forEach { ratio ->
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(14.dp * ratio)
+                    .clip(RoundedCornerShape(1.5.dp))
+                    .background(color)
+            )
+        }
+    }
+}
+
+fun Modifier.solisStaggeredEntrance(index: Int): Modifier = composed {
+    if (!SolisMotionPrefs.enabled) return@composed this
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+    val delayMs = minOf(index.coerceAtLeast(0), 10) * 26
+    val progress by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = 320,
+            delayMillis = delayMs,
+            easing = FastOutSlowInEasing
+        ),
+        label = "solis_stagger_$index"
+    )
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val offsetPx = with(density) { 14.dp.toPx() }
+    this.graphicsLayer {
+        alpha = progress
+        translationY = (1f - progress) * offsetPx
     }
 }

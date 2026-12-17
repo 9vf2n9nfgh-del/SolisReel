@@ -24,6 +24,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -122,12 +123,14 @@ fun FavoritesListSection(onQuickSearch: (String) -> Unit) {
 @Composable
 fun MobilePlayerSettingsCard() {
     val context = LocalContext.current
+    LaunchedEffect(Unit) { SolisMotionPrefs.init(context) }
     var playerEngine by remember { mutableStateOf(PlayerPrefs.getPlayerEngine(context)) }
     var defaultSpeed by remember { mutableStateOf(PlayerPrefs.getDefaultSpeed(context)) }
     var resizeMode by remember { mutableStateOf(PlayerPrefs.getResizeMode(context)) }
     var skipIntroSec by remember { mutableStateOf(PlayerPrefs.getSkipIntroSec(context)) }
     var skipOutroSec by remember { mutableStateOf(PlayerPrefs.getSkipOutroSec(context)) }
     var autoNext by remember { mutableStateOf(PlayerPrefs.getAutoNext(context)) }
+    var motionEnabled by remember { mutableStateOf(SolisMotionPrefs.isEnabled(context)) }
     var gesturesEnabled by remember { mutableStateOf(PlayerPrefs.getGesturesEnabled(context)) }
 
     val speedOptions = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
@@ -287,6 +290,31 @@ fun MobilePlayerSettingsCard() {
                     onCheckedChange = { checked ->
                         autoNext = checked
                         PlayerPrefs.setAutoNext(context, checked)
+                    }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "动态特效与动画",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "极光背景、骨架屏、导航弹跳与播放器动效",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = motionEnabled,
+                    onCheckedChange = { checked ->
+                        motionEnabled = checked
+                        SolisMotionPrefs.setEnabled(context, checked)
                     }
                 )
             }
