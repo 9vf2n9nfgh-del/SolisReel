@@ -26,6 +26,7 @@ object PlayerPrefs {
     private const val KEY_SKIP_OUTRO_SEC = "skip_outro_sec"
     private const val KEY_AUTO_NEXT = "auto_next"
     private const val KEY_GESTURES_ENABLED = "gestures_enabled"
+    private const val KEY_PLAYER_ENGINE = "player_engine"
     private const val KEY_FAVORITES = "favorites_json"
     private const val KEY_LAST_SOURCE_KEY = "last_source_key"
     private const val KEY_WATCH_HISTORY = "watch_history_json"
@@ -76,6 +77,15 @@ object PlayerPrefs {
 
     fun setGesturesEnabled(ctx: Context, enabled: Boolean) {
         prefs(ctx).edit().putBoolean(KEY_GESTURES_ENABLED, enabled).apply()
+    }
+
+    // "exo" (ExoPlayer 轻量硬解) or "mpv" (libmpv 杜比视界/HDR/强兼容)
+    fun getPlayerEngine(ctx: Context): String =
+        prefs(ctx).getString(KEY_PLAYER_ENGINE, "exo")?.takeIf { it == "exo" || it == "mpv" } ?: "exo"
+
+    fun setPlayerEngine(ctx: Context, engine: String) {
+        val safe = if (engine == "mpv") "mpv" else "exo"
+        prefs(ctx).edit().putString(KEY_PLAYER_ENGINE, safe).apply()
     }
 
         fun getLastSourceKey(ctx: Context): String =
