@@ -6752,7 +6752,10 @@ function updateMusicVisualFromTelemetry(t) {
     const url = latestUpdateInfo?.download_url;
     if (url) invoke('open_external_url', { url }).catch(() => {});
   });
-
+  $('btn-open-telegram-group')?.addEventListener('click', () => {
+    invoke('open_external_url', { url: 'https://t.me/+Q-VmBQPgyOo1YWI1' }).catch(() => {});
+  });
+  
   if (window.__TAURI__?.event?.listen) {
     window.__TAURI__.event.listen('app-update-progress', (ev) => {
       const p = ev?.payload;
