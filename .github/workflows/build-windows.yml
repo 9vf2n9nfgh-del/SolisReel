@@ -2,15 +2,20 @@ name: Build Windows Portable
 
 on:
   push:
-    branches: [main]
-    paths:
-      - 'apps/desktop/**'
-      - 'crates/solis-core/**'
-      - 'runtimes/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/build-windows.yml'
+    tags:
+      - 'v*'
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: '是否推送正式更新到 latest（默认关闭，仅生成 Actions 测试包）'
+        type: boolean
+        required: false
+        default: false
+      release_notes:
+        description: '可选：自定义本次中文更新公告（留空则自动汇总近期中文提交记录）'
+        type: string
+        required: false
+        default: ''
 permissions:
   contents: write
 
@@ -272,9 +277,11 @@ jobs:
           name: SolisReel-Windows-x64-Full
           path: SolisReel-Windows-x64-Full.zip
       - name: Publish rolling latest release (Windows)
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
           $ver = "0.1.${{ github.run_number }}"
           $shortSha = "${{ github.sha }}".Substring(0, 7)
@@ -295,7 +302,8 @@ jobs:
             if ($items -notcontains $formatted) { $items += $formatted }
             if ($items.Count -ge 6) { break }
           }
-          $commitMsg = if ($items.Count -gt 0) { $items -join "`n" } else { "✨ 优化桌面端体验与稳定性，修复已知问题，更新自动保留全部配置与订阅源。" }
+          $customNotes = if ($env:RELEASE_NOTES) { $env:RELEASE_NOTES.Trim() } else { "" }
+          $commitMsg = if ($customNotes) { $customNotes } elseif ($items.Count -gt 0) { $items -join "`n" } else { "✨ 优化桌面端体验与稳定性，修复已知问题，更新自动保留全部配置与订阅源。" }
           $baseUrl = "${{ github.server_url }}/${{ github.repository }}/releases/download/latest"
           $manifest = [ordered]@{
             version = $ver
