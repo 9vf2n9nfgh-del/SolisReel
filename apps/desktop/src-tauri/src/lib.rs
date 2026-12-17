@@ -3909,7 +3909,34 @@ sync_all_drive_cookies_to_desktop_disk(data_dir, &startup_cookies);
             get_app_version, get_desktop_window_prefs, save_desktop_window_prefs, get_current_window_size, fetch_douban_meta, decode_heic_to_data_url, check_app_update, download_and_install_update, open_external_url,
         ])
         .run(tauri::generate_context!())
-        .expect("运行 SolisReel Tauri 应用失败");
+        .unwrap_or_else(|err| {
+            tracing::error!("运行 SolisReel Tauri 应用失败: {err}");
+            #[cfg(windows)]
+            {
+                use std::ffi::OsStr;
+                use std::os::windows::ffi::OsStrExt;
+                let title: Vec<u16> = OsStr::new("SolisReel 曜影 — 启动失败")
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let msg_text = format!(
+                    "SolisReel 界面启动失败：{err}\n\n若为老版本或精简版 Win10，请先运行程序目录内的 MicrosoftEdgeWebview2Setup.exe 安装 WebView2 运行库后重试。"
+                );
+                let msg: Vec<u16> = OsStr::new(&msg_text)
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                        std::ptr::null_mut(),
+                        msg.as_ptr(),
+                        title.as_ptr(),
+                        windows_sys::Win32::UI::WindowsAndMessaging::MB_OK
+                            | windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
+                    );
+                }
+            }
+        });
 }
 #[tauri::command]
 fn get_app_version() -> String {
