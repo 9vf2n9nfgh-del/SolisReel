@@ -250,7 +250,6 @@ class SolisMpvView @JvmOverloads constructor(
                             listener?.onEnded()
                         }
                     }
-                    }
                 }
             }
         }
