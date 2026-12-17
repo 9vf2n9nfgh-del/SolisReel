@@ -3947,7 +3947,7 @@ fun Media3PlayerOverlay(
     }
     var playerEngine by remember { mutableStateOf(PlayerPrefs.getPlayerEngine(context)) }
     val useMpv = playerEngine == "mpv"
-    var mpvViewRef by remember { mutableStateOf<SolisMpvView?>(null) }
+    var mpvViewRef by remember { mutableStateOf<SolisMpvView?>(null) }; val isLikelyDolbyVision = remember(session.title, session.routeName, session.currentIndex, resolvedUrl) { val hint = "${session.title} ${session.episodes.getOrNull(session.currentIndex)?.name.orEmpty()} ${session.routeName} ${resolvedUrl.orEmpty()}".lowercase(); hint.contains("dolby") || hint.contains("dovi") || hint.contains("杜比") || Regex("(^|[^a-z0-9])dv([^a-z0-9]|$)").containsMatchIn(hint) }
     var mpvPendingUrl by remember { mutableStateOf("") }
     var mpvPendingUa by remember { mutableStateOf("") }
     var mpvPendingHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -4306,7 +4306,7 @@ fun Media3PlayerOverlay(
             mpvPendingUa = effectiveUa
             mpvPendingHeaders = headerMap.toMap()
             mpvLoadNonce += 1
-            mpvViewRef?.loadMediaIfChanged(mpvLoadNonce, finalUrl, effectiveUa, mpvPendingHeaders)
+            mpvViewRef?.loadMediaIfChanged(mpvLoadNonce, finalUrl, effectiveUa, mpvPendingHeaders, preferSoftwareForDv = isLikelyDolbyVision)
         } else if (playErrorMsg == null) {
             val isLocalProxyStream = finalUrl.contains("127.0.0.1") || finalUrl.contains("localhost")
             val dsFactory = DefaultHttpDataSource.Factory().setConnectTimeoutMs(8_000).setReadTimeoutMs(if (isLocalProxyStream) 30_000 else 15_000)
@@ -4534,7 +4534,7 @@ fun Media3PlayerOverlay(
                             view.setSpeed(speed)
                             view.setVolumePercent(loudnessPercent)
                             if (mpvPendingUrl.isNotBlank()) {
-                                view.loadMediaIfChanged(mpvLoadNonce, mpvPendingUrl, mpvPendingUa, mpvPendingHeaders)
+                                view.loadMediaIfChanged(mpvLoadNonce, mpvPendingUrl, mpvPendingUa, mpvPendingHeaders, preferSoftwareForDv = isLikelyDolbyVision)
                             }
                         },
                         onRelease = { view ->
@@ -5176,6 +5176,19 @@ if (showDownloaderPickerDialog) {
                                             color = if (!useMpv && videoGroup != null && !videoGroup.isSupported) Color(0xFFFFB74D) else Color.White.copy(alpha = 0.75f),
                                             style = MaterialTheme.typography.bodySmall
                                         )
+                                        if (useMpv) {
+                                            var mpvSwMode by remember(activeBottomPanel, mpvViewRef?.isSoftwareDecode) { mutableStateOf(mpvViewRef?.isSoftwareDecode ?: false) }
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            FilterChip(
+                                                selected = mpvSwMode,
+                                                onClick = {
+                                                    val sw = mpvViewRef?.toggleSoftwareDecode() ?: mpvSwMode
+                                                    mpvSwMode = sw
+                                                    Toast.makeText(context, if (sw) "MPV 软解 (杜比视界色彩映射)" else "MPV 硬解", Toast.LENGTH_SHORT).show()
+                                                },
+                                                label = { Text(if (mpvSwMode) "切换硬解/软解(DV) · 当前软解" else "切换硬解/软解(DV) · 当前硬解", style = MaterialTheme.typography.labelSmall) }
+                                            )
+                                        }
                                     }
                                 }
                                 "skip_intro" -> {
