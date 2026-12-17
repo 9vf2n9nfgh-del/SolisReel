@@ -121,7 +121,7 @@ class AndroidSpiderBridge(private val context: Context) {
                         return
                     }
                     path.startsWith("/proxy") -> {
-                        handleLocalProxy(parts[1], reqHeaders, client.getOutputStream())
+                        handleLocalProxy(method, parts[1], reqHeaders, client.getOutputStream())
                         return
                     }      
                     method == "POST" && path == "/spider/invoke" -> {
@@ -143,7 +143,7 @@ class AndroidSpiderBridge(private val context: Context) {
             }
         }
     }
-    private fun handleLocalProxy(path: String, reqHeaders: Map<String, String>, out: java.io.OutputStream) {
+    private fun handleLocalProxy(method: String, path: String, reqHeaders: Map<String, String>, out: java.io.OutputStream) {
         val params = HashMap<String, String>()
         val query = path.substringAfter("?", "")
         if (query.isNotEmpty()) {
@@ -182,9 +182,23 @@ class AndroidSpiderBridge(private val context: Context) {
         val body = res.getOrNull(2)
         val extraHeaders = res.getOrNull(3) as? Map<*, *>
         val sb = StringBuilder("HTTP/1.1 $status $reason\r\nContent-Type: $mime\r\n")
-        extraHeaders?.forEach { (k, v) -> if (k != null && v != null) sb.append("$k: $v\r\n") }
+        var hasAcceptRanges = false
+        extraHeaders?.forEach { (k, v) ->
+            if (k != null && v != null) {
+                if (k.toString().equals("Accept-Ranges", ignoreCase = true)) hasAcceptRanges = true
+                sb.append("$k: $v\r\n")
+            }
+        }
+        if (!hasAcceptRanges && (status == 206 || status == 200)) {
+            sb.append("Accept-Ranges: bytes\r\n")
+        }
         sb.append("Connection: close\r\n\r\n")
         out.write(sb.toString().toByteArray(StandardCharsets.UTF_8))
+        if (method.equals("HEAD", ignoreCase = true)) {
+            if (body is java.io.InputStream) runCatching { body.close() }
+            out.flush()
+            return
+        }
         when (body) {
             is java.io.InputStream -> body.use { s ->
                 val buf = ByteArray(65536)
