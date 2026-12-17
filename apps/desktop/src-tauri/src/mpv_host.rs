@@ -1637,7 +1637,13 @@ impl MpvHostInner {
             };
 
             let api = unsafe { MpvApi::load_from(&dll_path) }.map_err(|e| {
-                let msg = format!("加载 {} 失败: {}", dll_path.display(), e);
+                let raw = e.to_string();
+                let hint = if raw.contains("126") || raw.contains("找不到指定的模块") {
+                    "（可能缺少 vulkan-1.dll 或 VC++ 运行库，请确认程序目录完整解压）"
+                       } else {
+                    ""
+                   };
+                let msg = format!("加载 {} 失败: {}{}", dll_path.display(), raw, hint);
                 self.last_error = Some(msg.clone());
                 anyhow!(msg)
             })?;
@@ -1794,7 +1800,9 @@ where
         Ok(Ok(s)) if s.success()
     );
     if !tar_ok {
-        let mut seven_cmd = tokio::process::Command::new("7z");
+        let mut seven_ok = false;
+        for bin in ["7z", r"C:\Program Files\7-Zip\7z.exe", r"C:\Program Files (x86)\7-Zip\7z.exe"] {
+            let mut seven_cmd = tokio::process::Command::new(bin);
         seven_cmd
             .arg("x")
             .arg("-y")
@@ -1804,16 +1812,26 @@ where
         {
             seven_cmd.creation_flags(0x0800_0000);
         }
-        let seven_ok = matches!(
+        if matches!(
             tokio::time::timeout(std::time::Duration::from_secs(60), seven_cmd.status()).await,
             Ok(Ok(s)) if s.success()
-        );
+        ) {
+                seven_ok = true;
+            break;
+        }
+        }
         if !seven_ok {
-            return Err(anyhow!(
-                "解压 {} 失败或超时：请手动下载并放置 libmpv-2.dll 到 {}",
+            let err_msg = format!(
+                "解压 {} 失败或超时（Win10 自带 tar 不支持 .7z）：请直接下载最新完整包或手动解压 libmpv-2.dll 到 {}",
                 asset_name,
                 target_dir.display()
-            ));
+            );
+            on_progress(DownloadProgress {
+                stage: "error".into(),
+                percent: 0.0,
+                message: err_msg.clone(),
+                });
+            return Err(anyhow!(err_msg));
         }
     }
 
