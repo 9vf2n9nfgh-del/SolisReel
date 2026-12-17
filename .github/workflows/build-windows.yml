@@ -90,6 +90,11 @@ jobs:
             $fileName = Split-Path $jar -Leaf
             Invoke-WebRequest -Uri "https://repo1.maven.org/maven2/$jar" -OutFile "dist\SolisReel\runtimes\jvm\libs\$fileName"
           }
+          # 仅剥离 sqlite-jdbc 中非 Windows x64 的跨平台原生库（保留 Windows/x86_64/sqlitejdbc.dll）
+          $sqliteJar = "dist\SolisReel\runtimes\jvm\libs\sqlite-jdbc-3.46.1.0.jar"
+          if ((Test-Path $sqliteJar) -and (Get-Command 7z -ErrorAction SilentlyContinue)) {
+            7z d $sqliteJar "*.so" "*.dylib" "org/sqlite/native/Windows/x86/*" "org/sqlite/native/Windows/armv7/*" "org/sqlite/native/Windows/aarch64/*" -r | Out-Null
+          }
 
       - name: Download latest libmpv-2.dll from shinchiro/mpv-winbuild-cmake
         shell: pwsh
@@ -206,6 +211,8 @@ jobs:
           & $pyExe -m pip uninstall -y pip | Out-Null
           Remove-Item (Join-Path $pyTarget "Scripts") -Recurse -Force -ErrorAction SilentlyContinue
           Get-ChildItem -Path $pyTarget -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item (Join-Path $pyTarget "Lib\site-packages\Crypto\SelfTest") -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem -Path $pyTarget -Recurse -File -Filter "*.pyi" | Remove-Item -Force -ErrorAction SilentlyContinue
 
           # 4. dex2jar (remove unused *.sh)
           Write-Host "Bundling dex2jar..."
@@ -233,6 +240,15 @@ jobs:
             $fileName = Split-Path $jar -Leaf
             Invoke-WebRequest -Uri "https://repo1.maven.org/maven2/$jar" -OutFile (Join-Path $unidbgTarget $fileName)
           }
+          # 仅剥离 Unidbg 未签名 JAR 中非 Windows x64 的跨平台原生库（保留全部 .class 与 Windows x64 .dll）
+          if (Get-Command 7z -ErrorAction SilentlyContinue) {
+            foreach ($trimJar in @("capstone-3.1.8.jar", "keystone-0.9.7.jar", "unicorn-1.0.15.jar", "unidbg-dynarmic-0.9.9.jar")) {
+              $p = Join-Path $unidbgTarget $trimJar
+              if (Test-Path $p) {
+                7z d $p "*.so" "*.dylib" "win32-x86/*" "natives/windows_32/*" -r | Out-Null
+              }
+            }
+          }
 
           Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
           if (Get-Command 7z -ErrorAction SilentlyContinue) {
@@ -244,13 +260,17 @@ jobs:
             Compress-Archive -Path "$fullRoot\*" -DestinationPath "SolisReel-Windows-x64-Full.zip" -Force
           }
 
-      - name: Upload artifact
+      - name: Upload Portable artifact
         uses: actions/upload-artifact@v4
         with:
           name: SolisReel-Windows-x64-Portable
-          path: |
-            SolisReel-Windows-x64-Portable.zip
-            SolisReel-Windows-x64-Full.zip
+          path: SolisReel-Windows-x64-Portable.zip
+
+      - name: Upload Full artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SolisReel-Windows-x64-Full
+          path: SolisReel-Windows-x64-Full.zip
       - name: Publish rolling latest release (Windows)
         shell: pwsh
         env:
