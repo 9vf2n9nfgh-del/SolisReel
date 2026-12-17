@@ -79,12 +79,15 @@ object PlayerPrefs {
         prefs(ctx).edit().putBoolean(KEY_GESTURES_ENABLED, enabled).apply()
     }
 
-    // "exo" (ExoPlayer 轻量硬解) or "mpv" (libmpv 杜比视界/HDR/强兼容)
+    // "auto" (智能切换), "exo", or "mpv"
     fun getPlayerEngine(ctx: Context): String =
-        prefs(ctx).getString(KEY_PLAYER_ENGINE, "exo")?.takeIf { it == "exo" || it == "mpv" } ?: "exo"
+        prefs(ctx).getString(KEY_PLAYER_ENGINE, "auto")?.takeIf { it == "auto" || it == "exo" || it == "mpv" } ?: "auto"
 
     fun setPlayerEngine(ctx: Context, engine: String) {
-        val safe = if (engine == "mpv") "mpv" else "exo"
+        val safe = when (engine) {
+            "exo", "mpv", "auto" -> engine
+            else -> "auto"
+        }
         prefs(ctx).edit().putString(KEY_PLAYER_ENGINE, safe).apply()
     }
 
