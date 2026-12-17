@@ -3904,7 +3904,17 @@ fun Media3PlayerOverlay(
     var seekPreviewMs by remember { mutableStateOf(0L) }
     val exoPlayer = remember {
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder().setBufferDurationsMs(30_000, 120_000, 1_000, 4_000).setPrioritizeTimeOverSizeThresholds(true).build()
-        ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true)).setLoadControl(loadControl).build()
+        val codecSelector = androidx.media3.exoplayer.mediacodec.MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+            val primary = androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
+            if (primary.isNotEmpty()) primary
+            else if (mimeType == androidx.media3.common.MimeTypes.VIDEO_DOLBY_VISION) {
+                androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT.getDecoderInfos(androidx.media3.common.MimeTypes.VIDEO_H265, requiresSecureDecoder, requiresTunnelingDecoder)
+            } else emptyList()
+        }
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+            .setMediaCodecSelector(codecSelector)
+        ExoPlayer.Builder(context, renderersFactory).setLoadControl(loadControl).build()
     }
 
     fun applySystemBars(hide: Boolean) {
@@ -4379,6 +4389,44 @@ fun Media3PlayerOverlay(
             val hasVideoFrame = videoWidth > 0 && videoHeight > 0
             val isConfirmedPureAudioCandidate = !session.isLive && !resolving && exoPlaybackState == Player.STATE_READY && !hasVideoFrame && !hasVideoTrack && (hasAudioTrack || (likelyAudioRoute && tracksInspected)); LaunchedEffect(isConfirmedPureAudioCandidate, likelyAudioRoute, session.directUrl, session.currentIndex, reloadNonce) { if (isConfirmedPureAudioCandidate) { kotlinx.coroutines.delay(if (likelyAudioRoute) 350L else 700L); audioVisualConfirmed = true } else { audioVisualConfirmed = false } }
             val showAudioVisual = isConfirmedPureAudioCandidate && audioVisualConfirmed
+            val unsupportedVideoGroup = remember(tracksInspected, exoPlaybackState, videoWidth, videoHeight) {
+                exoPlayer.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.length > 0 && !it.isSupported }
+            }
+            if (!resolving && exoPlaybackState == Player.STATE_READY && !hasVideoFrame && unsupportedVideoGroup != null) {
+                val uFmt = unsupportedVideoGroup.getTrackFormat(0)
+                val uCodec = buildString {
+                    append((uFmt.sampleMimeType ?: "未知编码").removePrefix("video/"))
+                    uFmt.codecs?.takeIf { it.isNotBlank() }?.let { append(" / ").append(it) }
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xCC161A26),
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("设备暂不支持硬解该视频编码", color = Color(0xFFFFD166), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text("检测到编码：$uCodec（当前仅音频播放）", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(onClick = {
+                                val playLink = resolvedUrl.orEmpty().ifBlank { session.directUrl }
+                                if (playLink.isNotBlank()) {
+                                    exoPlayer.pause()
+                                    isPlaying = false
+                                    runCatching {
+                                        val intent = Intent(Intent.ACTION_VIEW).apply { setDataAndType(Uri.parse(playLink), "video/*") }
+                                        context.startActivity(Intent.createChooser(intent, "选择外部播放器"))
+                                    }
+                                }
+                            }) { Text("用外置播放器打开") }
+                            OutlinedButton(onClick = { showEpisodeDialog = true }) { Text("切换线路") }
+                        }
+                    }
+                }
+            }
 
             PlayerDanmakuLayer(items = danmakuItems, positionMs = currentPosMs, enabled = danmakuEnabled, modifier = Modifier.fillMaxSize()) //（按 currentPosMs 同步，不影响播放画面尺寸）
             if (danmakuEnabled && danmakuList.isNotEmpty() && !resolving) {
@@ -4917,6 +4965,16 @@ if (showDownloaderPickerDialog) {
                                     val ratioText = when (resizeModeIndex) { 1 -> "裁剪铺满"; 2 -> "拉伸填充"; else -> "适应比例" }
                                     val resText = if (videoWidth > 0 && videoHeight > 0) "${videoWidth}×${videoHeight}" else "检测中"
                                     val orientText = if (videoHeight > videoWidth) "竖屏视频" else "横屏视频"
+                                    val videoGroup = exoPlayer.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.length > 0 }
+                                    val videoFmt = videoGroup?.getTrackFormat(0)
+                                    val videoCodecText = if (videoFmt != null) {
+                                        val mime = (videoFmt.sampleMimeType ?: "未知").removePrefix("video/")
+                                        val codecTag = videoFmt.codecs?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+                                        val supTag = if (videoGroup.isSupported) "" else " [设备不支持硬解]"
+                                        "$mime$codecTag$supTag"
+                                    } else "无视频轨"
+                                    val audioFmt = exoPlayer.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.length > 0 }?.getTrackFormat(0)
+                                    val audioCodecText = (audioFmt?.sampleMimeType ?: "无").removePrefix("audio/")
                                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
                                         Text(
                                             "分辨率：$resText ($orientText) · 倍速：${speed}x · 比例：$ratioText",
@@ -4926,6 +4984,11 @@ if (showDownloaderPickerDialog) {
                                         Text(
                                             "进度：${formatTimeMs(currentPosMs)} / ${formatTimeMs(durationMs)} · 线路：${session.routeName.ifBlank { "默认" }}",
                                             color = Color.White.copy(alpha = 0.75f),
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                        Text(
+                                            "编码：视频 $videoCodecText · 音频 $audioCodecText",
+                                            color = if (videoGroup != null && !videoGroup.isSupported) Color(0xFFFFB74D) else Color.White.copy(alpha = 0.75f),
                                             style = MaterialTheme.typography.bodySmall
                                         )
                                     }
