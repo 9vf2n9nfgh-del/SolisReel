@@ -165,8 +165,9 @@ fun MobilePlayerSettingsCard() {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 listOf(
-                    "exo" to "ExoPlayer（轻量硬解）",
-                    "mpv" to "MPV（杜比视界 / HDR）"
+                    "auto" to "智能切换",
+                    "exo" to "EXO",
+                    "mpv" to "MPV"
                 ).forEach { (eng, label) ->
                     FilterChip(
                         selected = playerEngine == eng,
@@ -179,7 +180,7 @@ fun MobilePlayerSettingsCard() {
                 }
             }
             Text(
-                text = "遇杜比视界/HDR 黑屏或偏色时建议选 MPV（播放页也支持一键热切换）",
+                text = "智能切换：常规片源走 EXO 省电流畅，遇杜比视界(DV)或不支持编码自动切 MPV；低版本安卓可手动固定 EXO（播放页也可随时热切换）",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
