@@ -52,7 +52,7 @@ jobs:
           set -euo pipefail
           NODE_TMP="$RUNNER_TEMP/nodejs-mobile"
           mkdir -p "$NODE_TMP" apps/android/app/src/main/jniLibs/arm64-v8a
-          curl -fL "https://github.com/nodejs-mobile/nodejs-mobile/releases/download/v18.20.4/nodejs-mobile-v18.20.4-android.zip" -o "$NODE_TMP/nodejs-mobile.zip"
+          curl -fL --retry 4 --retry-delay 3 --connect-timeout 20 "https://github.com/nodejs-mobile/nodejs-mobile/releases/download/v18.20.4/nodejs-mobile-v18.20.4-android.zip" -o "$NODE_TMP/nodejs-mobile.zip"
           unzip -q "$NODE_TMP/nodejs-mobile.zip" -d "$NODE_TMP/unpacked"
           LIBNODE_PATH="$(find "$NODE_TMP/unpacked" -path '*/arm64-v8a/libnode.so' | head -n 1)"
           if [ -z "$LIBNODE_PATH" ]; then
