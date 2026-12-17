@@ -71,8 +71,20 @@ object TvMode {
         return !pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
     }
 
+    fun isCar(context: Context): Boolean {
+        if (BuildConfig.IS_CAR_FLAVOR) return true
+        val uiMode = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        if (uiMode?.currentModeType == Configuration.UI_MODE_TYPE_CAR) return true
+        return context.packageManager.hasSystemFeature(PackageManager.FEATURE_AUTOMOTIVE)
+    }
+
+    fun isWideRailLayout(context: Context): Boolean = isTv(context) || isCar(context)
+
     val isTvFlavor: Boolean
         get() = BuildConfig.IS_TV_FLAVOR
+
+    val isCarFlavor: Boolean
+        get() = BuildConfig.IS_CAR_FLAVOR
 
     val abiTag: String
         get() = BuildConfig.SOLIS_ABI_TAG
@@ -127,6 +139,7 @@ fun TvSideRail(
     onSelectRoute: (String) -> Unit,
     onOpenQrPush: () -> Unit,
     appVersion: String,
+    isCarMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val navItems = remember {
@@ -142,7 +155,7 @@ fun TvSideRail(
 
     Column(
         modifier = modifier
-            .width(126.dp)
+            .width(if (isCarMode) 140.dp else 126.dp)
             .fillMaxHeight()
             .background(
                 Brush.verticalGradient(
@@ -173,7 +186,7 @@ fun TvSideRail(
             }
             Column {
                 Text(
-                    text = "曜影 TV",
+                    text = if (isCarMode) "曜影 车机" else "曜影 TV",
                     color = Color(0xFFF1F8FF),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
@@ -209,7 +222,7 @@ fun TvSideRail(
                     border = borderStroke,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
+                        .height(if (isCarMode) 52.dp else 44.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .onFocusChanged { focused = it.isFocused }
                         .onKeyEvent { ev ->
