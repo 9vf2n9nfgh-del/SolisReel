@@ -33,13 +33,22 @@ android {
             dimension = "device"
             applicationId = "com.solisreel.android"
             buildConfigField("boolean", "IS_TV_FLAVOR", "false")
+            buildConfigField("boolean", "IS_CAR_FLAVOR", "false")
             resValue("string", "app_name", "SolisReel 曜影")
         }
         create("tv") {
             dimension = "device"
             applicationId = "com.solisreel.tv"
             buildConfigField("boolean", "IS_TV_FLAVOR", "true")
+            buildConfigField("boolean", "IS_CAR_FLAVOR", "false")
             resValue("string", "app_name", "SolisReel 曜影 TV")
+        }
+        create("car") {
+            dimension = "device"
+            applicationId = "com.solisreel.car"
+            buildConfigField("boolean", "IS_TV_FLAVOR", "false")
+            buildConfigField("boolean", "IS_CAR_FLAVOR", "true")
+            resValue("string", "app_name", "SolisReel 曜影 车机")
         }
     }
 
