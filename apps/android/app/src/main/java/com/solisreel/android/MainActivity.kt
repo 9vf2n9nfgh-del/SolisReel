@@ -3916,6 +3916,72 @@ fun Media3PlayerOverlay(
             .setMediaCodecSelector(codecSelector)
         ExoPlayer.Builder(context, renderersFactory).setLoadControl(loadControl).build()
     }
+    var playerEngine by remember { mutableStateOf(PlayerPrefs.getPlayerEngine(context)) }
+    val useMpv = playerEngine == "mpv"
+    var mpvViewRef by remember { mutableStateOf<SolisMpvView?>(null) }
+    var mpvPendingUrl by remember { mutableStateOf("") }
+    var mpvPendingUa by remember { mutableStateOf("") }
+    var mpvPendingHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var mpvLoadNonce by remember { mutableIntStateOf(0) }
+    var mpvReadyForProgress by remember(session.directUrl, session.currentIndex, reloadNonce, playerEngine) { mutableStateOf(false) }
+    var mpvVideoCodec by remember(session.directUrl, session.currentIndex, reloadNonce, playerEngine) { mutableStateOf("") }
+    var mpvAudioCodec by remember(session.directUrl, session.currentIndex, reloadNonce, playerEngine) { mutableStateOf("") }
+    var mpvAudioTracks by remember(session.directUrl, session.currentIndex, reloadNonce, playerEngine) { mutableStateOf<List<MpvTrackInfo>>(emptyList()) }
+    var mpvSubTracks by remember(session.directUrl, session.currentIndex, reloadNonce, playerEngine) { mutableStateOf<List<MpvTrackInfo>>(emptyList()) }
+    var selectedMpvSubId by remember(session.directUrl, session.currentIndex, reloadNonce, playerEngine) { mutableStateOf<Int?>(null) }
+
+    fun engineIsPlaying(): Boolean = if (useMpv) (mpvViewRef?.isPlayingState ?: isPlaying) else exoPlayer.isPlaying
+    fun engineCurrentPosMs(): Long = if (useMpv) (mpvViewRef?.currentPositionMs ?: currentPosMs) else exoPlayer.currentPosition.coerceAtLeast(0L)
+    fun engineDurationMs(): Long = if (useMpv) (mpvViewRef?.durationMs ?: durationMs) else exoPlayer.duration.coerceAtLeast(0L)
+    fun enginePlay() {
+        if (useMpv) {
+            mpvViewRef?.play()
+        } else {
+            exoPlayer.play()
+        }
+        isPlaying = true
+    }
+    fun enginePause() {
+        if (useMpv) {
+            mpvViewRef?.pause()
+        } else {
+            exoPlayer.pause()
+        }
+        isPlaying = false
+    }
+    fun engineTogglePlay() {
+        if (engineIsPlaying()) enginePause() else enginePlay()
+    }
+    fun engineSeekTo(ms: Long) {
+        val safe = ms.coerceAtLeast(0L)
+        if (useMpv) mpvViewRef?.seekTo(safe) else exoPlayer.seekTo(safe)
+        currentPosMs = safe
+    }
+    fun engineSetSpeed(sp: Float) {
+        if (useMpv) mpvViewRef?.setSpeed(sp) else exoPlayer.setPlaybackSpeed(sp)
+    }
+    fun engineSetVolumePercent(pct: Float) {
+        if (useMpv) mpvViewRef?.setVolumePercent(pct) else exoPlayer.volume = (pct / 100f).coerceIn(0f, 1f)
+    }
+    fun switchPlayerEngine(targetEngine: String) {
+        if (targetEngine == playerEngine) return
+        val cur = engineCurrentPosMs()
+        if (cur > 0L) pendingRefreshResumeMs = cur
+        if (useMpv) {
+            mpvViewRef?.stop()
+        } else {
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+        }
+        playerEngine = targetEngine
+        PlayerPrefs.setPlayerEngine(context, targetEngine)
+        reloadNonce += 1
+        Toast.makeText(
+            context,
+            if (targetEngine == "mpv") "已切换至 MPV 内核（支持杜比视界/HDR）" else "已切换至 ExoPlayer 内核",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
 
     fun applySystemBars(hide: Boolean) {
         val win = activity?.window ?: return
@@ -3929,7 +3995,7 @@ fun Media3PlayerOverlay(
             }
         }
     }
-    LaunchedEffect(speed) { exoPlayer.setPlaybackSpeed(speed) }
+    LaunchedEffect(speed, playerEngine) { engineSetSpeed(speed) }
     LaunchedEffect(session.vodId, session.currentIndex) { if (!incognitoPlay && !session.isLive && session.vodId.isNotBlank()) { PlayerPrefs.recordWatchHistory(context, LocalHistoryItem(vodId = session.vodId, sourceKey = session.sourceKey, title = session.title, routeName = session.routeName, episodeName = session.episodes.getOrNull(session.currentIndex)?.name.orEmpty(), episodeUrl = session.directUrl, watchedAt = System.currentTimeMillis(), poster = session.poster)) } }
     
     LaunchedEffect(isFullscreen) {
@@ -3939,8 +4005,7 @@ fun Media3PlayerOverlay(
     LaunchedEffect(sleepMinutes) {
         if (sleepMinutes > 0) {
             kotlinx.coroutines.delay(sleepMinutes * 60_000L)
-            exoPlayer.pause()
-            isPlaying = false
+            enginePause()
             sleepMinutes = 0
             Toast.makeText(context, "睡眠定时已到，已自动暂停播放", Toast.LENGTH_LONG).show()
         }
@@ -3949,23 +4014,24 @@ fun Media3PlayerOverlay(
     var introAppliedForEp by remember(session.currentIndex, session.directUrl) { mutableStateOf(false) }; var autoRecoverCount by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableIntStateOf(0) }; var lastRecoverPosMs by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableStateOf(-1L) }; var lastRecoverResetPosMs by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableStateOf(0L) }; var pendingRefreshResumeMs by remember { mutableStateOf<Long?>(null) }; var resumeAppliedForEp by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableStateOf(false) }; var lastSaveWallMs by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableStateOf(0L) }
     var outroTriggeredForEp by remember(session.currentIndex, session.directUrl) { mutableStateOf(false) }
 
-    LaunchedEffect(exoPlayer, session.currentIndex, session.directUrl) {
+    LaunchedEffect(exoPlayer, session.currentIndex, session.directUrl, playerEngine) {
         while (true) {
-            durationMs = exoPlayer.duration.coerceAtLeast(0L)
-            isPlaying = exoPlayer.isPlaying
+            durationMs = engineDurationMs()
+            isPlaying = engineIsPlaying()
             if (!isSeeking) {
-                currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                if (!session.isLive && !resolving && exoPlayer.currentMediaItem != null && exoPlayer.playbackState == Player.STATE_READY && durationMs > 0L) { if (!resumeAppliedForEp) { resumeAppliedForEp = true; val epName = session.episodes.getOrNull(session.currentIndex)?.name.orEmpty(); val epKey = PlayerPrefs.buildEpisodeProgressKey(session.sourceKey, session.vodId, session.title, epName, session.currentIndex); val savedEp = PlayerPrefs.getEpisodeProgress(context, epKey); val savedHist = PlayerPrefs.getWatchHistoryItem(context, session.sourceKey, session.vodId, session.title)?.takeIf { it.episodeName == epName || it.episodeUrl == session.directUrl }?.positionMs ?: 0L; val resumeMs = pendingRefreshResumeMs ?: if (savedEp > 0L) savedEp else savedHist; pendingRefreshResumeMs = null; if (resumeMs > 3_000L && durationMs > 8_000L && resumeMs < durationMs - 8_000L) { exoPlayer.seekTo(resumeMs); currentPosMs = resumeMs; introAppliedForEp = true; Toast.makeText(context, "已自动续播至 ${formatTimeMs(resumeMs)}", Toast.LENGTH_SHORT).show() } }; if (exoPlayer.isPlaying) { if (currentPosMs < lastRecoverResetPosMs) { lastRecoverResetPosMs = currentPosMs } else if (currentPosMs - lastRecoverResetPosMs > 6_000L) { autoRecoverCount = 0; lastRecoverResetPosMs = currentPosMs }; val nowWall = System.currentTimeMillis(); if (!incognitoPlay && nowWall - lastSaveWallMs >= 3_000L && session.vodId.isNotBlank()) { lastSaveWallMs = nowWall; val epName = session.episodes.getOrNull(session.currentIndex)?.name.orEmpty(); val epKey = PlayerPrefs.buildEpisodeProgressKey(session.sourceKey, session.vodId, session.title, epName, session.currentIndex); PlayerPrefs.updateWatchProgress(context, session.sourceKey, session.vodId, currentPosMs, durationMs); PlayerPrefs.saveEpisodeProgress(context, epKey, currentPosMs, durationMs) } };
+                currentPosMs = engineCurrentPosMs()
+                val engineReady = if (useMpv) (mpvReadyForProgress && durationMs > 0L) else (exoPlayer.currentMediaItem != null && exoPlayer.playbackState == Player.STATE_READY && durationMs > 0L)
+                if (!session.isLive && !resolving && engineReady) { if (!resumeAppliedForEp) { resumeAppliedForEp = true; val epName = session.episodes.getOrNull(session.currentIndex)?.name.orEmpty(); val epKey = PlayerPrefs.buildEpisodeProgressKey(session.sourceKey, session.vodId, session.title, epName, session.currentIndex); val savedEp = PlayerPrefs.getEpisodeProgress(context, epKey); val savedHist = PlayerPrefs.getWatchHistoryItem(context, session.sourceKey, session.vodId, session.title)?.takeIf { it.episodeName == epName || it.episodeUrl == session.directUrl }?.positionMs ?: 0L; val resumeMs = pendingRefreshResumeMs ?: if (savedEp > 0L) savedEp else savedHist; pendingRefreshResumeMs = null; if (resumeMs > 3_000L && durationMs > 8_000L && resumeMs < durationMs - 8_000L) { engineSeekTo(resumeMs); introAppliedForEp = true; Toast.makeText(context, "已自动续播至 ${formatTimeMs(resumeMs)}", Toast.LENGTH_SHORT).show() } }; if (engineIsPlaying()) { if (currentPosMs < lastRecoverResetPosMs) { lastRecoverResetPosMs = currentPosMs } else if (currentPosMs - lastRecoverResetPosMs > 6_000L) { autoRecoverCount = 0; lastRecoverResetPosMs = currentPosMs }; val nowWall = System.currentTimeMillis(); if (!incognitoPlay && nowWall - lastSaveWallMs >= 3_000L && session.vodId.isNotBlank()) { lastSaveWallMs = nowWall; val epName = session.episodes.getOrNull(session.currentIndex)?.name.orEmpty(); val epKey = PlayerPrefs.buildEpisodeProgressKey(session.sourceKey, session.vodId, session.title, epName, session.currentIndex); PlayerPrefs.updateWatchProgress(context, session.sourceKey, session.vodId, currentPosMs, durationMs); PlayerPrefs.saveEpisodeProgress(context, epKey, currentPosMs, durationMs) } };
                     if (!introAppliedForEp && skipIntroSec > 0 && durationMs > skipIntroSec * 1000L + 5000L) {
                         if (currentPosMs < skipIntroSec * 1000L) {
-                        exoPlayer.seekTo(skipIntroSec * 1000L)
+                        engineSeekTo(skipIntroSec * 1000L)
                         Toast.makeText(context, "已自动跳过片头 ${skipIntroSec}s", Toast.LENGTH_SHORT).show() }; introAppliedForEp = true
                     }
                     if (!outroTriggeredForEp && skipOutroSec > 0 && durationMs > skipOutroSec * 1000L + 15_000L && currentPosMs >= durationMs - skipOutroSec * 1000L) {
                         outroTriggeredForEp = true
                         if (sleepMinutes == -1) {
                             sleepMinutes = 0
-                            exoPlayer.pause()
+                            enginePause()
                             Toast.makeText(context, "已到片尾，睡眠定时已暂停播放", Toast.LENGTH_LONG).show()
                         } else if (session.currentIndex + 1 < session.episodes.size) {
                             Toast.makeText(context, "已跳过片尾，自动播放下一集", Toast.LENGTH_SHORT).show()
@@ -3986,8 +4052,10 @@ fun Media3PlayerOverlay(
 
     DisposableEffect(Unit) {
         onDispose {
-            if (!incognitoPlay && !session.isLive && session.vodId.isNotBlank()) { val exitPos = exoPlayer.currentPosition.coerceAtLeast(0L); val exitDur = exoPlayer.duration.coerceAtLeast(0L); PlayerPrefs.updateWatchProgress(context, session.sourceKey, session.vodId, exitPos, exitDur); val exitEpName = session.episodes.getOrNull(session.currentIndex)?.name.orEmpty(); val exitEpKey = PlayerPrefs.buildEpisodeProgressKey(session.sourceKey, session.vodId, session.title, exitEpName, session.currentIndex); PlayerPrefs.saveEpisodeProgress(context, exitEpKey, exitPos, exitDur) }
+            if (!incognitoPlay && !session.isLive && session.vodId.isNotBlank()) { val exitPos = engineCurrentPosMs(); val exitDur = engineDurationMs(); PlayerPrefs.updateWatchProgress(context, session.sourceKey, session.vodId, exitPos, exitDur); val exitEpName = session.episodes.getOrNull(session.currentIndex)?.name.orEmpty(); val exitEpKey = PlayerPrefs.buildEpisodeProgressKey(session.sourceKey, session.vodId, session.title, exitEpName, session.currentIndex); PlayerPrefs.saveEpisodeProgress(context, exitEpKey, exitPos, exitDur) }
             runCatching { loudnessEnhancer?.release() }
+            runCatching { mpvViewRef?.destroySafe() }
+            mpvViewRef = null
             exoPlayer.release()
             applySystemBars(false)
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -4050,7 +4118,7 @@ fun Media3PlayerOverlay(
         exoPlayer.addListener(listener)
         onDispose { exoPlayer.removeListener(listener) }
     }
-    LaunchedEffect(session.routeName, session.directUrl, session.currentIndex, session.isLive, reloadNonce, liveAttemptIndex) { exoPlayer.stop(); exoPlayer.clearMediaItems();
+    LaunchedEffect(session.routeName, session.directUrl, session.currentIndex, session.isLive, reloadNonce, liveAttemptIndex, playerEngine) { exoPlayer.stop(); exoPlayer.clearMediaItems(); mpvViewRef?.stop();
         resolving = true
         playErrorMsg = null
         if (!session.isLive) { val hint = "${session.routeName} ${session.directUrl}".lowercase(); val detectedProvider = when { hint.contains("夸克") || hint.contains("夸父") || hint.contains("quark") -> "quark"; hint.contains("uc") || hint.contains("优汐") || hint.contains("优视") -> "uc"; else -> null }; val directLower = session.directUrl.lowercase(); val isDirectStream = directLower.contains(".m3u8") || directLower.contains(".mp4") || directLower.contains(".mkv"); if (detectedProvider != null && !isDirectStream) { val savedCookies = withContext(Dispatchers.IO) { AndroidSpiderBridge.readDriveCookiesFromDisk(context) }; val hasCred = if (detectedProvider == "uc") !savedCookies["uc"].isNullOrBlank() || !savedCookies["uc_tv"].isNullOrBlank() else !savedCookies[detectedProvider].isNullOrBlank(); if (!hasCred) { playerAutoAuthProvider = detectedProvider; playErrorMsg = "检测到网盘未配置 Cookie，请扫码登录授权（成功后自动播放）"; resolving = false; return@LaunchedEffect } } }
@@ -4203,7 +4271,14 @@ fun Media3PlayerOverlay(
             playErrorMsg = "该线路未返回有效播放地址，请尝试切换其他线路或网盘"
             val spiderErr = obj.optString("errMsg").ifBlank { obj.optString("msg") }; val errHint = "${session.routeName} ${session.directUrl} $spiderErr".lowercase(); val detectedErrProvider = when { errHint.contains("夸克") || errHint.contains("夸父") || errHint.contains("quark") -> "quark"; errHint.contains("uc") || errHint.contains("优汐") || errHint.contains("优视") -> "uc"; errHint.contains("百度") || errHint.contains("baidu") -> "baidu"; errHint.contains("阿里") || errHint.contains("aliyun") || errHint.contains("alipan") -> "aliyun"; errHint.contains("115") || errHint.contains("pan115") -> "pan115"; else -> null }; if (detectedErrProvider != null) { val errLower = spiderErr.lowercase(); val hasAuthHint = errLower.contains("扫码") || errLower.contains("登录") || errLower.contains("cookie") || errLower.contains("token") || errLower.contains("stoken"); val savedCookies = withContext(Dispatchers.IO) { AndroidSpiderBridge.readDriveCookiesFromDisk(context) }; val hasCred = if (detectedErrProvider == "uc") !savedCookies["uc"].isNullOrBlank() || !savedCookies["uc_tv"].isNullOrBlank() else !savedCookies[detectedErrProvider].isNullOrBlank(); if (hasAuthHint || !hasCred) { playerAutoAuthProvider = detectedErrProvider; playErrorMsg = spiderErr.ifBlank { "检测到网盘未登录或授权已失效，请扫码登录" } } }
         }
-        if (playErrorMsg == null) {
+        if (playErrorMsg == null && useMpv) {
+            isBuffering = true
+            mpvPendingUrl = finalUrl
+            mpvPendingUa = effectiveUa
+            mpvPendingHeaders = headerMap.toMap()
+            mpvLoadNonce += 1
+            mpvViewRef?.loadMediaIfChanged(mpvLoadNonce, finalUrl, effectiveUa, mpvPendingHeaders)
+        } else if (playErrorMsg == null) {
             val isLocalProxyStream = finalUrl.contains("127.0.0.1") || finalUrl.contains("localhost")
             val dsFactory = DefaultHttpDataSource.Factory().setConnectTimeoutMs(8_000).setReadTimeoutMs(if (isLocalProxyStream) 30_000 else 15_000)
                 .setAllowCrossProtocolRedirects(true).setUserAgent(effectiveUa)
@@ -4254,17 +4329,17 @@ fun Media3PlayerOverlay(
                 if (ev.type == KeyEventType.KeyDown) {
                     when (ev.key) {
                         Key.MediaPlayPause -> {
-                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            engineTogglePlay()
                             showControls = true
                             return@onPreviewKeyEvent true
                         }
                         Key.MediaPlay -> {
-                            exoPlayer.play()
+                            enginePlay()
                             showControls = true
                             return@onPreviewKeyEvent true
                         }
                         Key.MediaPause -> {
-                            exoPlayer.pause()
+                            enginePause()
                             showControls = true
                             return@onPreviewKeyEvent true
                         }
@@ -4287,26 +4362,24 @@ fun Media3PlayerOverlay(
                 when (ev.key) {
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.MediaPlayPause -> {
                         if (!hasOverlay) {
-                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            engineTogglePlay()
                             showControls = true
                             true
                         } else false
                     }
                     Key.DirectionLeft -> {
                         if (!hasOverlay && !session.isLive) {
-                            val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
-                            exoPlayer.seekTo(target)
-                            currentPosMs = target
+                            val target = (engineCurrentPosMs() - 10_000L).coerceAtLeast(0L)
+                            engineSeekTo(target)
                             showControls = true
                             true
                         } else false
                     }
                     Key.DirectionRight -> {
                         if (!hasOverlay && !session.isLive) {
-                            val dur = exoPlayer.duration.coerceAtLeast(0L)
-                            val target = (exoPlayer.currentPosition + 10_000L).let { if (dur > 0L) it.coerceAtMost(dur) else it }
-                            exoPlayer.seekTo(target)
-                            currentPosMs = target
+                            val dur = engineDurationMs()
+                            val target = (engineCurrentPosMs() + 10_000L).let { if (dur > 0L) it.coerceAtMost(dur) else it }
+                            engineSeekTo(target)
                             showControls = true
                             true
                         } else false
@@ -4354,24 +4427,113 @@ fun Media3PlayerOverlay(
         ) {
             // 1. 底层全屏播放画布（始终 fillMaxSize，唤醒/隐藏按钮完全不影响画面尺寸）
             if (!resolving) {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            player = exoPlayer
-                            useController = false
-                                                    keepScreenOn = true
-                        }
-                    },
-                    update = { view ->
-                        view.player = exoPlayer
-                        view.resizeMode = when (resizeModeIndex) {
-                            1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                            2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
+                if (useMpv) {
+                    AndroidView(
+                        factory = { ctx ->
+                            SolisMpvView(ctx).apply {
+                                keepScreenOn = true
+                                initializeSafe()
+                                listener = object : SolisMpvView.Listener {
+                                    override fun onPositionChanged(posMs: Long) {
+                                        if (!isSeeking) currentPosMs = posMs
+                                    }
+                                    override fun onDurationChanged(durMs: Long) {
+                                        durationMs = durMs
+                                        if (durMs > 0L) {
+                                            mpvReadyForProgress = true
+                                            playErrorMsg = null
+                                        }
+                                    }
+                                    override fun onPlayingChanged(playing: Boolean) {
+                                        isPlaying = playing
+                                        if (playing) playErrorMsg = null
+                                    }
+                                    override fun onBufferingChanged(buffering: Boolean) {
+                                        isBuffering = buffering
+                                        if (!buffering) mpvReadyForProgress = true
+                                    }
+                                    override fun onVideoSizeChanged(w: Int, h: Int) {
+                                        if (w > 0 && h > 0) {
+                                            videoWidth = w
+                                            videoHeight = h
+                                            if (!manualOrientation) {
+                                                val shouldLand = w >= h
+                                                isLandscape = shouldLand
+                                                activity?.requestedOrientation = if (shouldLand) {
+                                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                                } else {
+                                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                                                }
+                                                isFullscreen = true
+                                                applySystemBars(true)
+                                            }
+                                        }
+                                    }
+                                    override fun onCodecChanged(vCodec: String, aCodec: String) {
+                                        mpvVideoCodec = vCodec
+                                        mpvAudioCodec = aCodec
+                                    }
+                                    override fun onTracksUpdated(audios: List<MpvTrackInfo>, subs: List<MpvTrackInfo>) {
+                                        mpvAudioTracks = audios
+                                        mpvSubTracks = subs
+                                        selectedMpvSubId = subs.firstOrNull { it.selected }?.id
+                                        subtitlesEnabled = selectedMpvSubId != null
+                                        hasAudioTrack = audios.isNotEmpty()
+                                        tracksInspected = true
+                                    }
+                                    override fun onEnded() {
+                                        if (sleepMinutes == -1) {
+                                            sleepMinutes = 0
+                                            enginePause()
+                                            Toast.makeText(context, "本集已播完，睡眠定时已暂停播放", Toast.LENGTH_LONG).show()
+                                        } else if (!session.isLive && autoNext && session.currentIndex + 1 < session.episodes.size) {
+                                            onSwitchEpisode(session.currentIndex + 1)
+                                        }
+                                    }
+                                    override fun onError(message: String) {
+                                        isBuffering = false
+                                        isPlaying = false
+                                        playErrorMsg = message
+                                    }
+                                }
+                                mpvViewRef = this
+                            }
+                        },
+                        update = { view ->
+                            mpvViewRef = view
+                            view.setResizeMode(resizeModeIndex)
+                            view.setSpeed(speed)
+                            view.setVolumePercent(loudnessPercent)
+                            if (mpvPendingUrl.isNotBlank()) {
+                                view.loadMediaIfChanged(mpvLoadNonce, mpvPendingUrl, mpvPendingUa, mpvPendingHeaders)
+                            }
+                        },
+                        onRelease = { view ->
+                            runCatching { view.destroySafe() }
+                            if (mpvViewRef === view) mpvViewRef = null
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                player = exoPlayer
+                                useController = false
+                                keepScreenOn = true
+                            }
+                        },
+                        update = { view ->
+                            view.player = exoPlayer
+                            view.resizeMode = when (resizeModeIndex) {
+                                1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                                else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
 
             // 1.5 纯音频/音乐线路自动检测状态（实际渲染在手势层之上，以便上一曲/暂停/下一曲与点击歌词可正常交互）
@@ -4392,7 +4554,7 @@ fun Media3PlayerOverlay(
             val unsupportedVideoGroup = remember(tracksInspected, exoPlaybackState, videoWidth, videoHeight) {
                 exoPlayer.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.length > 0 && !it.isSupported }
             }
-            if (!resolving && exoPlaybackState == Player.STATE_READY && !hasVideoFrame && unsupportedVideoGroup != null) {
+            if (!useMpv && !resolving && exoPlaybackState == Player.STATE_READY && !hasVideoFrame && unsupportedVideoGroup != null) {
                 val uFmt = unsupportedVideoGroup.getTrackFormat(0)
                 val uCodec = buildString {
                     append((uFmt.sampleMimeType ?: "未知编码").removePrefix("video/"))
@@ -4408,21 +4570,20 @@ fun Media3PlayerOverlay(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("设备暂不支持硬解该视频编码", color = Color(0xFFFFD166), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text("ExoPlayer 暂不支持该视频编码", color = Color(0xFFFFD166), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         Text("检测到编码：$uCodec（当前仅音频播放）", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(onClick = {
+                            Button(onClick = { switchPlayerEngine("mpv") }) { Text("切 MPV 内核播放") }
+                            OutlinedButton(onClick = {
                                 val playLink = resolvedUrl.orEmpty().ifBlank { session.directUrl }
                                 if (playLink.isNotBlank()) {
-                                    exoPlayer.pause()
-                                    isPlaying = false
+                                    enginePause()
                                     runCatching {
                                         val intent = Intent(Intent.ACTION_VIEW).apply { setDataAndType(Uri.parse(playLink), "video/*") }
                                         context.startActivity(Intent.createChooser(intent, "选择外部播放器"))
                                     }
                                 }
                             }) { Text("用外置播放器打开") }
-                            OutlinedButton(onClick = { showEpisodeDialog = true }) { Text("切换线路") }
                         }
                     }
                 }
@@ -4465,7 +4626,7 @@ fun Media3PlayerOverlay(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(isLocked, gesturesEnabled) {
+                    .pointerInput(isLocked, gesturesEnabled, playerEngine) {
                         detectTapGestures(
                             onTap = {
                                 if (activeBottomPanel.isNotEmpty()) {
@@ -4476,26 +4637,26 @@ fun Media3PlayerOverlay(
                             },
                             onDoubleTap = {
                                 if (!isLocked && gesturesEnabled) {
-                                    exoPlayer.playWhenReady = !exoPlayer.playWhenReady
+                                    engineTogglePlay()
                                 }
                             },
                             onLongPress = {
                                 if (!isLocked && gesturesEnabled) {
                                     savedSpeedBeforeLongPress = speed
                                     isLongPressSpeed = true
-                                    exoPlayer.setPlaybackSpeed(2.0f)
+                                    engineSetSpeed(2.0f)
                                 }
                             },
                             onPress = {
                                 tryAwaitRelease()
                                 if (isLongPressSpeed) {
                                     isLongPressSpeed = false
-                                    exoPlayer.setPlaybackSpeed(savedSpeedBeforeLongPress)
+                                    engineSetSpeed(savedSpeedBeforeLongPress)
                                 }
                             }
                         )
                     }
-                    .pointerInput(isLocked, gesturesEnabled, session.isLive, videoBoxSize) {
+                    .pointerInput(isLocked, gesturesEnabled, session.isLive, videoBoxSize, playerEngine) {
                         if (!isLocked && gesturesEnabled && !session.isLive) {
                             var startPosMs = 0L
                             var dragAccumX = 0f
@@ -4508,21 +4669,21 @@ fun Media3PlayerOverlay(
                                 offset.x in edgeX..(videoBoxSize.width - edgeX) &&
                                 offset.y in 90f..bottomY
                             if (dragAllowed) {
-                                    startPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                    startPosMs = engineCurrentPosMs()
                                     dragAccumX = 0f }
                                 },
                                 onHorizontalDrag = { _, dragAmount ->
                             if (dragAllowed) {
                                     dragAccumX += dragAmount
                                     val w = videoBoxSize.width.coerceAtLeast(1).toFloat()
-                                    val dur = exoPlayer.duration.coerceAtLeast(0L)
+                                    val dur = engineDurationMs()
                                     val deltaMs = ((dragAccumX / w) * 90_000f).toLong()
                                     val target = (startPosMs + deltaMs).coerceIn(0L, if (dur > 0L) dur else Long.MAX_VALUE)
                                     seekTargetMs = target
                                     gestureHint = "${formatTimeMs(target)} / ${formatTimeMs(dur)}" }
                                 },
                                 onDragEnd = {
-                                    seekTargetMs?.let { exoPlayer.seekTo(it) }
+                                    seekTargetMs?.let { engineSeekTo(it) }
                                     seekTargetMs = null
                                     gestureHint = null
                                 },
@@ -4591,9 +4752,7 @@ fun Media3PlayerOverlay(
                     onPrev = {
                         if (session.currentIndex > 0) onSwitchEpisode(session.currentIndex - 1)
                     },
-                    onTogglePlay = {
-                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                    },
+                    onTogglePlay = { engineTogglePlay() },
                     onNext = {
                         if (session.currentIndex + 1 < session.episodes.size) onSwitchEpisode(session.currentIndex + 1)
                     },
@@ -4604,10 +4763,7 @@ fun Media3PlayerOverlay(
                             showControls = !showControls
                         }
                     },
-                    onSeekTo = { targetMs ->
-                        exoPlayer.seekTo(targetMs)
-                        currentPosMs = targetMs
-                    },
+                    onSeekTo = { targetMs -> engineSeekTo(targetMs) },
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -4685,7 +4841,7 @@ fun Media3PlayerOverlay(
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Button(onClick = { pendingRefreshResumeMs = exoPlayer.currentPosition.coerceAtLeast(currentPosMs); reloadNonce += 1 }) {
+                            Button(onClick = { pendingRefreshResumeMs = engineCurrentPosMs().coerceAtLeast(currentPosMs); reloadNonce += 1 }) {
                                 Text("重试")
                             }
                             Button(onClick = {
@@ -4854,15 +5010,7 @@ if (showDownloaderPickerDialog) {
                         )
                     }
                     IconButton(
-                        onClick = {
-                            if (exoPlayer.isPlaying) {
-                                exoPlayer.pause()
-                                isPlaying = false
-                            } else {
-                                exoPlayer.play()
-                                isPlaying = true
-                            }
-                        },
+                        onClick = { engineTogglePlay() },
                         modifier = Modifier
                             .size(62.dp)
                             .background(Color.Black.copy(alpha = 0.56f), CircleShape)
@@ -4919,9 +5067,10 @@ if (showDownloaderPickerDialog) {
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         IconButton(onClick = {
-                                            val muted = exoPlayer.volume <= 0.01f
-                                            exoPlayer.volume = if (muted) 1f else 0f
-                                            loudnessPercent = if (muted) 100f else 0f
+                                            val muted = loudnessPercent <= 1f
+                                            val targetPct = if (muted) 100f else 0f
+                                            loudnessPercent = targetPct
+                                            engineSetVolumePercent(targetPct)
                                         }) {
                                             Icon(
                                                 if (loudnessPercent <= 1f) androidx.compose.material.icons.Icons.Filled.VolumeOff else androidx.compose.material.icons.Icons.Filled.VolumeUp,
@@ -4933,7 +5082,7 @@ if (showDownloaderPickerDialog) {
                                             value = loudnessPercent,
                                             onValueChange = {
                                                 loudnessPercent = it
-                                                exoPlayer.volume = (it / 100f).coerceIn(0f, 1f)
+                                                engineSetVolumePercent(it)
                                             },
                                             valueRange = 0f..200f,
                                             modifier = Modifier.weight(1f)
@@ -4952,7 +5101,7 @@ if (showDownloaderPickerDialog) {
                                                 selected = kotlin.math.abs(speed - sp) < 0.05f,
                                                 onClick = {
                                                     speed = sp
-                                                    exoPlayer.setPlaybackSpeed(sp)
+                                                    engineSetSpeed(sp)
                                                     PlayerPrefs.setDefaultSpeed(context, sp)
                                                     activeBottomPanel = ""
                                                 },
@@ -4974,8 +5123,15 @@ if (showDownloaderPickerDialog) {
                                         "$mime$codecTag$supTag"
                                     } else "无视频轨"
                                     val audioFmt = exoPlayer.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.length > 0 }?.getTrackFormat(0)
-                                    val audioCodecText = (audioFmt?.sampleMimeType ?: "无").removePrefix("audio/")
+                                    val audioCodecText = if (useMpv) mpvAudioCodec.ifBlank { "无" } else (audioFmt?.sampleMimeType ?: "无").removePrefix("audio/")
+                                    val shownVideoCodec = if (useMpv) mpvVideoCodec.ifBlank { "检测中" } else videoCodecText
                                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                        Text(
+                                            "内核：${if (useMpv) "MPV (libmpv · 杜比视界/HDR)" else "ExoPlayer"}",
+                                            color = Color(0xFF9BE7FF),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
                                         Text(
                                             "分辨率：$resText ($orientText) · 倍速：${speed}x · 比例：$ratioText",
                                             color = Color.White,
@@ -4987,8 +5143,8 @@ if (showDownloaderPickerDialog) {
                                             style = MaterialTheme.typography.bodySmall
                                         )
                                         Text(
-                                            "编码：视频 $videoCodecText · 音频 $audioCodecText",
-                                            color = if (videoGroup != null && !videoGroup.isSupported) Color(0xFFFFB74D) else Color.White.copy(alpha = 0.75f),
+                                            "编码：视频 $shownVideoCodec · 音频 $audioCodecText",
+                                            color = if (!useMpv && videoGroup != null && !videoGroup.isSupported) Color(0xFFFFB74D) else Color.White.copy(alpha = 0.75f),
                                             style = MaterialTheme.typography.bodySmall
                                         )
                                     }
@@ -5013,7 +5169,7 @@ if (showDownloaderPickerDialog) {
                                         }
                                     }
                                 }
-                                "aspect" -> { Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text("画面比例：", color = Color.White, style = MaterialTheme.typography.bodySmall); listOf(0 to "适应", 1 to "铺满", 2 to "拉伸").forEach { (idx, label) -> FilterChip(selected = resizeModeIndex == idx, onClick = { resizeModeIndex = idx; PlayerPrefs.setResizeMode(context, idx) }, label = { Text(label) }) } } }; "audio" -> { val audioTracks = remember(activeBottomPanel, exoPlayer.currentTracks) { val list = mutableListOf<Triple<String, String, androidx.media3.common.TrackGroup?>>(); list.add(Triple("__default__", "默认音轨", null)); var idx = 1; for (group in exoPlayer.currentTracks.groups) { if (group.type == C.TRACK_TYPE_AUDIO && group.length > 0) { val fmt = group.getTrackFormat(0); val label = listOfNotNull(fmt.label, fmt.language).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "音轨 #$idx" }; list.add(Triple("audio_${idx}_${fmt.id.orEmpty()}", label, group.mediaTrackGroup)); idx++ } }; list }; LazyRow(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { item { Text("音轨：", color = Color.White, style = MaterialTheme.typography.bodySmall) }; items(audioTracks) { (key, label, tg) -> FilterChip(selected = selectedAudioTrackKey == key, onClick = { selectedAudioTrackKey = key; if (tg == null) { exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_AUDIO).build(); Toast.makeText(context, "已切回默认音轨", Toast.LENGTH_SHORT).show() } else { exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon().setOverrideForType(androidx.media3.common.TrackSelectionOverride(tg, 0)).build(); Toast.makeText(context, "已切换音轨：$label", Toast.LENGTH_SHORT).show() } }, label = { Text(label) }) } } }; "skip_outro" -> {
+                                "aspect" -> { Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text("画面比例：", color = Color.White, style = MaterialTheme.typography.bodySmall); listOf(0 to "适应", 1 to "铺满", 2 to "拉伸").forEach { (idx, label) -> FilterChip(selected = resizeModeIndex == idx, onClick = { resizeModeIndex = idx; PlayerPrefs.setResizeMode(context, idx) }, label = { Text(label) }) } } }; "audio" -> { if (useMpv) { LazyRow(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { item { Text("音轨：", color = Color.White, style = MaterialTheme.typography.bodySmall) }; item { FilterChip(selected = selectedAudioTrackKey == "__default__", onClick = { selectedAudioTrackKey = "__default__"; mpvViewRef?.selectAudioTrack(null); Toast.makeText(context, "已切回默认音轨", Toast.LENGTH_SHORT).show() }, label = { Text("默认音轨") }) }; items(mpvAudioTracks) { tr -> val key = "mpv_audio_${tr.id}"; FilterChip(selected = selectedAudioTrackKey == key, onClick = { selectedAudioTrackKey = key; mpvViewRef?.selectAudioTrack(tr.id); Toast.makeText(context, "已切换音轨：${tr.displayLabel}", Toast.LENGTH_SHORT).show() }, label = { Text(tr.displayLabel) }) } } } else { val audioTracks = remember(activeBottomPanel, exoPlayer.currentTracks) { val list = mutableListOf<Triple<String, String, androidx.media3.common.TrackGroup?>>(); list.add(Triple("__default__", "默认音轨", null)); var idx = 1; for (group in exoPlayer.currentTracks.groups) { if (group.type == C.TRACK_TYPE_AUDIO && group.length > 0) { val fmt = group.getTrackFormat(0); val label = listOfNotNull(fmt.label, fmt.language).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "音轨 #$idx" }; list.add(Triple("audio_${idx}_${fmt.id.orEmpty()}", label, group.mediaTrackGroup)); idx++ } }; list }; LazyRow(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { item { Text("音轨：", color = Color.White, style = MaterialTheme.typography.bodySmall) }; items(audioTracks) { (key, label, tg) -> FilterChip(selected = selectedAudioTrackKey == key, onClick = { selectedAudioTrackKey = key; if (tg == null) { exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_AUDIO).build(); Toast.makeText(context, "已切回默认音轨", Toast.LENGTH_SHORT).show() } else { exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon().setOverrideForType(androidx.media3.common.TrackSelectionOverride(tg, 0)).build(); Toast.makeText(context, "已切换音轨：$label", Toast.LENGTH_SHORT).show() } }, label = { Text(label) }) } } } }; "skip_outro" -> {
                                     Row(
                                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -5053,8 +5209,7 @@ if (showDownloaderPickerDialog) {
                                     seekPreviewMs = it.toLong()
                                 },
                                 onValueChangeFinished = {
-                                    exoPlayer.seekTo(seekPreviewMs)
-                                    currentPosMs = seekPreviewMs
+                                    engineSeekTo(seekPreviewMs)
                                     isSeeking = false
                                 },
                                 valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat(),
@@ -5064,7 +5219,7 @@ if (showDownloaderPickerDialog) {
                         }
                     }
 
-                   LazyRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) { item { BottomBarIcon(Icons.Filled.Refresh, "刷新") { pendingRefreshResumeMs = exoPlayer.currentPosition.coerceAtLeast(currentPosMs); reloadNonce += 1; Toast.makeText(context, "正在刷新播放流...", Toast.LENGTH_SHORT).show() } }; item { BottomBarIcon(if (loudnessPercent <= 1f) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, "音量", active = activeBottomPanel == "volume") { activeBottomPanel = if (activeBottomPanel == "volume") "" else "volume" } }; item { BottomBarIcon(Icons.Filled.ChatBubbleOutline, "弹幕", active = danmakuEnabled) { danmakuEnabled = !danmakuEnabled; PlayerPrefs.setDanmakuEnabled(context, danmakuEnabled) } }; item { BottomBarIcon(Icons.Filled.Subtitles, "字幕", active = showSubtitleDialog) { showSubtitleDialog = true } }; item { BottomBarIcon(Icons.Filled.SkipPrevious, if (skipIntroSec > 0) "片头${skipIntroSec}s" else "片头", active = skipIntroSec > 0, onLongClick = { if (skipIntroSec > 0) { skipIntroSec = 0; PlayerPrefs.setIntroSkipSec(context, skipSeriesKey, 0); Toast.makeText(context, "已取消本剧跳过片头记录", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "当前未设置片头跳过", Toast.LENGTH_SHORT).show() } }) { val livePosSec = (exoPlayer.currentPosition / 1000L).toInt(); if (livePosSec > 0) { skipIntroSec = livePosSec; PlayerPrefs.setIntroSkipSec(context, skipSeriesKey, livePosSec); Toast.makeText(context, "已记录本剧跳过片头 ${formatTimeMs(livePosSec * 1000L)}（长按取消）", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "请先播放到片头结束位置再点击", Toast.LENGTH_SHORT).show() } } }; item { BottomBarIcon(Icons.Filled.SkipNext, if (skipOutroSec > 0) "片尾${skipOutroSec}s" else "片尾", active = skipOutroSec > 0, onLongClick = { if (skipOutroSec > 0) { skipOutroSec = 0; PlayerPrefs.setOutroSkipSec(context, skipSeriesKey, 0); Toast.makeText(context, "已取消本剧跳过片尾记录", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "当前未设置片尾跳过", Toast.LENGTH_SHORT).show() } }) { val livePosSec = (exoPlayer.currentPosition / 1000L).toInt(); val liveDurSec = (exoPlayer.duration / 1000L).toInt(); val remSec = (liveDurSec - livePosSec).coerceAtLeast(0); if (liveDurSec > 0 && remSec > 0) { skipOutroSec = remSec; PlayerPrefs.setOutroSkipSec(context, skipSeriesKey, remSec); Toast.makeText(context, "已记录本剧跳过片尾：最后 ${formatTimeMs(remSec * 1000L)}（长按取消）", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "请先播放到片尾开始位置再点击", Toast.LENGTH_SHORT).show() } } }; item { BottomBarIcon(Icons.Filled.BarChart, "详情", active = activeBottomPanel == "info") { activeBottomPanel = if (activeBottomPanel == "info") "" else "info" } }; item { BottomBarIcon(Icons.Filled.AspectRatio, "比例", active = activeBottomPanel == "aspect") { activeBottomPanel = if (activeBottomPanel == "aspect") "" else "aspect" } }; item { BottomBarIcon(Icons.Filled.Audiotrack, "音轨", active = activeBottomPanel == "audio") { activeBottomPanel = if (activeBottomPanel == "audio") "" else "audio" } }; item { BottomBarIcon(Icons.Filled.Download, "下载") { triggerExternalDownload() } }; item { BottomBarIcon(Icons.Filled.VisibilityOff, "无痕", active = incognitoPlay) { incognitoPlay = !incognitoPlay; Toast.makeText(context, if (incognitoPlay) "已开启无痕播放" else "已关闭无痕播放", Toast.LENGTH_SHORT).show() } }; item { BottomBarIcon(Icons.Filled.Speed, if (speed == 1.0f) "倍速" else "${speed}x", active = activeBottomPanel == "speed" || speed != 1.0f) { activeBottomPanel = if (activeBottomPanel == "speed") "" else "speed" } }; item { BottomBarIcon(Icons.Filled.Cast, "投屏", active = showCastDialog) { showCastDialog = true; if (!dlnaScanning && dlnaDevices.isEmpty()) { dlnaScanning = true; playerScope.launch { val arr = runCatching { SolisNative.call("dlna_discover") as? JSONArray }.getOrNull(); val list = mutableListOf<JSONObject>(); if (arr != null) for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { list.add(it) }; dlnaDevices = list; dlnaScanning = false } } } }; item { BottomBarIcon(Icons.Filled.ScreenRotation, if (isLandscape) "竖屏" else "横屏", active = isLandscape) { manualOrientation = true; isLandscape = !isLandscape; activity?.requestedOrientation = if (isLandscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT } }; item { BottomBarIcon(Icons.Filled.OpenInNew, "外置") { val playLink = resolvedUrl.orEmpty().ifBlank { session.directUrl }; if (playLink.isNotBlank()) { exoPlayer.pause(); isPlaying = false; runCatching { val intent = Intent(Intent.ACTION_VIEW).apply { setDataAndType(Uri.parse(playLink), "video/*") }; context.startActivity(Intent.createChooser(intent, "选择外部播放器")) } } else { Toast.makeText(context, "当前没有可播放的视频直链", Toast.LENGTH_SHORT).show() } } } }
+                   LazyRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) { item { BottomBarIcon(Icons.Filled.Refresh, "刷新") { pendingRefreshResumeMs = engineCurrentPosMs().coerceAtLeast(currentPosMs); reloadNonce += 1; Toast.makeText(context, "正在刷新播放流...", Toast.LENGTH_SHORT).show() } }; item { BottomBarIcon(Icons.Filled.Memory, if (useMpv) "MPV" else "Exo", active = useMpv) { switchPlayerEngine(if (useMpv) "exo" else "mpv") } }; item { BottomBarIcon(if (loudnessPercent <= 1f) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, "音量", active = activeBottomPanel == "volume") { activeBottomPanel = if (activeBottomPanel == "volume") "" else "volume" } }; item { BottomBarIcon(Icons.Filled.ChatBubbleOutline, "弹幕", active = danmakuEnabled) { danmakuEnabled = !danmakuEnabled; PlayerPrefs.setDanmakuEnabled(context, danmakuEnabled) } }; item { BottomBarIcon(Icons.Filled.Subtitles, "字幕", active = showSubtitleDialog) { showSubtitleDialog = true } }; item { BottomBarIcon(Icons.Filled.SkipPrevious, if (skipIntroSec > 0) "片头${skipIntroSec}s" else "片头", active = skipIntroSec > 0, onLongClick = { if (skipIntroSec > 0) { skipIntroSec = 0; PlayerPrefs.setIntroSkipSec(context, skipSeriesKey, 0); Toast.makeText(context, "已取消本剧跳过片头记录", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "当前未设置片头跳过", Toast.LENGTH_SHORT).show() } }) { val livePosSec = (engineCurrentPosMs() / 1000L).toInt(); if (livePosSec > 0) { skipIntroSec = livePosSec; PlayerPrefs.setIntroSkipSec(context, skipSeriesKey, livePosSec); Toast.makeText(context, "已记录本剧跳过片头 ${formatTimeMs(livePosSec * 1000L)}（长按取消）", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "请先播放到片头结束位置再点击", Toast.LENGTH_SHORT).show() } } }; item { BottomBarIcon(Icons.Filled.SkipNext, if (skipOutroSec > 0) "片尾${skipOutroSec}s" else "片尾", active = skipOutroSec > 0, onLongClick = { if (skipOutroSec > 0) { skipOutroSec = 0; PlayerPrefs.setOutroSkipSec(context, skipSeriesKey, 0); Toast.makeText(context, "已取消本剧跳过片尾记录", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "当前未设置片尾跳过", Toast.LENGTH_SHORT).show() } }) { val livePosSec = (engineCurrentPosMs() / 1000L).toInt(); val liveDurSec = (engineDurationMs() / 1000L).toInt(); val remSec = (liveDurSec - livePosSec).coerceAtLeast(0); if (liveDurSec > 0 && remSec > 0) { skipOutroSec = remSec; PlayerPrefs.setOutroSkipSec(context, skipSeriesKey, remSec); Toast.makeText(context, "已记录本剧跳过片尾：最后 ${formatTimeMs(remSec * 1000L)}（长按取消）", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "请先播放到片尾开始位置再点击", Toast.LENGTH_SHORT).show() } } }; item { BottomBarIcon(Icons.Filled.BarChart, "详情", active = activeBottomPanel == "info") { activeBottomPanel = if (activeBottomPanel == "info") "" else "info" } }; item { BottomBarIcon(Icons.Filled.AspectRatio, "比例", active = activeBottomPanel == "aspect") { activeBottomPanel = if (activeBottomPanel == "aspect") "" else "aspect" } }; item { BottomBarIcon(Icons.Filled.Audiotrack, "音轨", active = activeBottomPanel == "audio") { activeBottomPanel = if (activeBottomPanel == "audio") "" else "audio" } }; item { BottomBarIcon(Icons.Filled.Download, "下载") { triggerExternalDownload() } }; item { BottomBarIcon(Icons.Filled.VisibilityOff, "无痕", active = incognitoPlay) { incognitoPlay = !incognitoPlay; Toast.makeText(context, if (incognitoPlay) "已开启无痕播放" else "已关闭无痕播放", Toast.LENGTH_SHORT).show() } }; item { BottomBarIcon(Icons.Filled.Speed, if (speed == 1.0f) "倍速" else "${speed}x", active = activeBottomPanel == "speed" || speed != 1.0f) { activeBottomPanel = if (activeBottomPanel == "speed") "" else "speed" } }; item { BottomBarIcon(Icons.Filled.Cast, "投屏", active = showCastDialog) { showCastDialog = true; if (!dlnaScanning && dlnaDevices.isEmpty()) { dlnaScanning = true; playerScope.launch { val arr = runCatching { SolisNative.call("dlna_discover") as? JSONArray }.getOrNull(); val list = mutableListOf<JSONObject>(); if (arr != null) for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { list.add(it) }; dlnaDevices = list; dlnaScanning = false } } } }; item { BottomBarIcon(Icons.Filled.ScreenRotation, if (isLandscape) "竖屏" else "横屏", active = isLandscape) { manualOrientation = true; isLandscape = !isLandscape; activity?.requestedOrientation = if (isLandscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT } }; item { BottomBarIcon(Icons.Filled.OpenInNew, "外置") { val playLink = resolvedUrl.orEmpty().ifBlank { session.directUrl }; if (playLink.isNotBlank()) { enginePause(); runCatching { val intent = Intent(Intent.ACTION_VIEW).apply { setDataAndType(Uri.parse(playLink), "video/*") }; context.startActivity(Intent.createChooser(intent, "选择外部播放器")) } } else { Toast.makeText(context, "当前没有可播放的视频直链", Toast.LENGTH_SHORT).show() } } } }
                 }
             }
 
@@ -5090,8 +5245,36 @@ if (showDownloaderPickerDialog) {
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("视频自带字幕", style = MaterialTheme.typography.labelLarge)
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(embeddedTextTracks) { (label, tg) ->
+                            if (useMpv) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    item {
+                                        FilterChip(
+                                            selected = !subtitlesEnabled || selectedMpvSubId == null,
+                                            onClick = {
+                                                subtitlesEnabled = false
+                                                selectedMpvSubId = null
+                                                mpvViewRef?.selectSubtitleTrack(null)
+                                                Toast.makeText(context, "已关闭字幕", Toast.LENGTH_SHORT).show()
+                                            },
+                                            label = { Text("关闭字幕") }
+                                        )
+                                    }
+                                    items(mpvSubTracks) { sub ->
+                                        FilterChip(
+                                            selected = subtitlesEnabled && selectedMpvSubId == sub.id,
+                                            onClick = {
+                                                subtitlesEnabled = true
+                                                selectedMpvSubId = sub.id
+                                                mpvViewRef?.selectSubtitleTrack(sub.id)
+                                                Toast.makeText(context, "已切换字幕：${sub.displayLabel}", Toast.LENGTH_SHORT).show()
+                                            },
+                                            label = { Text(sub.displayLabel) }
+                                        )
+                                    }
+                                }
+                            } else {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(embeddedTextTracks) { (label, tg) ->
                                     FilterChip(
                                         selected = (tg == null && !subtitlesEnabled),
                                         onClick = {
@@ -5111,6 +5294,7 @@ if (showDownloaderPickerDialog) {
                                         label = { Text(label) }
                                     )
                                 }
+                            }
                             }
                             HorizontalDivider()
                             Text("在线网络搜索字幕", style = MaterialTheme.typography.labelLarge)
@@ -5157,7 +5341,11 @@ if (showDownloaderPickerDialog) {
                                                     val path = res?.optString("path", "").orEmpty()
                                                     val playUrl = resolvedUrl.orEmpty().ifBlank { session.directUrl }
                                                     if (path.isNotBlank() && playUrl.isNotBlank()) {
-                                                        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                                        if (useMpv) {
+                                                            subtitlesEnabled = true
+                                                            mpvViewRef?.addExternalSubtitle(path)
+                                                        } else {
+                                                            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                                                         val mime = if (path.endsWith(".ass", true)) androidx.media3.common.MimeTypes.TEXT_SSA else if (path.endsWith(".vtt", true)) androidx.media3.common.MimeTypes.TEXT_VTT else androidx.media3.common.MimeTypes.APPLICATION_SUBRIP
                                                         val subCfg = MediaItem.SubtitleConfiguration.Builder(android.net.Uri.fromFile(File(path)))
                                                             .setMimeType(mime)
@@ -5169,6 +5357,7 @@ if (showDownloaderPickerDialog) {
                                                         exoPlayer.setMediaItem(itemWithSub, pos)
                                                         exoPlayer.prepare()
                                                         exoPlayer.playWhenReady = true
+                                                        }
                                                         Toast.makeText(context, "在线字幕挂载成功！", Toast.LENGTH_SHORT).show()
                                                     } else {
                                                         Toast.makeText(context, "下载字幕失败", Toast.LENGTH_SHORT).show()
