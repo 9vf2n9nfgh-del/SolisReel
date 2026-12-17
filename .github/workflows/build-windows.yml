@@ -117,7 +117,22 @@ jobs:
             $sysDll = Join-Path "$env:SystemRoot\System32" $dllName
             if (Test-Path $sysDll) { Copy-Item $sysDll "dist\SolisReel\$dllName" -Force }
           }
-
+          # 内置官方 64 位 vulkan-1.dll，解决老旧/精简 Win10 缺少 Vulkan 运行库导致 libmpv-2.dll 加载失败 (os error 126)
+          $sysVk = Join-Path $env:WINDIR "System32\vulkan-1.dll"
+          if (Test-Path $sysVk) { 
+            Copy-Item $sysVk "dist\SolisReel\vulkan-1.dll" -Force
+            Write-Host "Bundled vulkan-1.dll from System32"
+          } else {
+            Write-Host "Downloading official LunarG vulkan-1.dll (x64)..."
+            Invoke-WebRequest -Uri "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-runtime-components.zip" -OutFile "vk-rt.zip"
+            New-Item -ItemType Directory -Force -Path "vk-extract" | Out-Null
+            Expand-Archive -Path "vk-rt.zip" -DestinationPath "vk-extract" -Force
+            $vkDll = Get-ChildItem -Path "vk-extract" -Recurse -Filter "vulkan-1.dll" | Where-Object { $_.DirectoryName -match "x64" } | Select-Object -First 1
+            if (-not $vkDll) { throw "x64 vulkan-1.dll not found in LunarG archive" }
+            Copy-Item $vkDll.FullName "dist\SolisReel\vulkan-1.dll" -Force
+            Write-Host "Bundled official x64 vulkan-1.dll ($([math]::Round($vkDll.Length/1KB)) KB)"
+          }
+          
       - name: Package portable ZIP
         shell: pwsh
         run: |
