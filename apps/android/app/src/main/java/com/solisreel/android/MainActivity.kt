@@ -3317,6 +3317,36 @@ Toast.makeText(context, "\u5df2\u5bfc\u51fa\u5230 $savedPath", Toast.LENGTH_SHOR
                                 Text(">", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
+                                                Surface(
+                                                    modifier = Modifier.fillMaxWidth().clickable {
+                                                        val tgUrl = "https://t.me/+Q-VmBQPgyOo1YWI1"
+                                                        val opened = runCatching {
+                                                            context.startActivity(
+                                                                Intent(Intent.ACTION_VIEW, android.net.Uri.parse(tgUrl)).apply {
+                                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                                }
+                                                            )
+                                                        }.isSuccess
+                                                        if (!opened) {
+                                                            runCatching {
+                                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Telegram", tgUrl))
+                                                            }
+                                                            Toast.makeText(context, "已复制群链接：$tgUrl", Toast.LENGTH_LONG).show()
+                                                        }
+                                                    },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                                ) {
+                                                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                        Icon(imageVector = Icons.Default.Send, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                            Text("Telegram 交流反馈群", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                                            Text("问题反馈、版本动态与使用交流 · 点击加入", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                        }
+                                                        Text(">", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                }
                     }
                 }
                 if (pendingUpdateVer != null) {
