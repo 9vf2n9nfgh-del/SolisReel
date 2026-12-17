@@ -122,6 +122,7 @@ fun FavoritesListSection(onQuickSearch: (String) -> Unit) {
 @Composable
 fun MobilePlayerSettingsCard() {
     val context = LocalContext.current
+    var playerEngine by remember { mutableStateOf(PlayerPrefs.getPlayerEngine(context)) }
     var defaultSpeed by remember { mutableStateOf(PlayerPrefs.getDefaultSpeed(context)) }
     var resizeMode by remember { mutableStateOf(PlayerPrefs.getResizeMode(context)) }
     var skipIntroSec by remember { mutableStateOf(PlayerPrefs.getSkipIntroSec(context)) }
@@ -147,6 +148,37 @@ fun MobilePlayerSettingsCard() {
                 text = "播放器默认设置",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
+            )
+
+            Text(
+                text = "默认播放内核",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "exo" to "ExoPlayer（轻量硬解）",
+                    "mpv" to "MPV（杜比视界 / HDR）"
+                ).forEach { (eng, label) ->
+                    FilterChip(
+                        selected = playerEngine == eng,
+                        onClick = {
+                            playerEngine = eng
+                            PlayerPrefs.setPlayerEngine(context, eng)
+                        },
+                        label = { Text(label) }
+                    )
+                }
+            }
+            Text(
+                text = "遇杜比视界/HDR 黑屏或偏色时建议选 MPV（播放页也支持一键热切换）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             Text(
