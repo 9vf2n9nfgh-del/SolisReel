@@ -1,6 +1,7 @@
 package com.solisreel.android
 
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.AttributeSet
@@ -9,6 +10,7 @@ import `is`.xyz.mpv.BaseMPVView
 import `is`.xyz.mpv.MPV
 import `is`.xyz.mpv.MPVNode
 import java.io.File
+import java.util.Locale
 
 data class MpvTrackInfo(
     val id: Int,
@@ -77,6 +79,13 @@ class SolisMpvView @JvmOverloads constructor(
     private var pendingResizeMode: Int = 0
     private var lastLoadedNonce: Int = -1
     private var endHandledForCurrentFile: Boolean = false
+    private var lastLoadedUrl: String = ""
+    private var lastLoadedUa: String? = null
+    private var lastLoadedHeaders: Map<String, String> = emptyMap()
+    @Volatile private var fileActive: Boolean = false
+    @Volatile private var lastSeekTargetMs: Long = -1L
+    @Volatile private var lastSeekWallMs: Long = 0L
+    private var seekReloadAttemptedForTarget: Long = -1L
 
     private val eventObserver = object : MPV.EventObserver {
         override fun eventProperty(property: String) {}
@@ -131,7 +140,9 @@ class SolisMpvView @JvmOverloads constructor(
                 }
                 "eof-reached" -> {
                     if (value && !endHandledForCurrentFile) {
+                        if (trySeekReloadOnEarlyEnd()) return
                         endHandledForCurrentFile = true
+                        fileActive = false
                         isPlayingState = false
                         isBufferingState = false
                         mainHandler.post {
@@ -165,12 +176,18 @@ class SolisMpvView @JvmOverloads constructor(
             when (eventId) {
                 MPV.mpvEvent.MPV_EVENT_START_FILE -> {
                     endHandledForCurrentFile = false
+                    fileActive = true
+                    isBufferingState = true
+                    mainHandler.post { listener?.onBufferingChanged(true) }
+                }
+                MPV.mpvEvent.MPV_EVENT_SEEK -> {
                     isBufferingState = true
                     mainHandler.post { listener?.onBufferingChanged(true) }
                 }
                 MPV.mpvEvent.MPV_EVENT_FILE_LOADED,
                 MPV.mpvEvent.MPV_EVENT_PLAYBACK_RESTART -> {
-                    if (eventId == MPV.mpvEvent.MPV_EVENT_FILE_LOADED && !userPaused) {
+                    fileActive = true
+                    if (!userPaused) {
                         runCatching { mpv.setPropertyBoolean("pause", false) }
                     }
                     isBufferingState = false
@@ -205,9 +222,15 @@ class SolisMpvView @JvmOverloads constructor(
                     }
                 }
                 MPV.mpvEvent.MPV_EVENT_END_FILE -> {
-                    val reason = runCatching { data.get("reason")?.asString() }.getOrNull().orEmpty()
+                   val reasonNode = runCatching { data.get("reason") }.getOrNull()
+                    val reasonStr = runCatching { reasonNode?.asString() }.getOrNull().orEmpty()
+                    val reasonInt = runCatching { reasonNode?.asInt()?.toInt() }.getOrNull()
                     val err = runCatching { data.get("file_error")?.asString() }.getOrNull().orEmpty()
-                    if (reason == "error" || err.isNotBlank()) {
+                    val isError = reasonStr == "error" || reasonInt == 4 || err.isNotBlank()
+                    val isEof = reasonStr == "eof" || reasonInt == 0
+                    if (isError) {
+                        if (trySeekReloadOnEarlyEnd()) return
+                        fileActive = false
                         isBufferingState = false
                         isPlayingState = false
                         mainHandler.post {
@@ -215,8 +238,10 @@ class SolisMpvView @JvmOverloads constructor(
                             listener?.onPlayingChanged(false)
                             listener?.onError("MPV 播放失败：${err.ifBlank { "无法加载视频流" }}")
                         }
-                    } else if (reason == "eof" && !endHandledForCurrentFile) {
+                    } else if (isEof && !endHandledForCurrentFile) {
+                        if (trySeekReloadOnEarlyEnd()) return
                         endHandledForCurrentFile = true
+                        fileActive = false
                         isBufferingState = false
                         isPlayingState = false
                         mainHandler.post {
@@ -224,6 +249,7 @@ class SolisMpvView @JvmOverloads constructor(
                             listener?.onPlayingChanged(false)
                             listener?.onEnded()
                         }
+                    }
                     }
                 }
             }
@@ -248,10 +274,11 @@ class SolisMpvView @JvmOverloads constructor(
     }
 
     override fun initOptions() {
-        setVo("gpu-next")
+       setVo(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) "gpu-next" else "gpu")
         mpv.setOptionString("gpu-context", "android")
         mpv.setOptionString("opengl-es", "yes")
         mpv.setOptionString("profile", "fast")
+        mpv.setOptionString("idle", "yes")
         mpv.setOptionString("vd-lavc-threads", "0")
         mpv.setOptionString("hwdec", "mediacodec,mediacodec-copy")
         mpv.setOptionString("hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1")
@@ -259,12 +286,17 @@ class SolisMpvView @JvmOverloads constructor(
         mpv.setOptionString("tone-mapping", "auto")
         mpv.setOptionString("hdr-compute-peak", "yes")
         mpv.setOptionString("force-seekable", "yes")
-        mpv.setOptionString("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5")
+        mpv.setOptionString("stream-lavf-o", "reconnect=1,reconnect_on_network_error=1,reconnect_delay_max=5")
+        mpv.setOptionString("demuxer-lavf-probesize", "2097152")
+        mpv.setOptionString("demuxer-lavf-analyzeduration", "1.5")
+        mpv.setOptionString("demuxer-lavf-o", "extension_picky=0")
         mpv.setOptionString("cache", "yes")
+        mpv.setOptionString("cache-pause-initial", "no")
+        mpv.setOptionString("cache-pause-wait", "2.0")
         mpv.setOptionString("demuxer-max-bytes", "64MiB")
         mpv.setOptionString("demuxer-max-back-bytes", "32MiB")
         mpv.setOptionString("tls-verify", "no")
-        mpv.setOptionString("network-timeout", "20")
+        mpv.setOptionString("network-timeout", "30")
         mpv.setOptionString("volume-max", "200")
         mpv.setOptionString("sub-auto", "no")
         mpv.setOptionString("sub-font-size", "42")
@@ -287,20 +319,82 @@ class SolisMpvView @JvmOverloads constructor(
         mpv.observeProperty("video-codec", MPV.mpvFormat.MPV_FORMAT_STRING)
         mpv.observeProperty("audio-codec-name", MPV.mpvFormat.MPV_FORMAT_STRING)
     }
+    private fun trySeekReloadOnEarlyEnd(): Boolean {
+        if (destroyed || !initialized || lastLoadedUrl.isBlank()) return false
+val target = lastSeekTargetMs
+if (target < 0L) return false
+val elapsed = System.currentTimeMillis() - lastSeekWallMs
+if (lastSeekWallMs <= 0L || elapsed > 8_000L) return false
+if (durationMs > 0L && durationMs - target <= 12_000L) return false
+if (seekReloadAttemptedForTarget == target) return false
+seekReloadAttemptedForTarget = target
+mainHandler.post {
+        if (!destroyed) {
+                reloadCurrentAt(target)
+            }
+        }
+        return true
+    }
 
+    private fun reloadCurrentAt(positionMs: Long) {
+        if (destroyed || !initialized || lastLoadedUrl.isBlank()) return
+        val safeMs = positionMs.coerceAtLeast(0L)
+        endHandledForCurrentFile = false
+        currentPositionMs = safeMs
+        isBufferingState = true
+        fileActive = true
+        runCatching {
+            if (!lastLoadedUa.isNullOrBlank()) {
+                mpv.setPropertyString("user-agent", lastLoadedUa)
+            }
+            if (lastLoadedHeaders.isNotEmpty()) {
+                val nodes: Array<MPVNode> = lastLoadedHeaders.entries
+                    .filter { it.key.isNotBlank() && it.value.isNotBlank() }
+                    .map { MPVNode.StringNode("${it.key}: ${it.value}") as MPVNode }
+                    .toTypedArray()
+                mpv.setPropertyNode("http-header-fields", MPVNode.ArrayNode(nodes))
+            } else {
+                mpv.setPropertyNode("http-header-fields", MPVNode.ArrayNode(emptyArray()))
+            }
+            val startStr = if (safeMs > 1_000L) {
+                String.format(Locale.US, "%.1f", safeMs / 1000.0)
+            } else {
+                "none"
+            }
+            mpv.setPropertyString("start", startStr)
+            if (holder.surface?.isValid == true) {
+                mpv.command("loadfile", lastLoadedUrl, "replace")
+                if (!userPaused) {
+                    mpv.setPropertyBoolean("pause", false)
+                }
+            } else {
+                playFile(lastLoadedUrl)
+            }
+        }.onFailure {
+            Log.e("SolisMpvView", "Failed to reload media in libmpv", it)
+        }
+    }
+    
     fun loadMediaIfChanged(
         nonce: Int,
         url: String,
         userAgent: String?,
         headers: Map<String, String>,
-        preferSoftwareForDv: Boolean = false
+        preferSoftwareForDv: Boolean = false,
+        startPositionMs: Long = 0L
     ) {
         if (destroyed || !initialized || url.isBlank()) return
         if (nonce == lastLoadedNonce) return
         lastLoadedNonce = nonce
+        lastLoadedUrl = url
+        lastLoadedUa = userAgent
+        lastLoadedHeaders = headers
+        fileActive = true
+        lastSeekTargetMs = -1L
+        seekReloadAttemptedForTarget = -1L
         endHandledForCurrentFile = false
         userPaused = false
-        currentPositionMs = 0L
+        currentPositionMs = startPositionMs.coerceAtLeast(0L)
         durationMs = 0L
         videoWidth = 0
         videoHeight = 0
@@ -323,6 +417,13 @@ class SolisMpvView @JvmOverloads constructor(
                 mpv.setPropertyNode("http-header-fields", MPVNode.ArrayNode(emptyArray()))
             }
             if (holder.surface?.isValid == true) {
+               
+            val startStr = if (startPositionMs > 1_000L) {
+                String.format(Locale.US, "%.1f", startPositionMs / 1000.0)
+            } else {
+                "none"
+            }
+            mpv.setPropertyString("start", startStr) 
                 mpv.command("loadfile", url, "replace")
                 mpv.setPropertyBoolean("pause", false)
             } else {
@@ -337,6 +438,11 @@ class SolisMpvView @JvmOverloads constructor(
     fun play() {
         if (!initialized || destroyed) return
         userPaused = false
+        if (!fileActive && lastLoadedUrl.isNotBlank()) {
+            reloadCurrentAt(currentPositionMs)
+            isPlayingState = true
+            return
+        }
         runCatching { mpv.setPropertyBoolean("pause", false) }
         isPlayingState = true
     }
@@ -350,6 +456,7 @@ class SolisMpvView @JvmOverloads constructor(
 
     fun stop() {
         if (!initialized || destroyed) return
+        fileActive = false
         runCatching { mpv.command("stop") }
         isPlayingState = false
         isBufferingState = false
@@ -357,9 +464,22 @@ class SolisMpvView @JvmOverloads constructor(
 
     fun seekTo(positionMs: Long) {
         if (!initialized || destroyed) return
-        val sec = (positionMs.coerceAtLeast(0L) / 1000.0)
-        runCatching { mpv.command("seek", sec.toString(), "absolute+keyframes") }
-        currentPositionMs = positionMs.coerceAtLeast(0L)
+        val safeMs = positionMs.coerceAtLeast(0L)
+        lastSeekTargetMs = safeMs
+        lastSeekWallMs = System.currentTimeMillis()
+        currentPositionMs = safeMs
+        val isIdle = runCatching { mpv.getPropertyBoolean("idle-active") }.getOrDefault(false)
+        if ((isIdle || !fileActive) && lastLoadedUrl.isNotBlank()) {
+            reloadCurrentAt(safeMs)
+            return
+        }
+        val secStr = String.format(Locale.US, "%.3f", safeMs / 1000.0)
+        runCatching {
+            mpv.command("seek", secStr, "absolute+keyframes")
+            if (!userPaused) {
+                mpv.setPropertyBoolean("pause", false)
+            }
+        }
     }
 
     fun toggleSoftwareDecode(): Boolean {
@@ -367,6 +487,9 @@ class SolisMpvView @JvmOverloads constructor(
         if (initialized && !destroyed) {
             runCatching {
                 mpv.setPropertyString("hwdec", if (isSoftwareDecode) "no" else "mediacodec,mediacodec-copy")
+                if (!userPaused && fileActive) {
+                    mpv.setPropertyBoolean("pause", false)
+                }
             }
         }
         return isSoftwareDecode
