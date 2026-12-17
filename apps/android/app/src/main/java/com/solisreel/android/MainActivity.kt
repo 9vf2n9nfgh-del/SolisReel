@@ -4309,11 +4309,27 @@ fun Media3PlayerOverlay(
         }
         if (playErrorMsg == null && useMpv) {
             isBuffering = true
+            val initialResumeMs = if (!session.isLive) {
+                val epName = session.episodes.getOrNull(session.currentIndex)?.name.orEmpty()
+                val epKey = PlayerPrefs.buildEpisodeProgressKey(session.sourceKey, session.vodId, session.title, epName, session.currentIndex)
+                val savedEp = PlayerPrefs.getEpisodeProgress(context, epKey)
+                val savedHist = PlayerPrefs.getWatchHistoryItem(context, session.sourceKey, session.vodId, session.title)?.takeIf { it.episodeName == epName || it.episodeUrl == session.directUrl }?.positionMs ?: 0L
+                val candidate = pendingRefreshResumeMs ?: if (savedEp > 0L) savedEp else savedHist
+                if (candidate > 3_000L) candidate else 0L
+            } else 0L
+            if (initialResumeMs > 3_000L) {
+                resumeAppliedForEp = true
+                introAppliedForEp = true
+                pendingRefreshResumeMs = null
+                Toast.makeText(context, "已自动续播至 ${formatTimeMs(initialResumeMs)}", Toast.LENGTH_SHORT).show()
+            }
             mpvPendingUrl = finalUrl
             mpvPendingUa = effectiveUa
             mpvPendingHeaders = headerMap.toMap()
+            mpvPendingStartMs = initialResumeMs
+            mpvSoftwareDecode = isLikelyDolbyVision
             mpvLoadNonce += 1
-            mpvViewRef?.loadMediaIfChanged(mpvLoadNonce, finalUrl, effectiveUa, mpvPendingHeaders, preferSoftwareForDv = isLikelyDolbyVision)
+            mpvViewRef?.loadMediaIfChanged(mpvLoadNonce, finalUrl, effectiveUa, mpvPendingHeaders, preferSoftwareForDv = isLikelyDolbyVision, startPositionMs = initialResumeMs)
         } else if (playErrorMsg == null) {
             val isLocalProxyStream = finalUrl.contains("127.0.0.1") || finalUrl.contains("localhost")
             val dsFactory = DefaultHttpDataSource.Factory().setConnectTimeoutMs(8_000).setReadTimeoutMs(if (isLocalProxyStream) 30_000 else 15_000)
@@ -4541,7 +4557,7 @@ fun Media3PlayerOverlay(
                             view.setSpeed(speed)
                             view.setVolumePercent(loudnessPercent)
                             if (mpvPendingUrl.isNotBlank()) {
-                                view.loadMediaIfChanged(mpvLoadNonce, mpvPendingUrl, mpvPendingUa, mpvPendingHeaders, preferSoftwareForDv = isLikelyDolbyVision)
+                                view.loadMediaIfChanged(mpvLoadNonce, mpvPendingUrl, mpvPendingUa, mpvPendingHeaders, preferSoftwareForDv = isLikelyDolbyVision, startPositionMs = mpvPendingStartMs)
                             }
                         },
                         onRelease = { view ->
@@ -4589,6 +4605,13 @@ fun Media3PlayerOverlay(
             val showAudioVisual = isConfirmedPureAudioCandidate && audioVisualConfirmed
             val unsupportedVideoGroup = remember(tracksInspected, exoPlaybackState, videoWidth, videoHeight) {
                 exoPlayer.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.length > 0 && !it.isSupported }
+            }
+            LaunchedEffect(unsupportedVideoGroup, useMpv, preferredEngineMode, resolving, exoPlaybackState, hasVideoFrame) {
+                if (preferredEngineMode == "auto" && !useMpv && !resolving && exoPlaybackState == Player.STATE_READY && !hasVideoFrame && !autoFallbackUsedForEp && unsupportedVideoGroup != null) {
+                    autoFallbackUsedForEp = true
+                    Toast.makeText(context, "检测到不支持编码，已自动切换 MPV 播放", Toast.LENGTH_SHORT).show()
+                    switchPlayerEngine("mpv")
+                }
             }
             if (!useMpv && !resolving && exoPlaybackState == Player.STATE_READY && !hasVideoFrame && unsupportedVideoGroup != null) {
                 val uFmt = unsupportedVideoGroup.getTrackFormat(0)
@@ -4955,7 +4978,7 @@ if (showDownloaderPickerDialog) {
     )
 }
             // 3. 顶部悬浮条（左：返回 + 标题/副标题；右上角：睡眠定时 + 选集，纯图标无文字）
-            androidx.compose.animation.AnimatedVisibility(visible = showControls && !isLocked, modifier = Modifier, enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 2 }, exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 2 }) {
+            androidx.compose.animation.AnimatedVisibility(visible = showControls && !isLocked, modifier = Modifier.align(Alignment.TopCenter), enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 2 }, exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 2 }) {
                 val mainTitle = session.title.substringBefore(" - ")
                 val subTitle = listOfNotNull(
                     session.title.substringAfter(" - ", "").takeIf { it.isNotBlank() },
@@ -5184,16 +5207,16 @@ if (showDownloaderPickerDialog) {
                                             style = MaterialTheme.typography.bodySmall
                                         )
                                         if (useMpv) {
-                                            var mpvSwMode by remember(activeBottomPanel, mpvViewRef?.isSoftwareDecode) { mutableStateOf(mpvViewRef?.isSoftwareDecode ?: false) }
+                                            
                                             Spacer(modifier = Modifier.height(6.dp))
                                             FilterChip(
-                                                selected = mpvSwMode,
+                                                selected = mpvSoftwareDecode,
                                                 onClick = {
-                                                    val sw = mpvViewRef?.toggleSoftwareDecode() ?: mpvSwMode
-                                                    mpvSwMode = sw
+                                                    val sw = mpvViewRef?.toggleSoftwareDecode() ?: !mpvSoftwareDecode
+                                                    mpvSoftwareDecode = sw
                                                     Toast.makeText(context, if (sw) "MPV 软解 (杜比视界色彩映射)" else "MPV 硬解", Toast.LENGTH_SHORT).show()
                                                 },
-                                                label = { Text(if (mpvSwMode) "切换硬解/软解(DV) · 当前软解" else "切换硬解/软解(DV) · 当前硬解", style = MaterialTheme.typography.labelSmall) }
+                                                label = { Text(if (mpvSoftwareDecode) "解码方式：软解(DV) · 点击切硬解" else "解码方式：硬解 · 点击切软解(DV)", style = MaterialTheme.typography.labelSmall) }
                                             )
                                         }
                                     }
@@ -5268,7 +5291,7 @@ if (showDownloaderPickerDialog) {
                         }
                     }
 
-                   LazyRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) { item { BottomBarIcon(Icons.Filled.Refresh, "刷新") { pendingRefreshResumeMs = engineCurrentPosMs().coerceAtLeast(currentPosMs); reloadNonce += 1; Toast.makeText(context, "正在刷新播放流...", Toast.LENGTH_SHORT).show() } }; item { BottomBarIcon(Icons.Filled.Memory, if (useMpv) "MPV" else "Exo", active = useMpv) { switchPlayerEngine(if (useMpv) "exo" else "mpv") } }; item { BottomBarIcon(if (loudnessPercent <= 1f) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, "音量", active = activeBottomPanel == "volume") { activeBottomPanel = if (activeBottomPanel == "volume") "" else "volume" } }; item { BottomBarIcon(Icons.Filled.ChatBubbleOutline, "弹幕", active = danmakuEnabled) { danmakuEnabled = !danmakuEnabled; PlayerPrefs.setDanmakuEnabled(context, danmakuEnabled) } }; item { BottomBarIcon(Icons.Filled.Subtitles, "字幕", active = showSubtitleDialog) { showSubtitleDialog = true } }; item { BottomBarIcon(Icons.Filled.SkipPrevious, if (skipIntroSec > 0) "片头${skipIntroSec}s" else "片头", active = skipIntroSec > 0, onLongClick = { if (skipIntroSec > 0) { skipIntroSec = 0; PlayerPrefs.setIntroSkipSec(context, skipSeriesKey, 0); Toast.makeText(context, "已取消本剧跳过片头记录", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "当前未设置片头跳过", Toast.LENGTH_SHORT).show() } }) { val livePosSec = (engineCurrentPosMs() / 1000L).toInt(); if (livePosSec > 0) { skipIntroSec = livePosSec; PlayerPrefs.setIntroSkipSec(context, skipSeriesKey, livePosSec); Toast.makeText(context, "已记录本剧跳过片头 ${formatTimeMs(livePosSec * 1000L)}（长按取消）", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "请先播放到片头结束位置再点击", Toast.LENGTH_SHORT).show() } } }; item { BottomBarIcon(Icons.Filled.SkipNext, if (skipOutroSec > 0) "片尾${skipOutroSec}s" else "片尾", active = skipOutroSec > 0, onLongClick = { if (skipOutroSec > 0) { skipOutroSec = 0; PlayerPrefs.setOutroSkipSec(context, skipSeriesKey, 0); Toast.makeText(context, "已取消本剧跳过片尾记录", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "当前未设置片尾跳过", Toast.LENGTH_SHORT).show() } }) { val livePosSec = (engineCurrentPosMs() / 1000L).toInt(); val liveDurSec = (engineDurationMs() / 1000L).toInt(); val remSec = (liveDurSec - livePosSec).coerceAtLeast(0); if (liveDurSec > 0 && remSec > 0) { skipOutroSec = remSec; PlayerPrefs.setOutroSkipSec(context, skipSeriesKey, remSec); Toast.makeText(context, "已记录本剧跳过片尾：最后 ${formatTimeMs(remSec * 1000L)}（长按取消）", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "请先播放到片尾开始位置再点击", Toast.LENGTH_SHORT).show() } } }; item { BottomBarIcon(Icons.Filled.BarChart, "详情", active = activeBottomPanel == "info") { activeBottomPanel = if (activeBottomPanel == "info") "" else "info" } }; item { BottomBarIcon(Icons.Filled.AspectRatio, "比例", active = activeBottomPanel == "aspect") { activeBottomPanel = if (activeBottomPanel == "aspect") "" else "aspect" } }; item { BottomBarIcon(Icons.Filled.Audiotrack, "音轨", active = activeBottomPanel == "audio") { activeBottomPanel = if (activeBottomPanel == "audio") "" else "audio" } }; item { BottomBarIcon(Icons.Filled.Download, "下载") { triggerExternalDownload() } }; item { BottomBarIcon(Icons.Filled.VisibilityOff, "无痕", active = incognitoPlay) { incognitoPlay = !incognitoPlay; Toast.makeText(context, if (incognitoPlay) "已开启无痕播放" else "已关闭无痕播放", Toast.LENGTH_SHORT).show() } }; item { BottomBarIcon(Icons.Filled.Speed, if (speed == 1.0f) "倍速" else "${speed}x", active = activeBottomPanel == "speed" || speed != 1.0f) { activeBottomPanel = if (activeBottomPanel == "speed") "" else "speed" } }; item { BottomBarIcon(Icons.Filled.Cast, "投屏", active = showCastDialog) { showCastDialog = true; if (!dlnaScanning && dlnaDevices.isEmpty()) { dlnaScanning = true; playerScope.launch { val arr = runCatching { SolisNative.call("dlna_discover") as? JSONArray }.getOrNull(); val list = mutableListOf<JSONObject>(); if (arr != null) for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { list.add(it) }; dlnaDevices = list; dlnaScanning = false } } } }; item { BottomBarIcon(Icons.Filled.ScreenRotation, if (isLandscape) "竖屏" else "横屏", active = isLandscape) { manualOrientation = true; isLandscape = !isLandscape; activity?.requestedOrientation = if (isLandscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT } }; item { BottomBarIcon(Icons.Filled.OpenInNew, "外置") { val playLink = resolvedUrl.orEmpty().ifBlank { session.directUrl }; if (playLink.isNotBlank()) { enginePause(); runCatching { val intent = Intent(Intent.ACTION_VIEW).apply { setDataAndType(Uri.parse(playLink), "video/*") }; context.startActivity(Intent.createChooser(intent, "选择外部播放器")) } } else { Toast.makeText(context, "当前没有可播放的视频直链", Toast.LENGTH_SHORT).show() } } } }
+                   LazyRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) { item { BottomBarIcon(Icons.Filled.Refresh, "刷新") { pendingRefreshResumeMs = engineCurrentPosMs().coerceAtLeast(currentPosMs); reloadNonce += 1; Toast.makeText(context, "正在刷新播放流...", Toast.LENGTH_SHORT).show() } }; item { BottomBarIcon(Icons.Filled.Memory, if (useMpv) "MPV" else "Exo", active = useMpv) { switchPlayerEngine(if (useMpv) "exo" else "mpv") } }; if (useMpv) { item { BottomBarIcon(Icons.Filled.Tune, if (mpvSoftwareDecode) "软解" else "硬解", active = mpvSoftwareDecode) { val sw = mpvViewRef?.toggleSoftwareDecode() ?: !mpvSoftwareDecode; mpvSoftwareDecode = sw; Toast.makeText(context, if (sw) "MPV 已切软解（杜比视界原色映射）" else "MPV 已切硬解（省电流畅）", Toast.LENGTH_SHORT).show() } } }; item { BottomBarIcon(if (loudnessPercent <= 1f) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, "音量", active = activeBottomPanel == "volume") { activeBottomPanel = if (activeBottomPanel == "volume") "" else "volume" } }; item { BottomBarIcon(Icons.Filled.ChatBubbleOutline, "弹幕", active = danmakuEnabled) { danmakuEnabled = !danmakuEnabled; PlayerPrefs.setDanmakuEnabled(context, danmakuEnabled) } }; item { BottomBarIcon(Icons.Filled.Subtitles, "字幕", active = showSubtitleDialog) { showSubtitleDialog = true } }; item { BottomBarIcon(Icons.Filled.SkipPrevious, if (skipIntroSec > 0) "片头${skipIntroSec}s" else "片头", active = skipIntroSec > 0, onLongClick = { if (skipIntroSec > 0) { skipIntroSec = 0; PlayerPrefs.setIntroSkipSec(context, skipSeriesKey, 0); Toast.makeText(context, "已取消本剧跳过片头记录", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "当前未设置片头跳过", Toast.LENGTH_SHORT).show() } }) { val livePosSec = (engineCurrentPosMs() / 1000L).toInt(); if (livePosSec > 0) { skipIntroSec = livePosSec; PlayerPrefs.setIntroSkipSec(context, skipSeriesKey, livePosSec); Toast.makeText(context, "已记录本剧跳过片头 ${formatTimeMs(livePosSec * 1000L)}（长按取消）", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "请先播放到片头结束位置再点击", Toast.LENGTH_SHORT).show() } } }; item { BottomBarIcon(Icons.Filled.SkipNext, if (skipOutroSec > 0) "片尾${skipOutroSec}s" else "片尾", active = skipOutroSec > 0, onLongClick = { if (skipOutroSec > 0) { skipOutroSec = 0; PlayerPrefs.setOutroSkipSec(context, skipSeriesKey, 0); Toast.makeText(context, "已取消本剧跳过片尾记录", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "当前未设置片尾跳过", Toast.LENGTH_SHORT).show() } }) { val livePosSec = (engineCurrentPosMs() / 1000L).toInt(); val liveDurSec = (engineDurationMs() / 1000L).toInt(); val remSec = (liveDurSec - livePosSec).coerceAtLeast(0); if (liveDurSec > 0 && remSec > 0) { skipOutroSec = remSec; PlayerPrefs.setOutroSkipSec(context, skipSeriesKey, remSec); Toast.makeText(context, "已记录本剧跳过片尾：最后 ${formatTimeMs(remSec * 1000L)}（长按取消）", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "请先播放到片尾开始位置再点击", Toast.LENGTH_SHORT).show() } } }; item { BottomBarIcon(Icons.Filled.BarChart, "详情", active = activeBottomPanel == "info") { activeBottomPanel = if (activeBottomPanel == "info") "" else "info" } }; item { BottomBarIcon(Icons.Filled.AspectRatio, "比例", active = activeBottomPanel == "aspect") { activeBottomPanel = if (activeBottomPanel == "aspect") "" else "aspect" } }; item { BottomBarIcon(Icons.Filled.Audiotrack, "音轨", active = activeBottomPanel == "audio") { activeBottomPanel = if (activeBottomPanel == "audio") "" else "audio" } }; item { BottomBarIcon(Icons.Filled.Download, "下载") { triggerExternalDownload() } }; item { BottomBarIcon(Icons.Filled.VisibilityOff, "无痕", active = incognitoPlay) { incognitoPlay = !incognitoPlay; Toast.makeText(context, if (incognitoPlay) "已开启无痕播放" else "已关闭无痕播放", Toast.LENGTH_SHORT).show() } }; item { BottomBarIcon(Icons.Filled.Speed, if (speed == 1.0f) "倍速" else "${speed}x", active = activeBottomPanel == "speed" || speed != 1.0f) { activeBottomPanel = if (activeBottomPanel == "speed") "" else "speed" } }; item { BottomBarIcon(Icons.Filled.Cast, "投屏", active = showCastDialog) { showCastDialog = true; if (!dlnaScanning && dlnaDevices.isEmpty()) { dlnaScanning = true; playerScope.launch { val arr = runCatching { SolisNative.call("dlna_discover") as? JSONArray }.getOrNull(); val list = mutableListOf<JSONObject>(); if (arr != null) for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { list.add(it) }; dlnaDevices = list; dlnaScanning = false } } } }; item { BottomBarIcon(Icons.Filled.ScreenRotation, if (isLandscape) "竖屏" else "横屏", active = isLandscape) { manualOrientation = true; isLandscape = !isLandscape; activity?.requestedOrientation = if (isLandscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT } }; item { BottomBarIcon(Icons.Filled.OpenInNew, "外置") { val playLink = resolvedUrl.orEmpty().ifBlank { session.directUrl }; if (playLink.isNotBlank()) { enginePause(); runCatching { val intent = Intent(Intent.ACTION_VIEW).apply { setDataAndType(Uri.parse(playLink), "video/*") }; context.startActivity(Intent.createChooser(intent, "选择外部播放器")) } } else { Toast.makeText(context, "当前没有可播放的视频直链", Toast.LENGTH_SHORT).show() } } } }
                 }
             }
 
