@@ -62,7 +62,7 @@ jobs:
           cp "$LIBNODE_PATH" apps/android/app/src/main/jniLibs/arm64-v8a/libnode.so
           LIBCPP_PATH="$(find "$NODE_TMP/unpacked" -path '*/arm64-v8a/libc++_shared.so' | head -n 1 || true)"
           if [ -n "$LIBCPP_PATH" ]; then
-            cp "$LIBCPP_PATH" apps/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so"
+            cp "$LIBCPP_PATH" apps/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
           elif [ -f "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" ]; then
             cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" apps/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
           fi
