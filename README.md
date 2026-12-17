@@ -8,6 +8,8 @@
 - **Windows 全内置开箱版（x64，推荐新手）**：[SolisReel-Windows-x64-Full.zip](../../releases/download/latest/SolisReel-Windows-x64-Full.zip) — 已内置 JRE 17、Node.js、Python、dex2jar、Unidbg 与 VC++ 核心运行库，解压即用，无需软件内再下载任何组件。
 - **Windows 精简便携版（x64）**：[SolisReel-Windows-x64-Portable.zip](../../releases/download/latest/SolisReel-Windows-x64-Portable.zip) — 体积更小（同样内置 VC++ 核心运行库），适合本机已有环境或按需下载组件的用户。
 - **Android 移动端（arm64-v8a）**：[SolisReel-Android-arm64-v8a.apk](../../releases/download/latest/SolisReel-Android-arm64-v8a.apk) — 下载后直接安装，支持应用内检查与下载更新。
+- **Android TV 电视版**：[64位 arm64-v8a](../../releases/download/latest/SolisReel-TV-arm64-v8a.apk) / [32位 armeabi-v7a](../../releases/download/latest/SolisReel-TV-armeabi-v7a.apk) — 独立包名 `com.solisreel.tv`，适配电视大屏左侧栏、遥控器播控与手机扫码推源。
+- **Android 车机版（arm64-v8a）**：[SolisReel-Car-arm64-v8a.apk](../../releases/download/latest/SolisReel-Car-arm64-v8a.apk) — 独立包名 `com.solisreel.car`，强制横屏、大触控热区左侧栏、宽屏多列海报、方向盘媒体键与手机扫码推源。
 
 ## 核心特性
 
@@ -54,7 +56,3 @@ gradle -p apps/android assembleDebug
 ## 免责声明
 
 本项目仅为本地跨平台媒体播放与接口管理工具，不内置或提供任何第三方媒体资源内容。
-
-## 开源协议
-
-本项目基于 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 协议开源。第三方组件（如 `runtimes/jvm-bridge/enjarify` 等）仍保留其原始开源协议。
