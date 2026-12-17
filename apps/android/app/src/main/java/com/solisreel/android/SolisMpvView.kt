@@ -298,9 +298,9 @@ class SolisMpvView @JvmOverloads constructor(
                 mpv.setPropertyString("user-agent", userAgent)
             }
             if (headers.isNotEmpty()) {
-                val nodes = headers.entries
+                val nodes: Array<MPVNode> = headers.entries
                     .filter { it.key.isNotBlank() && it.value.isNotBlank() }
-                    .map { MPVNode.StringNode("${it.key}: ${it.value}") }
+                    .map { MPVNode.StringNode("${it.key}: ${it.value}") as MPVNode }
                     .toTypedArray()
                 mpv.setPropertyNode("http-header-fields", MPVNode.ArrayNode(nodes))
             } else {
