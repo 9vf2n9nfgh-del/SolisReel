@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android APK (arm64 + armv7)
 
 on:
   push:
@@ -9,6 +9,7 @@ on:
       - 'apps/android/**'
       - '.github/workflows/build-android.yml'
   workflow_dispatch:
+
 permissions:
   contents: write
 
@@ -25,10 +26,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Rust (aarch64-linux-android)
+      - name: Setup Rust (arm64-v8a & armeabi-v7a)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi
 
       - name: Setup Android NDK, SDK 35 & cargo-ndk
         run: |
@@ -40,76 +41,84 @@ jobs:
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> $GITHUB_ENV
           echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.1.12297006" >> $GITHUB_ENV
           cargo install cargo-ndk --locked
-      - name: Build Rust JNI library (arm64-v8a)
-        run: |
-          cargo ndk -t arm64-v8a -o apps/android/app/src/main/jniLibs build --release --manifest-path crates/solis-android-jni/Cargo.toml
 
-      - name: Download nodejs-mobile libnode.so (arm64-v8a)
+      - name: Build Rust JNI libraries (arm64-v8a + armeabi-v7a, API 24)
+        run: |
+          cargo ndk -P 24 -t arm64-v8a -t armeabi-v7a -o apps/android/app/src/main/jniLibs build --release --manifest-path crates/solis-android-jni/Cargo.toml
+
+      - name: Download nodejs-mobile libnode.so (arm64-v8a & armeabi-v7a)
         shell: bash
         run: |
           set -euo pipefail
           NODE_TMP="$RUNNER_TEMP/nodejs-mobile"
-          mkdir -p "$NODE_TMP" apps/android/app/src/main/jniLibs/arm64-v8a
-          curl -fL "https://github.com/nodejs-mobile/nodejs-mobile/releases/download/v18.20.4/nodejs-mobile-v18.20.4-android.zip" -o "$NODE_TMP/nodejs-mobile.zip"
+          mkdir -p "$NODE_TMP" apps/android/app/src/main/jniLibs/arm64-v8a apps/android/app/src/main/jniLibs/armeabi-v7a
+          curl -fL --retry 4 --retry-delay 3 --connect-timeout 20 "https://github.com/nodejs-mobile/nodejs-mobile/releases/download/v18.20.4/nodejs-mobile-v18.20.4-android.zip" -o "$NODE_TMP/nodejs-mobile.zip"
           unzip -q "$NODE_TMP/nodejs-mobile.zip" -d "$NODE_TMP/unpacked"
-          LIBNODE_PATH="$(find "$NODE_TMP/unpacked" -path '*/arm64-v8a/libnode.so' | head -n 1)"
-          if [ -z "$LIBNODE_PATH" ]; then
-            echo "ERROR: arm64-v8a/libnode.so not found in nodejs-mobile archive" >&2
-            exit 1
-          fi
-          cp "$LIBNODE_PATH" apps/android/app/src/main/jniLibs/arm64-v8a/libnode.so
-          LIBCPP_PATH="$(find "$NODE_TMP/unpacked" -path '*/arm64-v8a/libc++_shared.so' | head -n 1 || true)"
-          if [ -n "$LIBCPP_PATH" ]; then
-            cp "$LIBCPP_PATH" apps/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
-          elif [ -f "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" ]; then
-            cp "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" apps/android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
-          fi
-          ls -lh apps/android/app/src/main/jniLibs/arm64-v8a/
+          for ABI in arm64-v8a armeabi-v7a; do
+            LIBNODE_PATH="$(find "$NODE_TMP/unpacked" -path "*/${ABI}/libnode.so" | head -n 1)"
+            if [ -z "$LIBNODE_PATH" ]; then
+              echo "ERROR: ${ABI}/libnode.so not found in nodejs-mobile archive" >&2
+              exit 1
+            fi
+            cp "$LIBNODE_PATH" "apps/android/app/src/main/jniLibs/${ABI}/libnode.so"
+            LIBCPP_PATH="$(find "$NODE_TMP/unpacked" -path "*/${ABI}/libc++_shared.so" | head -n 1 || true)"
+            if [ -n "$LIBCPP_PATH" ]; then
+              cp "$LIBCPP_PATH" "apps/android/app/src/main/jniLibs/${ABI}/libc++_shared.so"
+            fi
+          done
+          ls -lh apps/android/app/src/main/jniLibs/arm64-v8a/ apps/android/app/src/main/jniLibs/armeabi-v7a/
+
       - name: Ensure persistent debug keystore
         shell: bash
         run: |
-           mkdir -p "$HOME/.android" && base64 --decode apps/android/app/debug-keystore.b64 > apps/android/app/solis_debug.jks && cp apps/android/app/solis_debug.jks "$HOME/.android/debug.keystore"
-   
+          mkdir -p "$HOME/.android"
+          base64 --decode apps/android/app/debug-keystore.b64 > apps/android/app/solis_debug.jks
+          cp apps/android/app/solis_debug.jks "$HOME/.android/debug.keystore"
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Build Android Release APK
+      - name: Build Android Release APKs (arm64-v8a + armeabi-v7a)
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ANDROID_VERSION_CODE: ${{ github.run_number }}          
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
         run: |
+          set -euo pipefail
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
             export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
-            gradle -p apps/android assembleMobileRelease --no-daemon
-          else            
-          gradle -p apps/android assembleMobileRelease --no-daemon
           fi
-          
-      - name: Upload APK artifact
+          mkdir -p dist-mobile
+
+          gradle -p apps/android assembleMobileRelease -PsolisAbis=arm64-v8a --no-daemon
+          APK64="$(find apps/android/app/build/outputs/apk/mobile/release -name '*.apk' | head -n 1)"
+          cp "$APK64" dist-mobile/SolisReel-Android-arm64-v8a.apk
+
+          gradle -p apps/android assembleMobileRelease -PsolisAbis=armeabi-v7a --no-daemon
+          APK32="$(find apps/android/app/build/outputs/apk/mobile/release -name '*.apk' | head -n 1)"
+          cp "$APK32" dist-mobile/SolisReel-Android-armeabi-v7a.apk
+
+          ls -lh dist-mobile/
+
+      - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: SolisReel-Android-arm64-v8a
+          name: SolisReel-Android-APKs
           path: |
-            apps/android/app/build/outputs/apk/mobile/release/*.apk
+            dist-mobile/*.apk
+
       - name: Publish rolling latest release (Android)
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          APK_PATH="$(find apps/android/app/build/outputs/apk/mobile/release -name '*.apk' | head -n 1)"
-          if [ -z "$APK_PATH" ]; then
-            echo "ERROR: release APK not found" >&2
-            exit 1
-          fi
-          cp "$APK_PATH" SolisReel-Android-arm64-v8a.apk
-          git fetch --depth=12 origin "$GITHUB_SHA" >/dev/null 2>&1 || true
+          git fetch --depth=16 origin "$GITHUB_SHA" >/dev/null 2>&1 || true
           SHORT_SHA="${GITHUB_SHA:0:7}"
           UPDATED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
           BASE_URL="${{ github.server_url }}/${{ github.repository }}/releases/download/latest"
@@ -121,7 +130,7 @@ jobs:
               t = line.strip()
               if not t or re.match(r"^(chore|ci|docs|merge)\b", t, re.I):
                   continue
-              if re.match(r"^[a-z]+\((desktop|windows)\)", t, re.I):
+              if re.match(r"^[a-z]+\((desktop|windows|tv|car)\)", t, re.I):
                   continue
               m = re.match(r"^(feat|perf|fix|style)(?:\([^)]*\))?:\s*(.+)$", t, re.I)
               body = m.group(2).strip() if m else t
@@ -143,6 +152,8 @@ jobs:
               "version_code": int("${{ github.run_number }}"),
               "asset": "SolisReel-Android-arm64-v8a.apk",
               "download_url": "$BASE_URL/SolisReel-Android-arm64-v8a.apk",
+              "download_url_arm64": "$BASE_URL/SolisReel-Android-arm64-v8a.apk",
+              "download_url_armv7": "$BASE_URL/SolisReel-Android-armeabi-v7a.apk",
               "updated_at": "$UPDATED_AT",
               "commit": "$SHORT_SHA",
               "notes": notes,
@@ -150,5 +161,5 @@ jobs:
           with open("android-version.json", "w", encoding="utf-8") as f:
               json.dump(data, f, ensure_ascii=False, indent=2)
           PYEOF
-          gh release view latest >/dev/null 2>&1 || gh release create latest --title "SolisReel 最新构建 (Latest)" --notes "自动滚动更新的最新 Windows 便携版与 Android 安装包，点击下方 Assets 直接下载。" || true
-          gh release upload latest SolisReel-Android-arm64-v8a.apk android-version.json --clobber
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "SolisReel 最新构建 (Latest)" --notes "自动滚动更新的最新 Windows、Android 手机版、TV 版与车机版安装包。" || true
+          gh release upload latest dist-mobile/SolisReel-Android-arm64-v8a.apk dist-mobile/SolisReel-Android-armeabi-v7a.apk android-version.json --clobber
