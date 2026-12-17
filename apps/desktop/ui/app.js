@@ -1606,9 +1606,10 @@ function renderPosterGrid(container, items, emptyText = '暂无内容', append =
     if (!append) container.innerHTML = `<div class="empty-state">${escapeHtml(emptyText)}</div>`;
     return;
   }
-  const fragment = document.createDocumentFragment(); visibleItems.forEach((item) => {
+  const fragment = document.createDocumentFragment(); visibleItems.forEach((item, idx) => {
     const card = document.createElement('div');
     card.className = 'poster-card';
+card.style.setProperty('--card-idx', String(Math.min(idx, 14)));
     const picUrl = proxyPosterUrl(item.vod_pic || '');
     const isFolder = item.vod_tag === 'folder';
     const badgeText = item.vod_remarks || (isFolder ? '📁 目录' : '');
@@ -6775,4 +6776,20 @@ function updateMusicVisualFromTelemetry(t) {
   }
 
   setTimeout(() => runCheckAppUpdate(true), 3500);
+})();
+// === SolisReel Dynamic Cinema Effects Toggle ===
+(() => {
+const applyMotion = (enabled) => {
+document.documentElement.dataset.motion = enabled ? 'on' : 'off';
+};
+const enabled = localStorage.getItem('solis_motion_enabled') !== '0';
+applyMotion(enabled);
+const el = document.getElementById('set-motion-enabled');
+if (el) {
+el.checked = enabled;
+el.addEventListener('change', () => {
+localStorage.setItem('solis_motion_enabled', el.checked ? '1' : '0');
+applyMotion(el.checked);
+});
+}
 })();
