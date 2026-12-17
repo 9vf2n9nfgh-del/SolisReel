@@ -132,6 +132,13 @@ jobs:
             Copy-Item $vkDll.FullName "dist\SolisReel\vulkan-1.dll" -Force
             Write-Host "Bundled official x64 vulkan-1.dll ($([math]::Round($vkDll.Length/1KB)) KB)"
           }
+          # 内置微软官方 WebView2 引导安装程序（约 2 MB），老旧/精简 Win10 缺少 WebView2 时可一键启动安装
+          try {
+            Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile "dist\SolisReel\MicrosoftEdgeWebview2Setup.exe" -TimeoutSec 30
+            Write-Host "Bundled official MicrosoftEdgeWebview2Setup.exe"
+          } catch {
+            Write-Warning "Skipping bundled MicrosoftEdgeWebview2Setup.exe (download failed): $_"
+          }
           
       - name: Package portable ZIP
         shell: pwsh
@@ -257,7 +264,7 @@ jobs:
           foreach ($line in $rawLogs) {
             $t = ($line -as [string]).Trim()
             if (-not $t -or $t -match '^(chore|ci|docs|merge)\b') { continue }
-            if ($t -match '^[a-z]+\((android|tv)\)') { continue }
+            if ($t -match '^[a-z]+\((android|tv|car)\)') { continue }
             $body = if ($t -match '^(?:feat|perf|fix|style)(?:\([^)]*\))?:\s*(.+)$') { $Matches[1].Trim() } else { $t }
             if ($body -notmatch '[\u4e00-\u9fff]') { continue }
             $formatted = if ($t -match '^feat(?:\([^)]*\))?:\s*(.+)$') { "✨ 新增：$($Matches[1].Trim())" }
