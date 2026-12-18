@@ -20,6 +20,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -132,6 +133,7 @@ fun MobilePlayerSettingsCard() {
     var autoNext by remember { mutableStateOf(PlayerPrefs.getAutoNext(context)) }
     var motionEnabled by remember { mutableStateOf(SolisMotionPrefs.isEnabled(context)) }
     var gesturesEnabled by remember { mutableStateOf(PlayerPrefs.getGesturesEnabled(context)) }
+    var danmakuApiUrl by remember { mutableStateOf(PlayerPrefs.getDanmakuApiUrl(context)) }
 
     val speedOptions = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
     val resizeOptions = listOf(0 to "自适应", 1 to "铺满", 2 to "拉伸")
@@ -343,6 +345,31 @@ fun MobilePlayerSettingsCard() {
                         PlayerPrefs.setGesturesEnabled(context, checked)
                     }
                 )
+            }
+
+            Text(
+                text = "弹幕 API 地址（兼容 danmu_api / 弹弹play）",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = danmakuApiUrl,
+                    onValueChange = { danmakuApiUrl = it },
+                    placeholder = { Text("留空用默认，或填自建 danmu_api 地址") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(onClick = {
+                    PlayerPrefs.setDanmakuApiUrl(context, danmakuApiUrl)
+                    Toast.makeText(context, "弹幕 API 已保存", Toast.LENGTH_SHORT).show()
+                }) {
+                    Text("保存")
+                }
             }
         }
     }
