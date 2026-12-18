@@ -672,9 +672,495 @@ function sendJson(res, status, obj) {
   res.end(text);
 }
 
+// ==================== HikerView (.hiker / home_rule_v2) Compatibility Runtime ====================
+const vm = require('node:vm');
+const { Worker, MessageChannel, receiveMessageOnPort } = require('node:worker_threads');
+
+const HIKER_LOCAL_ORIGIN = 'http://' + '127.0.0.1';
+const HIKER_MOBILE_UA = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36';
+const HIKER_PC_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+const HIKER_FETCH_WORKER_CODE = `
+const { parentPort } = require('node:worker_threads');
+const http = require('node:http');
+const https = require('node:https');
+const zlib = require('node:zlib');
+
+function doReq(urlStr, opt, redirectsLeft, cb) {
+  let u;
+  try { u = new URL(String(urlStr || '').trim()); } catch (e) { return cb({ ok: false, error: String(e) }); }
+  const isHttps = u.protocol === 'https:';
+  const lib = isHttps ? https : http;
+  const rawHeaders = (opt && opt.headers && typeof opt.headers === 'object') ? opt.headers : {};
+  const headers = Object.assign({
+    'User-Agent': 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36',
+    'Accept-Encoding': 'gzip, deflate',
+  }, rawHeaders);
+  const method = String((opt && opt.method) || 'GET').toUpperCase();
+  const timeout = Math.min(Math.max(Number((opt && opt.timeout) || 15000), 2000), 30000);
+  const req = lib.request(u, { method, headers, timeout, rejectUnauthorized: false }, (res) => {
+    const code = res.statusCode || 0;
+    if ([301, 302, 303, 307, 308].includes(code) && res.headers.location && redirectsLeft > 0) {
+      res.resume();
+      try {
+        const nextUrl = new URL(res.headers.location, u).toString();
+        return doReq(nextUrl, opt, redirectsLeft - 1, cb);
+      } catch (e) {
+        return cb({ ok: false, error: String(e) });
+      }
+    }
+    const chunks = [];
+    res.on('data', (c) => chunks.push(c));
+    res.on('end', () => {
+      let buf = Buffer.concat(chunks);
+      const enc = String(res.headers['content-encoding'] || '').toLowerCase();
+      try {
+        if (enc.includes('gzip')) buf = zlib.gunzipSync(buf);
+        else if (enc.includes('deflate')) buf = zlib.inflateSync(buf);
+        else if (enc.includes('br') && zlib.brotliDecompressSync) buf = zlib.brotliDecompressSync(buf);
+      } catch (_) {}
+      cb({ ok: true, status: code, headers: res.headers, bodyBase64: buf.toString('base64') });
+    });
+  });
+  req.on('timeout', () => req.destroy(new Error('timeout')));
+  req.on('error', (e) => cb({ ok: false, error: String(e) }));
+  if (opt && opt.body != null && method !== 'GET' && method !== 'HEAD') {
+    req.write(typeof opt.body === 'string' ? opt.body : JSON.stringify(opt.body));
+  }
+  req.end();
+}
+
+parentPort.on('message', ({ url, opt, sab, port }) => {
+  doReq(url, opt, 5, (result) => {
+    try { port.postMessage(result); } catch (_) {}
+    const i32 = new Int32Array(sab);
+    Atomics.store(i32, 0, 1);
+    Atomics.notify(i32, 0, 1);
+  });
+});
+`;
+
+let _hikerWorker = null;
+function getHikerFetchWorker() {
+  if (!_hikerWorker) {
+    _hikerWorker = new Worker(HIKER_FETCH_WORKER_CODE, { eval: true });
+    _hikerWorker.unref();
+    _hikerWorker.on('exit', () => { _hikerWorker = null; });
+  }
+  return _hikerWorker;
+}
+
+function hikerFetchSyncRaw(url, opt = {}) {
+  const urlStr = String(url || '').trim();
+  if (!/^https?:\/\//i.test(urlStr)) return { ok: false, status: 0, headers: {}, bodyBuf: Buffer.alloc(0) };
+  const worker = getHikerFetchWorker();
+  const sab = new SharedArrayBuffer(4);
+  const i32 = new Int32Array(sab);
+  const { port1, port2 } = new MessageChannel();
+  const timeout = Math.min(Math.max(Number(opt && opt.timeout ? opt.timeout : 15000), 2000), 30000);
+  worker.postMessage({ url: urlStr, opt: opt || {}, sab, port: port2 }, [port2]);
+  Atomics.wait(i32, 0, 0, timeout + 2000);
+  const wrapped = receiveMessageOnPort(port1);
+  port1.close();
+  const msg = wrapped && wrapped.message ? wrapped.message : { ok: false, status: 0, headers: {}, bodyBase64: '' };
+  return {
+    ok: Boolean(msg.ok),
+    status: Number(msg.status || 0),
+    headers: msg.headers || {},
+    bodyBuf: msg.bodyBase64 ? Buffer.from(msg.bodyBase64, 'base64') : Buffer.alloc(0),
+  };
+}
+
+function hikerFetchSync(url, opt = {}) {
+  const res = hikerFetchSyncRaw(url, opt);
+  const text = res.bodyBuf.toString('utf8');
+  if (opt && (opt.withStatusCode || opt.withHeaders)) {
+    return JSON.stringify({ statusCode: res.status, headers: res.headers, body: text });
+  }
+  return text;
+}
+
+function hikerMakeCryptoUtil() {
+  function wrapData(buf) {
+    const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || '');
+    return {
+      _buf: b,
+      toInputStream() { return b; },
+      toUTF8() { return b.toString('utf8'); },
+      toBase64() { return b.toString('base64'); },
+      toHex() { return b.toString('hex'); },
+    };
+  }
+  function runCipher(isEncrypt, dataWrap, keyWrap, opt = {}) {
+    const dataBuf = dataWrap && dataWrap._buf ? dataWrap._buf : Buffer.from(dataWrap || '');
+    const keyBuf = keyWrap && keyWrap._buf ? keyWrap._buf : Buffer.from(String(keyWrap || ''), 'utf8');
+    const ivWrap = opt.iv;
+    const ivBuf = ivWrap ? (ivWrap._buf ? ivWrap._buf : Buffer.from(String(ivWrap), 'utf8')) : Buffer.alloc(0);
+    const modeStr = String(opt.mode || 'AES/CBC/PKCS7Padding').toUpperCase();
+    const isEcb = modeStr.includes('ECB');
+    const bits = keyBuf.length * 8;
+    const algo = `aes-${bits}-${isEcb ? 'ecb' : 'cbc'}`;
+    const c = isEncrypt
+      ? crypto.createCipheriv(algo, keyBuf, isEcb ? null : ivBuf)
+      : crypto.createDecipheriv(algo, keyBuf, isEcb ? null : ivBuf);
+    if (modeStr.includes('NOPADDING')) c.setAutoPadding(false);
+    const out = Buffer.concat([c.update(dataBuf), c.final()]);
+    return wrapData(out);
+  }
+  return {
+    Data: {
+      parseUTF8(s) { return wrapData(Buffer.from(String(s ?? ''), 'utf8')); },
+      parseBase64(s) { return wrapData(Buffer.from(String(s ?? ''), 'base64')); },
+      parseHex(s) { return wrapData(Buffer.from(String(s ?? ''), 'hex')); },
+      parseInputStream(buf) { return wrapData(buf); },
+    },
+    AES: {
+      decrypt(d, k, opt) { return runCipher(false, d, k, opt); },
+      encrypt(d, k, opt) { return runCipher(true, d, k, opt); },
+    },
+  };
+}
+
+function hikerMakeDollar() {
+  const fn = (u) => ({
+    lazyRule(cb, ...args) {
+      return `${String(u ?? '')}@lazyRule=.js:(${cb.toString()}).apply(null,${JSON.stringify(args)})`;
+    },
+    rule(cb, ...args) {
+      return `${String(u ?? '')}@rule=.js:(${cb.toString()}).apply(null,${JSON.stringify(args)})`;
+    },
+  });
+  fn.toString = (cb, ...args) => `(${cb.toString()}).apply(null,${JSON.stringify(args)})`;
+  fn.require = (mod) => {
+    const m = String(mod || '').toLowerCase();
+    if (m.includes('crypto')) return hikerMakeCryptoUtil();
+    return {};
+  };
+  return fn;
+}
+
+const hikerRuleCache = new Map();
+const hikerStateMap = new Map();
+const hikerImgTokenMap = new Map();
+
+function getHikerState(ruleKey) {
+  let st = hikerStateMap.get(ruleKey);
+  if (!st) {
+    st = { vars: new Map(), items: new Map(), cats: new Map() };
+    hikerStateMap.set(ruleKey, st);
+  }
+  return st;
+}
+
+function isHikerSource(api) {
+  const s = String(api || '').trim();
+  return /\.hiker(?:$|\?)/i.test(s) || s.includes('home_rule_v2');
+}
+
+function parseHikerRule(apiPath) {
+  const key = String(apiPath || '').trim();
+  let raw = key;
+  let mtimeMs = 0;
+  if (!key.includes('home_rule_v2') && fs.existsSync(key)) {
+    const stat = fs.statSync(key);
+    mtimeMs = stat.mtimeMs;
+    const cached = hikerRuleCache.get(key);
+    if (cached && cached.mtimeMs === mtimeMs) return cached.rule;
+    raw = fs.readFileSync(key, 'utf8').trim();
+  }
+  let rule = null;
+  const b64Idx = raw.indexOf('base64://');
+  if (b64Idx >= 0) {
+    let b64 = raw.slice(b64Idx + 'base64://'.length).trim();
+    if (b64.startsWith('@')) {
+      const secondAt = b64.indexOf('@', 1);
+      if (secondAt > 0) b64 = b64.slice(secondAt + 1);
+    }
+    b64 = b64.split(/\s+/)[0];
+    rule = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
+  } else if (raw.startsWith('{')) {
+    rule = JSON.parse(raw);
+  } else {
+    rule = JSON.parse(Buffer.from(raw, 'base64').toString('utf8'));
+  }
+  hikerRuleCache.set(key, { mtimeMs, rule });
+  return rule;
+}
+
+function registerHikerImgProxy(picUrl, bridgePort) {
+  const raw = String(picUrl || '').trim();
+  if (!raw) return '';
+  const jsIdx = raw.indexOf('@js=');
+  if (jsIdx < 0) return raw;
+  const imgUrl = raw.slice(0, jsIdx).trim();
+  const jsCode = raw.slice(jsIdx + 4).trim();
+  const token = crypto.createHash('md5').update(raw).digest('hex').slice(0, 16);
+  if (hikerImgTokenMap.size > 600) {
+    const firstKey = hikerImgTokenMap.keys().next().value;
+    if (firstKey) hikerImgTokenMap.delete(firstKey);
+  }
+  hikerImgTokenMap.set(token, { imgUrl, jsCode });
+  return `${HIKER_LOCAL_ORIGIN}:${bridgePort}/hiker/img?token=${token}`;
+}
+
+function runHikerScript(scriptText, state, opts = {}) {
+  const rawScript = String(scriptText || '').trim();
+  if (!rawScript) return { result: [], ret: undefined };
+  const jsCode = rawScript.replace(/^(?:\.js:|js:)/i, '');
+  let captured = [];
+  let cachedResCode = null;
+  const myUrl = String(opts.myUrl || '');
+  const ctx = vm.createContext({
+    MY_URL: myUrl,
+    MY_PAGE: Number(opts.myPage || 1),
+    MY_KEYWORD: String(opts.myKeyword || ''),
+    MY_RULE: opts.rule || {},
+    MY_HOME: myUrl,
+    MOBILE_UA: HIKER_MOBILE_UA,
+    PC_UA: HIKER_PC_UA,
+    input: opts.input !== undefined ? opts.input : myUrl,
+    $: hikerMakeDollar(),
+    fetch: (u, o) => hikerFetchSync(u, o),
+    request: (u, o) => hikerFetchSync(u, o),
+    getResCode: () => {
+      if (cachedResCode === null) {
+        cachedResCode = /^https?:\/\//i.test(myUrl) ? hikerFetchSync(myUrl, { headers: { 'User-Agent': HIKER_MOBILE_UA } }) : '';
+      }
+      return cachedResCode;
+    },
+    getMyVar: (k, d = '') => (state.vars.has(String(k)) ? state.vars.get(String(k)) : d),
+    putMyVar: (k, v) => state.vars.set(String(k), String(v ?? '')),
+    clearMyVar: (k) => state.vars.delete(String(k)),
+    getItem: (k, d = '') => (state.vars.has('item:' + k) ? state.vars.get('item:' + k) : d),
+    setItem: (k, v) => state.vars.set('item:' + k, String(v ?? '')),
+    clearItem: (k) => state.vars.delete('item:' + k),
+    getVar: (k, d = '') => (state.vars.has(String(k)) ? state.vars.get(String(k)) : d),
+    putVar: (k, v) => state.vars.set(String(k), String(v ?? '')),
+    base64Encode: (s) => Buffer.from(String(s ?? ''), 'utf8').toString('base64'),
+    base64Decode: (s) => Buffer.from(String(s ?? ''), 'base64').toString('utf8'),
+    md5: (s) => crypto.createHash('md5').update(String(s ?? '')).digest('hex'),
+    joinUrl: (base, rel) => { try { return new URL(String(rel || ''), String(base || '')).toString(); } catch (_) { return String(rel || ''); } },
+    refreshPage: () => {},
+    toast: () => {},
+    back: () => {},
+    log: () => {},
+    print: () => {},
+    setResult: (arr) => { if (Array.isArray(arr)) captured = arr; },
+    console,
+    Buffer,
+    URL,
+  });
+  const ret = vm.runInContext(jsCode, ctx, { timeout: 25000 });
+  return { result: captured, ret };
+}
+
+const HIKER_NON_VIDEO_COLS = new Set([
+  'scroll_button', 'flex_button', 'blank_block', 'line', 'line_blank',
+  'text_center_1', 'text_1', 'rich_text', 'long_text', 'big_blank_block',
+]);
+
+function mapHikerItems(rawItems, state, bridgePort) {
+  const classes = [];
+  const videos = [];
+  let catIdx = 0;
+  for (const item of rawItems || []) {
+    if (!item || typeof item !== 'object') continue;
+    const col = String(item.col_type || '').toLowerCase();
+    const title = String(item.title || '').replace(/<[^>]+>/g, '').trim();
+    const url = String(item.url || '').trim();
+    if ((col === 'scroll_button' || col === 'flex_button') && title && url.includes('@lazyRule=')) {
+      const tid = `hcat_${catIdx++}`;
+      state.cats.set(tid, url);
+      classes.push({ type_id: tid, type_name: title });
+      continue;
+    }
+    if (HIKER_NON_VIDEO_COLS.has(col) || !title || !url || url === 'hiker://empty') continue;
+    const vodId = 'hk_' + crypto.createHash('md5').update(`${title}|${url}`).digest('hex').slice(0, 14);
+    const vodPic = registerHikerImgProxy(item.pic_url || item.img || '', bridgePort);
+    const vodRemarks = String(item.desc || '').replace(/<[^>]+>/g, '').trim();
+    if (state.items.size > 1200) {
+      const firstKey = state.items.keys().next().value;
+      if (firstKey) state.items.delete(firstKey);
+    }
+    state.items.set(vodId, { vod_id: vodId, vod_name: title, vod_pic: vodPic, vod_remarks: vodRemarks, url });
+    videos.push({ vod_id: vodId, vod_name: title, vod_pic: vodPic, vod_remarks: vodRemarks });
+  }
+  return { classes, videos };
+}
+
+function parseStaticHikerClasses(rule) {
+  const names = String(rule.class_name || '').split('&').map((s) => s.trim()).filter(Boolean);
+  const urls = String(rule.class_url || '').split('&').map((s) => s.trim());
+  const out = [];
+  for (let i = 0; i < names.length; i++) {
+    out.push({ type_id: urls[i] || names[i], type_name: names[i] });
+  }
+  return out;
+}
+
+function parseHikerPlayReturn(rawRet) {
+  let s = String(rawRet || '').trim();
+  if (!s || s === 'hiker://empty') throw new Error('海阔规则未返回可播放地址');
+  if (s.startsWith('toast://')) throw new Error(s.slice('toast://'.length));
+  if (s.startsWith('pics://')) throw new Error('当前条目为图文相册，无视频播放流');
+  let header = {};
+  const semiIdx = s.indexOf(';{');
+  if (semiIdx > 0) {
+    const metaRaw = s.slice(semiIdx + 1);
+    s = s.slice(0, semiIdx).trim();
+    try {
+      const parsed = JSON.parse(metaRaw);
+      if (parsed && typeof parsed.headers === 'object') header = parsed.headers;
+      else if (parsed && typeof parsed === 'object') header = parsed;
+    } catch (_) {}
+  }
+  return { parse: 0, url: s, header };
+}
+
+async function invokeHikerSpider(payload, bridgePort) {
+  const api = String(payload.api || '').trim();
+  const action = String(payload.action || '').trim();
+  const p = payload.params && typeof payload.params === 'object' ? payload.params : {};
+  const rule = parseHikerRule(api);
+  const state = getHikerState(api);
+
+  if (action === 'init') return { ok: true };
+
+  if (action === 'home' || action === 'homeContent') {
+    const staticClasses = parseStaticHikerClasses(rule);
+    const firstClass = staticClasses[0] ? staticClasses[0].type_id : '';
+    const myUrl = String(rule.url || 'hiker://empty').replace(/fyclass/g, firstClass).replace(/fypage/g, '1');
+    const { result } = runHikerScript(rule.find_rule || '', state, { myUrl, myPage: 1, rule });
+    const { classes: dynClasses, videos } = mapHikerItems(result, state, bridgePort);
+    const classes = staticClasses.length > 0 ? staticClasses : dynClasses;
+    return { class: classes, list: videos };
+  }
+
+  if (action === 'category' || action === 'categoryContent') {
+    const tid = String(p.tid || p.t || payload.tid || '');
+    const pg = Number(p.pg || payload.page || 1) || 1;
+    const catLazy = state.cats.get(tid);
+    if (catLazy && catLazy.includes('@lazyRule=')) {
+      const [baseU, lazyCode] = catLazy.split('@lazyRule=');
+      runHikerScript(lazyCode, state, { input: baseU, myUrl: baseU, myPage: pg, rule });
+    }
+    const myUrl = String(rule.url || 'hiker://empty').replace(/fyclass/g, tid).replace(/fypage/g, String(pg));
+    const { result } = runHikerScript(rule.find_rule || '', state, { myUrl, myPage: pg, rule });
+    const { videos } = mapHikerItems(result, state, bridgePort);
+    return { page: pg, pagecount: 99, limit: videos.length || 20, total: 9999, list: videos };
+  }
+
+  if (action === 'search' || action === 'searchContent') {
+    const wd = String(p.wd || p.keyword || p.key || payload.keyword || '').trim();
+    const pg = Number(p.pg || payload.page || 1) || 1;
+    if (!wd || !rule.searchFind) return { list: [] };
+    const myUrl = String(rule.search_url || 'hiker://empty')
+      .replace(/\*\*/g, encodeURIComponent(wd))
+      .replace(/fypage/g, String(pg));
+    const { result } = runHikerScript(rule.searchFind, state, { myUrl, myPage: pg, myKeyword: wd, rule });
+    const { videos } = mapHikerItems(result, state, bridgePort);
+    return { list: videos };
+  }
+
+  if (action === 'detail' || action === 'detailContent') {
+    const rawId = p.ids ?? p.vod_id ?? p.id ?? payload.ids ?? payload.vod_id ?? '';
+    const vodId = Array.isArray(rawId) ? String(rawId[0] || '') : String(rawId);
+    const item = state.items.get(vodId) || { vod_id: vodId, vod_name: rule.title || '海阔视频', vod_pic: '', vod_remarks: '', url: vodId };
+    let playUrl = `立即播放$${vodId}`;
+    if (item.url.includes('@rule=')) {
+      const [baseU, ruleCode] = item.url.split('@rule=');
+      const { result } = runHikerScript(ruleCode, state, { input: baseU, myUrl: baseU, myPage: 1, rule });
+      const { videos } = mapHikerItems(result, state, bridgePort);
+      if (videos.length > 0) {
+        playUrl = videos.map((v) => `${v.vod_name}$${v.vod_id}`).join('#');
+      }
+    } else if (!item.url.includes('@lazyRule=') && rule.detail_find_rule && rule.detail_find_rule.trim().startsWith('js:')) {
+      const { result } = runHikerScript(rule.detail_find_rule, state, { myUrl: item.url, myPage: 1, rule });
+      const { videos } = mapHikerItems(result, state, bridgePort);
+      if (videos.length > 0) {
+        playUrl = videos.map((v) => `${v.vod_name}$${v.vod_id}`).join('#');
+      }
+    }
+    return {
+      list: [{
+        vod_id: item.vod_id,
+        vod_name: item.vod_name,
+        vod_pic: item.vod_pic,
+        vod_remarks: item.vod_remarks,
+        vod_play_from: rule.title || '海阔线路',
+        vod_play_url: playUrl,
+      }],
+    };
+  }
+
+  if (action === 'play' || action === 'playerContent') {
+    const rawId = String(p.id || p.url || payload.play_id || payload.id || '');
+    const item = state.items.get(rawId);
+    const targetUrl = item ? item.url : rawId;
+    if (targetUrl.includes('@lazyRule=')) {
+      const [baseU, lazyCode] = targetUrl.split('@lazyRule=');
+      const { ret } = runHikerScript(lazyCode, state, { input: baseU, myUrl: baseU, myPage: 1, rule });
+      return parseHikerPlayReturn(ret);
+    }
+    return parseHikerPlayReturn(targetUrl);
+  }
+
+  return {};
+}
+
+function handleHikerImageProxy(reqUrl, res) {
+  const token = reqUrl.searchParams.get('token') || '';
+  const entry = hikerImgTokenMap.get(token);
+  if (!entry) {
+    res.writeHead(404);
+    return res.end('not found');
+  }
+  let u;
+  try { u = new URL(entry.imgUrl); } catch (_) { res.writeHead(400); return res.end('bad url'); }
+  const lib = u.protocol === 'https:' ? https : http;
+  const imgReq = lib.get(u, {
+    headers: { 'User-Agent': HIKER_MOBILE_UA },
+    timeout: 12000,
+    rejectUnauthorized: false,
+  }, (imgRes) => {
+    const chunks = [];
+    imgRes.on('data', (c) => chunks.push(c));
+    imgRes.on('end', () => {
+      try {
+        const rawBuf = Buffer.concat(chunks);
+        const ctx = vm.createContext({
+          input: rawBuf,
+          $: hikerMakeDollar(),
+          Buffer,
+          console,
+        });
+        const out = vm.runInContext(entry.jsCode, ctx, { timeout: 5000 });
+        const outBuf = Buffer.isBuffer(out) ? out : (out && out._buf ? out._buf : rawBuf);
+        let ct = 'image/jpeg';
+        if (outBuf.length >= 4) {
+          if (outBuf[0] === 0x89 && outBuf[1] === 0x50) ct = 'image/png';
+          else if (outBuf[0] === 0x52 && outBuf[1] === 0x49) ct = 'image/webp';
+          else if (outBuf[0] === 0x47 && outBuf[1] === 0x49) ct = 'image/gif';
+        }
+        res.writeHead(200, { 'Content-Type': ct, 'Cache-Control': 'public, max-age=86400' });
+        res.end(outBuf);
+      } catch (e) {
+        res.writeHead(500);
+        res.end(String(e));
+      }
+    });
+  });
+  imgReq.on('error', (e) => { res.writeHead(502); res.end(String(e)); });
+  imgReq.on('timeout', () => imgReq.destroy(new Error('timeout')));
+}
+// ==================== End HikerView Runtime ====================
+
 const server = http.createServer(async (req, res) => {
   try {
     const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${BRIDGE_PORT}`);
+    if (req.method === 'GET' && reqUrl.pathname === '/hiker/img') {
+      return handleHikerImageProxy(reqUrl, res);
+    }
     if (req.method === 'GET' && reqUrl.pathname === '/health') {
       return sendJson(res, 200, { ok: true, runtime: 'catpaw-android' });
     }
@@ -697,7 +1183,9 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && reqUrl.pathname === '/spider/invoke') {
       const payload = await readJsonBody(req);
-      const data = await invokeCatpawSpider(payload);
+      const data = isHikerSource(payload.api)
+        ? await invokeHikerSpider(payload, BRIDGE_PORT)
+        : await invokeCatpawSpider(payload);
       return sendJson(res, 200, data);
     }
     return sendJson(res, 404, { error: 'not found' });
