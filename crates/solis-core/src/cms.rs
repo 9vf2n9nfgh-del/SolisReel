@@ -986,7 +986,10 @@ pub async fn import_subscription_bundle(
             .sources
             .iter()
             .all(|s| s.source_type == "spider_js" || s.source_type == "spider_catvod");
-    let type_prefix = if is_catvod_url || all_js_sources {
+    let all_hiker_sources = !bundle.sources.is_empty() && bundle.sources.iter().all(|s| s.api.to_ascii_lowercase().ends_with(".hiker"));
+    let type_prefix = if all_hiker_sources {
+        "[海阔] "
+    } else if is_catvod_url || all_js_sources {
         "[猫影视] "
         } else if all_py_sources {
         "[PY源] "
@@ -1019,6 +1022,46 @@ pub async fn import_subscription_bundle(
     Ok(bundle)
 }
 
+fn extract_hiker_title(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let json_text = if let Some(idx) = trimmed.find("base64://") {
+        let mut tail = trimmed[idx + "base64://".len()..].trim();
+        if let Some(after_first) = tail.strip_prefix('@') {
+            if let Some(second_at) = after_first.find('@') {
+                let inline_title = after_first[..second_at].trim();
+                let b64 = after_first[second_at + 1..]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("");
+                if let Some(bytes) = decode_base64_bytes(b64) {
+                    if let Ok(s) = String::from_utf8(bytes) {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                            if let Some(t) = v.get("title").and_then(|x| x.as_str()).map(str::trim).filter(|x| !x.is_empty()) {
+                                return Some(t.to_string());
+                            }
+                        }
+                    }
+                }
+                if !inline_title.is_empty() {
+                    return Some(inline_title.to_string());
+                }
+            }
+        }
+        tail = tail.split_whitespace().next().unwrap_or("");
+        decode_base64_bytes(tail).and_then(|b| String::from_utf8(b).ok())?
+    } else if trimmed.starts_with('{') {
+        trimmed.to_string()
+    } else {
+        return None;
+    };
+    let v: serde_json::Value = serde_json::from_str(&json_text).ok()?;
+    v.get("title")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(str::to_string)
+}
+
 async fn import_subscription_bundle_inner(
     client: &Client,
     input: &str,
@@ -1034,6 +1077,38 @@ async fn import_subscription_bundle_inner(
     }
 
 
+
+    if trimmed.contains("home_rule_v2") && trimmed.contains("base64://") {
+        let temp_path = std::env::temp_dir().join(format!("solis_hiker_{}.hiker", stable_id("hiker", trimmed)));
+        tokio::fs::write(&temp_path, trimmed).await?;
+        let path_str = temp_path.display().to_string();
+        let name = custom_name
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+            .or_else(|| extract_hiker_title(trimmed))
+            .unwrap_or_else(|| "海阔规则".to_string());
+        return Ok(ParsedBundle {
+            sources: vec![SourceSite {
+                id: stable_id("src", &path_str),
+                name,
+                api: path_str,
+                enabled: true,
+                avg_latency_ms: 800,
+                failure_count: 0,
+                last_ok_at: None,
+                source_type: "spider_js".to_string(),
+                ext: None,
+                jar_url: None,
+                jar_md5: None,
+                searchable: true,
+                quick_search: true,
+                base_url: None,
+                group_name: Some("海阔规则".to_string()),
+            }],
+            spider_js_count: 1,
+            ..Default::default()
+        });
+    }
 
     if trimmed.starts_with("#EXTM3U") || trimmed.contains(",#genre#") {
 let temp_path = std::env::temp_dir().join(format!("solis_local_live_{}.m3u", stable_id("live", trimmed)));
@@ -1061,6 +1136,35 @@ let path_str = path.display().to_string();
 let default_name = path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("本地源").to_string();
 let name = custom_name.filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_string()).unwrap_or(default_name);
 match ext.as_str() {
+"hiker" => {
+let file_title = tokio::fs::read_to_string(&path).await.ok().and_then(|c| extract_hiker_title(&c));
+let resolved_name = custom_name
+    .filter(|s| !s.trim().is_empty())
+    .map(|s| s.trim().to_string())
+    .or(file_title)
+    .unwrap_or(name);
+return Ok(ParsedBundle {
+sources: vec![SourceSite {
+id: stable_id("src", &path_str),
+name: resolved_name,
+api: path_str,
+enabled: true,
+avg_latency_ms: 800,
+failure_count: 0,
+last_ok_at: None,
+source_type: "spider_js".to_string(),
+ext: None,
+jar_url: None,
+jar_md5: None,
+searchable: true,
+quick_search: true,
+base_url: None,
+    group_name: Some("海阔规则".to_string()),
+}],
+spider_js_count: 1,
+..Default::default()
+});
+}
 "js" => {
 return Ok(ParsedBundle {
 sources: vec![SourceSite {
