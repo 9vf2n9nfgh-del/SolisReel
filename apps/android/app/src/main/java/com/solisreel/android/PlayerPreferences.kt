@@ -280,6 +280,7 @@ object PlayerPrefs {
     private const val KEY_SERIES_OUTRO_SKIP_PREFIX = "series_outro_skip_sec_"
     private const val MAX_SERIES_SKIP_SEC = 600
     private const val KEY_DANMAKU_ENABLED = "danmaku_enabled"
+    private const val KEY_DANMAKU_API_URL = "danmaku_api_url"
     private const val KEY_HOME_SNAPSHOT_SOURCE = "home_snapshot_source"
     private const val KEY_HOME_SNAPSHOT_JSON = "home_snapshot_json"
     private const val MAX_HOME_SNAPSHOT_CHARS = 300_000
@@ -321,6 +322,13 @@ object PlayerPrefs {
 
     fun setDanmakuEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_DANMAKU_ENABLED, enabled).apply()
+    }
+
+    fun getDanmakuApiUrl(context: Context): String =
+        prefs(context).getString(KEY_DANMAKU_API_URL, "")?.trim().orEmpty()
+
+    fun setDanmakuApiUrl(context: Context, url: String) {
+        prefs(context).edit().putString(KEY_DANMAKU_API_URL, url.trim().trimEnd('/')).apply()
     }
 
     fun saveHomeSnapshot(context: Context, sourceKey: String, json: String) {
