@@ -25,12 +25,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.UUID
+import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPInputStream
+import java.util.zip.Inflater
+import java.util.zip.InflaterInputStream
 
 data class DanmakuItem(
     val timeMs: Long,
@@ -50,6 +59,9 @@ private val EP_SEASON_REGEX = Regex("""S\d+E0*(\d+)""", RegexOption.IGNORE_CASE)
 private val EP_TAG_REGEX = Regex("""(?:^|[^a-z0-9])E[Pp]?0*(\d+)""", RegexOption.IGNORE_CASE)
 private val EP_CN_REGEX = Regex("""第\s*0*(\d+)\s*[集话話期]""")
 private val FALLBACK_NUMBER_REGEX = Regex("""\d+""")
+private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
+private val RANGE_REGEX = Regex("""(\d+)\s*[-~—至到]\s*(\d+)""")
+private val BILI_XML_ITEM_REGEX = Regex("""<d\s+p="([^"]+)">([^<]+)</d>""")
 
 fun extractEpisodeNumber(episodeTitle: String): Int {
     val sanitized = SIZE_AND_SPEC_REGEX.replace(episodeTitle, " ")
@@ -72,9 +84,19 @@ fun extractEpisodeNumber(episodeTitle: String): Int {
 
 object DanmakuFetcher {
     private const val MAX_CACHE_EPISODES = 30
-    private const val MAX_DANMAKU_COUNT = 1500
-    private const val TIMEOUT_MS = 3000
-    private const val BASE_URL = "https://" + "api.dandanplay.net/api/v2"
+    private const val MAX_DANMAKU_COUNT = 2000
+    private const val MAX_TENCENT_SEGMENTS = 45
+    private const val TIMEOUT_MS = 5000
+    private const val WEB_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+    private const val TENCENT_API_HOST = "https://" + "pbaccess.video.qq.com"
+    private const val TENCENT_DM_HOST = "https://" + "dm.video.qq.com"
+    private const val TENCENT_ORIGIN = "https://" + "v.qq.com"
+    private const val BILI_API_HOST = "https://" + "api.bilibili.com"
+    private const val BILI_COMMENT_HOST = "https://" + "comment.bilibili.com"
+    private const val BILI_REFERER = "https://" + "www.bilibili.com/"
+
     private val cache = ConcurrentHashMap<String, DanmakuFetchResult>()
 
     fun fetchDanmaku(
@@ -82,43 +104,49 @@ object DanmakuFetcher {
         episodeTitle: String,
         customApiBase: String = ""
     ): DanmakuFetchResult {
-        val (apiBase, source) = resolveApiBase(customApiBase)
-        return try {
-            val cleanTitle = MetadataScraper.cleanTitleForSearch(rawTitle).trim()
-            if (cleanTitle.isEmpty()) return DanmakuFetchResult(emptyList(), source)
+        val cleanTitle = MetadataScraper.cleanTitleForSearch(rawTitle).trim()
+        if (cleanTitle.isEmpty()) return DanmakuFetchResult(emptyList(), "内置弹幕")
 
-            val episodeNum = extractEpisodeNumber(episodeTitle)
-            val cacheKey = "$apiBase|$cleanTitle#$episodeNum"
-            cache[cacheKey]?.let { return it }
+        val episodeNum = extractEpisodeNumber(episodeTitle)
+        val trimmedCustom = customApiBase.trim().trimEnd('/')
+        val cacheKey = "$trimmedCustom|$cleanTitle#$episodeNum"
+        cache[cacheKey]?.let { return it }
 
-            val episodeId = searchEpisodeId(apiBase, cleanTitle, episodeNum)
-            if (episodeId <= 0L) {
-                val empty = DanmakuFetchResult(emptyList(), source)
-                putCache(cacheKey, empty)
-                return empty
-            }
-
-            val items = fetchComments(apiBase, episodeId)
-            val result = DanmakuFetchResult(items = items, source = source)
-            putCache(cacheKey, result)
-            result
-        } catch (_: Throwable) {
-            DanmakuFetchResult(emptyList(), source)
-        }
-    }
-
-    private fun resolveApiBase(customApiBase: String): Pair<String, String> {
-        val trimmed = customApiBase.trim().trimEnd('/')
-        return if (trimmed.startsWith("http", ignoreCase = true)) {
-            val normalized = if (trimmed.endsWith("/api/v2", ignoreCase = true)) {
-                trimmed
+        if (trimmedCustom.startsWith("http", ignoreCase = true)) {
+            val normalizedBase = if (trimmedCustom.endsWith("/api/v2", ignoreCase = true)) {
+                trimmedCustom
             } else {
-                "$trimmed/api/v2"
+                "$trimmedCustom/api/v2"
             }
-            normalized to "自定义弹幕API"
-        } else {
-            BASE_URL to "弹弹play"
+            val customItems = runCatching {
+                fetchFromDandanCompatible(normalizedBase, cleanTitle, episodeNum)
+            }.getOrDefault(emptyList())
+            if (customItems.isNotEmpty()) {
+                val res = DanmakuFetchResult(items = customItems, source = "自定义弹幕API")
+                putCache(cacheKey, res)
+                return res
+            }
         }
+
+        val tencentItems = runCatching {
+            fetchFromTencent(cleanTitle, episodeNum)
+        }.getOrDefault(emptyList())
+        if (tencentItems.isNotEmpty()) {
+            val res = DanmakuFetchResult(items = tencentItems, source = "腾讯视频")
+            putCache(cacheKey, res)
+            return res
+        }
+
+        val biliItems = runCatching {
+            fetchFromBilibili(cleanTitle, episodeNum)
+        }.getOrDefault(emptyList())
+        if (biliItems.isNotEmpty()) {
+            val res = DanmakuFetchResult(items = biliItems, source = "B站")
+            putCache(cacheKey, res)
+            return res
+        }
+
+        return DanmakuFetchResult(emptyList(), "内置弹幕(腾讯/B站)")
     }
 
     private fun putCache(key: String, value: DanmakuFetchResult) {
@@ -126,6 +154,16 @@ object DanmakuFetcher {
             cache.keys.firstOrNull()?.let { cache.remove(it) }
         }
         cache[key] = value
+    }
+
+    private fun fetchFromDandanCompatible(
+        apiBase: String,
+        animeTitle: String,
+        episodeNum: Int
+    ): List<DanmakuItem> {
+        val episodeId = searchEpisodeId(apiBase, animeTitle, episodeNum)
+        if (episodeId <= 0L) return emptyList()
+        return fetchComments(apiBase, episodeId)
     }
 
     private fun searchEpisodeId(apiBase: String, animeTitle: String, episodeNum: Int): Long {
@@ -184,7 +222,394 @@ object DanmakuFetcher {
         return result.sortedBy { it.timeMs }.take(MAX_DANMAKU_COUNT)
     }
 
-    private fun httpGet(urlStr: String): String? {
+    private fun fetchFromTencent(cleanTitle: String, episodeNum: Int): List<DanmakuItem> {
+        val cid = searchTencentCid(cleanTitle) ?: return emptyList()
+        val vid = fetchTencentVid(cid, episodeNum) ?: return emptyList()
+        return fetchTencentBarrage(vid)
+    }
+
+    private fun tencentHeaders(): Map<String, String> = mapOf(
+        "User-Agent" to WEB_UA,
+        "Origin" to TENCENT_ORIGIN,
+        "Referer" to "$TENCENT_ORIGIN/",
+        "Accept" to "application/json"
+    )
+
+    private fun searchTencentCid(cleanTitle: String): String? {
+        val payload = JSONObject().apply {
+            put("version", "24072901")
+            put("clientType", 1)
+            put("filterValue", "")
+            put("uuid", UUID.randomUUID().toString())
+            put("retry", 0)
+            put("query", cleanTitle)
+            put("pagenum", 0)
+            put("pagesize", 10)
+            put("queryFrom", 0)
+            put("searchDatakey", "")
+            put("transInfo", "")
+            put("isneedQc", true)
+            put("preQid", "")
+            put("adClientInfo", "")
+            put("extraInfo", JSONObject().apply {
+                put("isNewMarkLabel", "1")
+                put("multi_terminal_pc", "1")
+            })
+        }
+        val url = "$TENCENT_API_HOST/trpc.videosearch.mobile_search.MultiTerminalSearch/MbSearch?vplatform=2"
+        val body = httpPostJson(url, payload.toString(), tencentHeaders()) ?: return null
+        val root = JSONObject(body)
+        val areaBoxList = root.optJSONObject("data")?.optJSONArray("areaBoxList") ?: return null
+
+        val targetNorm = normalizeForMatch(cleanTitle)
+        var bestCid: String? = null
+        var bestScore = -1
+
+        for (b in 0 until areaBoxList.length()) {
+            val box = areaBoxList.optJSONObject(b) ?: continue
+            val itemList = box.optJSONArray("itemList") ?: continue
+            for (i in 0 until itemList.length()) {
+                val item = itemList.optJSONObject(i) ?: continue
+                val cid = item.optJSONObject("doc")?.optString("id", "").orEmpty().trim()
+                if (cid.length < 8 || cid.contains("http", ignoreCase = true)) continue
+                val rawItemTitle = item.optJSONObject("videoInfo")?.optString("title", "").orEmpty()
+                val itemTitle = normalizeForMatch(stripHtml(rawItemTitle))
+                if (itemTitle.isEmpty()) continue
+
+                val score = when {
+                    itemTitle == targetNorm -> 100
+                    itemTitle.contains(targetNorm) || targetNorm.contains(itemTitle) -> 60
+                    else -> 10
+                }
+                if (score > bestScore) {
+                    bestScore = score
+                    bestCid = cid
+                }
+            }
+        }
+        return bestCid
+    }
+
+    private fun fetchTencentVid(cid: String, episodeNum: Int): String? {
+        val url =
+            "$TENCENT_API_HOST/trpc.universal_backend_service.page_server_rpc.PageServer/GetPageData?video_appid=3000010&vplatform=2&vversion_name=8.2.96"
+
+        fun buildBody(pageContext: String): String {
+            return JSONObject().apply {
+                put("page_params", JSONObject().apply {
+                    put("req_from", "web_vsite")
+                    put("page_id", "vsite_episode_list")
+                    put("page_type", "detail_operation")
+                    put("id_type", "1")
+                    put("page_size", "")
+                    put("cid", cid)
+                    put("vid", "")
+                    put("lid", "")
+                    put("page_num", "")
+                    put("page_context", pageContext)
+                    put("detail_page_type", "1")
+                })
+                put("has_cache", 1)
+            }.toString()
+        }
+
+        val firstResp = httpPostJson(url, buildBody(""), tencentHeaders()) ?: return null
+        val firstRoot = JSONObject(firstResp)
+        val firstModule = extractLastTencentModule(firstRoot) ?: return null
+        val firstItems = firstModule.optJSONObject("item_data_lists")?.optJSONArray("item_datas")
+
+        val firstMatch = matchTencentEpisode(firstItems, episodeNum)
+        if (firstMatch.exactVid != null) return firstMatch.exactVid
+
+        val tabsRaw = firstModule.optJSONObject("module_params")?.optString("tabs", "").orEmpty()
+        if (tabsRaw.startsWith("[")) {
+            val tabs = runCatching { JSONArray(tabsRaw) }.getOrNull()
+            if (tabs != null && tabs.length() > 1) {
+                val candidateContexts = ArrayList<String>()
+                val fallbackContexts = ArrayList<String>()
+                for (t in 1 until tabs.length()) {
+                    val tab = tabs.optJSONObject(t) ?: continue
+                    val pageCtx = tab.optString("page_context", "")
+                    if (pageCtx.isBlank()) continue
+                    val tabText = tab.optString("text", "")
+                    val rangeMatch = RANGE_REGEX.find(tabText)
+                    val start = rangeMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    val end = rangeMatch?.groupValues?.getOrNull(2)?.toIntOrNull()
+                    if (start != null && end != null && episodeNum in start..end) {
+                        candidateContexts.add(pageCtx)
+                    } else {
+                        fallbackContexts.add(pageCtx)
+                    }
+                }
+                val toFetch = if (candidateContexts.isNotEmpty()) {
+                    candidateContexts
+                } else {
+                    fallbackContexts.take(3)
+                }
+                for (ctx in toFetch) {
+                    val resp = httpPostJson(url, buildBody(ctx), tencentHeaders()) ?: continue
+                    val mod = extractLastTencentModule(JSONObject(resp)) ?: continue
+                    val items = mod.optJSONObject("item_data_lists")?.optJSONArray("item_datas")
+                    val match = matchTencentEpisode(items, episodeNum)
+                    if (match.exactVid != null) return match.exactVid
+                }
+            }
+        }
+        return firstMatch.fallbackVid
+    }
+
+    private fun extractLastTencentModule(root: JSONObject): JSONObject? {
+        val moduleList = root.optJSONObject("data")?.optJSONArray("module_list_datas") ?: return null
+        if (moduleList.length() == 0) return null
+        val lastGroup = moduleList.optJSONObject(moduleList.length() - 1) ?: return null
+        val moduleDatas = lastGroup.optJSONArray("module_datas") ?: return null
+        if (moduleDatas.length() == 0) return null
+        return moduleDatas.optJSONObject(moduleDatas.length() - 1)
+    }
+
+    private data class EpisodeMatch(val exactVid: String?, val fallbackVid: String?)
+
+    private fun matchTencentEpisode(items: JSONArray?, episodeNum: Int): EpisodeMatch {
+        if (items == null) return EpisodeMatch(null, null)
+        var fallbackVid: String? = null
+        for (i in 0 until items.length()) {
+            val item = items.optJSONObject(i) ?: continue
+            val vid = item.optString("item_id", "").trim()
+            if (vid.isEmpty()) continue
+            val params = item.optJSONObject("item_params")
+            val unionTitle = params?.optString("union_title", "").orEmpty()
+            val title = params?.optString("title", "").orEmpty()
+            val cTitle = params?.optString("c_title_output", "").orEmpty()
+            val combined = "$title $unionTitle $cTitle"
+            if (isTrailerTitle(combined)) continue
+
+            if (fallbackVid == null) fallbackVid = vid
+
+            val directNum = title.trim().toIntOrNull() ?: cTitle.trim().toIntOrNull()
+            if (directNum == episodeNum) return EpisodeMatch(vid, fallbackVid)
+            if (unionTitle.isNotBlank() && extractEpisodeNumber(unionTitle) == episodeNum) {
+                return EpisodeMatch(vid, fallbackVid)
+            }
+        }
+        return EpisodeMatch(null, fallbackVid)
+    }
+
+    private fun fetchTencentBarrage(vid: String): List<DanmakuItem> {
+        val baseUrl = "$TENCENT_DM_HOST/barrage/base/$vid"
+        val baseBody = httpGet(baseUrl, tencentHeaders()) ?: return emptyList()
+        val baseJson = JSONObject(baseBody)
+        val segIndex = baseJson.optJSONObject("segment_index") ?: return emptyList()
+
+        val allSegments = ArrayList<Pair<Long, String>>()
+        val keys = segIndex.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val segObj = segIndex.optJSONObject(key) ?: continue
+            val segName = segObj.optString("segment_name", "").trim()
+            if (segName.isEmpty()) continue
+            val segStart = key.toLongOrNull() ?: segObj.optString("segment_start", "").toLongOrNull() ?: 0L
+            allSegments.add(segStart to segName)
+        }
+        if (allSegments.isEmpty()) return emptyList()
+        allSegments.sortBy { it.first }
+
+        val selectedSegments = if (allSegments.size <= MAX_TENCENT_SEGMENTS) {
+            allSegments
+        } else {
+            val step = allSegments.size.toDouble() / MAX_TENCENT_SEGMENTS.toDouble()
+            (0 until MAX_TENCENT_SEGMENTS).map { idx ->
+                allSegments[(idx * step).toInt().coerceAtMost(allSegments.lastIndex)]
+            }
+        }
+
+        val headers = tencentHeaders()
+        val executor = Executors.newFixedThreadPool(6)
+        val collected = ArrayList<DanmakuItem>()
+        try {
+            val tasks = selectedSegments.map { (_, segName) ->
+                Callable<List<DanmakuItem>> {
+                    val segUrl = "$TENCENT_DM_HOST/barrage/segment/$vid/$segName"
+                    val segBody = httpGet(segUrl, headers) ?: return@Callable emptyList()
+                    parseTencentSegment(segBody)
+                }
+            }
+            val futures = executor.invokeAll(tasks, 12, TimeUnit.SECONDS)
+            for (f in futures) {
+                if (!f.isCancelled) {
+                    runCatching { f.get() }.getOrNull()?.let { collected.addAll(it) }
+                }
+            }
+        } finally {
+            executor.shutdownNow()
+        }
+
+        if (collected.isEmpty()) return emptyList()
+        return dedupeAndCap(collected)
+    }
+
+    private fun parseTencentSegment(segBody: String): List<DanmakuItem> {
+        val root = runCatching { JSONObject(segBody) }.getOrNull() ?: return emptyList()
+        val list = root.optJSONArray("barrage_list") ?: return emptyList()
+        val out = ArrayList<DanmakuItem>(list.length())
+        for (i in 0 until list.length()) {
+            val obj = list.optJSONObject(i) ?: continue
+            val text = obj.optString("content", "").trim()
+            if (text.isEmpty()) continue
+            val timeMs = obj.optString("time_offset", "").toLongOrNull()
+                ?: obj.optLong("time_offset", -1L)
+            if (timeMs < 0L) continue
+            val colorInt = parseTencentColor(obj.optString("content_style", ""))
+            out.add(DanmakuItem(timeMs = timeMs, text = text, colorInt = colorInt))
+        }
+        return out
+    }
+
+    private fun parseTencentColor(styleRaw: String): Int {
+        if (styleRaw.isBlank()) return 0xFFFFFFFF.toInt()
+        val styleObj = runCatching { JSONObject(styleRaw) }.getOrNull() ?: return 0xFFFFFFFF.toInt()
+        val hex = styleObj.optString("color", "").trim().removePrefix("#")
+        if (hex.length == 6) {
+            val rgb = hex.toLongOrNull(16)
+            if (rgb != null) return (0xFF000000L or rgb).toInt()
+        }
+        return 0xFFFFFFFF.toInt()
+    }
+
+    private fun fetchFromBilibili(cleanTitle: String, episodeNum: Int): List<DanmakuItem> {
+        val seasonId = searchBilibiliSeasonId(cleanTitle) ?: return emptyList()
+        val cid = fetchBilibiliCid(seasonId, episodeNum) ?: return emptyList()
+        return fetchBilibiliXmlDanmaku(cid)
+    }
+
+    private fun biliHeaders(): Map<String, String> = mapOf(
+        "User-Agent" to WEB_UA,
+        "Referer" to BILI_REFERER,
+        "Accept" to "application/json, text/xml, */*",
+        "Cookie" to "buvid3=${UUID.randomUUID()}infoc;"
+    )
+
+    private fun searchBilibiliSeasonId(cleanTitle: String): Long? {
+        val encoded = URLEncoder.encode(cleanTitle, "UTF-8")
+        val targetNorm = normalizeForMatch(cleanTitle)
+        val headers = biliHeaders()
+
+        for (searchType in listOf("media_bangumi", "media_ft")) {
+            val url = "$BILI_API_HOST/x/web-interface/search/type?search_type=$searchType&keyword=$encoded"
+            val body = httpGet(url, headers) ?: continue
+            val root = runCatching { JSONObject(body) }.getOrNull() ?: continue
+            val results = root.optJSONObject("data")?.optJSONArray("result") ?: continue
+            if (results.length() == 0) continue
+
+            var bestSeasonId: Long? = null
+            var bestScore = -1
+            for (i in 0 until results.length()) {
+                val item = results.optJSONObject(i) ?: continue
+                val sid = item.optLong("season_id", 0L)
+                if (sid <= 0L) continue
+                val title = normalizeForMatch(stripHtml(item.optString("title", "")))
+                val score = when {
+                    title == targetNorm -> 100
+                    title.contains(targetNorm) || targetNorm.contains(title) -> 60
+                    else -> 10
+                }
+                if (score > bestScore) {
+                    bestScore = score
+                    bestSeasonId = sid
+                }
+            }
+            if (bestSeasonId != null) return bestSeasonId
+        }
+        return null
+    }
+
+    private fun fetchBilibiliCid(seasonId: Long, episodeNum: Int): Long? {
+        val url = "$BILI_API_HOST/pgc/web/season/section?season_id=$seasonId"
+        val body = httpGet(url, biliHeaders()) ?: return null
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        val resultObj = root.optJSONObject("result") ?: return null
+        val episodes = resultObj.optJSONObject("main_section")?.optJSONArray("episodes")
+            ?: resultObj.optJSONArray("section")?.optJSONObject(0)?.optJSONArray("episodes")
+            ?: return null
+        if (episodes.length() == 0) return null
+
+        var fallbackCid: Long? = null
+        for (i in 0 until episodes.length()) {
+            val ep = episodes.optJSONObject(i) ?: continue
+            val cid = ep.optLong("cid", 0L)
+            if (cid <= 0L) continue
+            val title = ep.optString("title", "")
+            val longTitle = ep.optString("long_title", "")
+            if (isTrailerTitle("$title $longTitle")) continue
+
+            if (fallbackCid == null) fallbackCid = cid
+
+            if (title.trim().toIntOrNull() == episodeNum) return cid
+            if (title.isNotBlank() && extractEpisodeNumber(title) == episodeNum) return cid
+        }
+        val byIndex = episodes.optJSONObject(episodeNum - 1)?.optLong("cid", 0L) ?: 0L
+        if (byIndex > 0L) return byIndex
+        return fallbackCid
+    }
+
+    private fun fetchBilibiliXmlDanmaku(cid: Long): List<DanmakuItem> {
+        val url = "$BILI_COMMENT_HOST/$cid.xml"
+        val xml = httpGetXmlDecompressed(url, biliHeaders()) ?: return emptyList()
+        val items = ArrayList<DanmakuItem>()
+        for (m in BILI_XML_ITEM_REGEX.findAll(xml)) {
+            val pAttr = m.groupValues[1]
+            val rawText = unescapeXml(m.groupValues[2]).trim()
+            if (rawText.isEmpty()) continue
+            val parts = pAttr.split(",")
+            val timeSec = parts.getOrNull(0)?.toDoubleOrNull() ?: continue
+            val timeMs = (timeSec * 1000.0).toLong().coerceAtLeast(0L)
+            val rawColor = parts.getOrNull(3)?.toLongOrNull()
+            val colorInt = if (rawColor != null) {
+                (0xFF000000L or (rawColor and 0xFFFFFFL)).toInt()
+            } else {
+                0xFFFFFFFF.toInt()
+            }
+            items.add(DanmakuItem(timeMs = timeMs, text = rawText, colorInt = colorInt))
+        }
+        if (items.isEmpty()) return emptyList()
+        return dedupeAndCap(items)
+    }
+
+    private fun dedupeAndCap(raw: List<DanmakuItem>): List<DanmakuItem> {
+        val sorted = raw.sortedBy { it.timeMs }
+        val seen = HashSet<String>(minOf(sorted.size, MAX_DANMAKU_COUNT))
+        val out = ArrayList<DanmakuItem>(minOf(sorted.size, MAX_DANMAKU_COUNT))
+        for (item in sorted) {
+            val key = "${item.timeMs / 1000L}|${item.text}"
+            if (seen.add(key)) {
+                out.add(item)
+                if (out.size >= MAX_DANMAKU_COUNT) break
+            }
+        }
+        return out
+    }
+
+    private fun stripHtml(text: String): String = HTML_TAG_REGEX.replace(text, "").trim()
+
+    private fun normalizeForMatch(text: String): String {
+        return text.lowercase()
+            .replace(Regex("""[\s\-_:：·,，.。!！?？()（）\[\]【】《》]"""), "")
+    }
+
+    private fun isTrailerTitle(text: String): Boolean {
+        return text.contains("预告") || text.contains("花絮") || text.contains("彩蛋") ||
+            text.contains("抢先看") || text.contains("特辑") || text.contains("片花")
+    }
+
+    private fun unescapeXml(text: String): String {
+        return text
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+    }
+
+    private fun httpGet(urlStr: String, extraHeaders: Map<String, String> = emptyMap()): String? {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
@@ -192,10 +617,91 @@ object DanmakuFetcher {
                 connectTimeout = TIMEOUT_MS
                 readTimeout = TIMEOUT_MS
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "SolisReel/1.0")
+                setRequestProperty("User-Agent", WEB_UA)
+                extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
             }
             if (conn.responseCode !in 200..299) return null
-            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val encoding = conn.contentEncoding?.lowercase().orEmpty()
+            val stream = when {
+                encoding.contains("gzip") -> GZIPInputStream(conn.inputStream)
+                else -> conn.inputStream
+            }
+            stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun httpPostJson(
+        urlStr: String,
+        jsonBody: String,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val bodyBytes = jsonBody.toByteArray(Charsets.UTF_8)
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = TIMEOUT_MS
+                readTimeout = TIMEOUT_MS
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", WEB_UA)
+                extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+            }
+            conn.outputStream.use { it.write(bodyBytes) }
+            if (conn.responseCode !in 200..299) return null
+            val encoding = conn.contentEncoding?.lowercase().orEmpty()
+            val stream = when {
+                encoding.contains("gzip") -> GZIPInputStream(conn.inputStream)
+                else -> conn.inputStream
+            }
+            stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun httpGetXmlDecompressed(
+        urlStr: String,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = TIMEOUT_MS
+                readTimeout = TIMEOUT_MS
+                setRequestProperty("Accept-Encoding", "deflate, gzip")
+                setRequestProperty("User-Agent", WEB_UA)
+                extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
+            }
+            if (conn.responseCode !in 200..299) return null
+            val rawBytes = conn.inputStream.use { it.readBytes() }
+            val encoding = conn.contentEncoding?.lowercase().orEmpty()
+            when {
+                encoding.contains("gzip") ||
+                    (rawBytes.size >= 2 && rawBytes[0] == 0x1F.toByte() && rawBytes[1] == 0x8B.toByte()) -> {
+                    GZIPInputStream(ByteArrayInputStream(rawBytes)).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                }
+                encoding.contains("deflate") -> {
+                    runCatching {
+                        InflaterInputStream(ByteArrayInputStream(rawBytes), Inflater(true))
+                            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    }.getOrElse {
+                        InflaterInputStream(ByteArrayInputStream(rawBytes), Inflater(false))
+                            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    }
+                }
+                else -> String(rawBytes, Charsets.UTF_8)
+            }
+        } catch (_: Throwable) {
+            null
         } finally {
             conn?.disconnect()
         }
