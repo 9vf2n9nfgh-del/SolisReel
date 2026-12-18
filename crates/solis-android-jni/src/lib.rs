@@ -17,6 +17,124 @@ use tokio::runtime::Runtime;
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 static CORE: OnceLock<Arc<SolisCore>> = OnceLock::new();
 static NODE_BRIDGE_STARTED: AtomicBool = AtomicBool::new(false);
+static STORE_PARENT: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+fn persist_local_source_file(
+    store_parent: &std::path::Path,
+    raw_path: &str,
+    base_dir: Option<&std::path::Path>,
+) -> Option<String> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\n')
+        || trimmed.contains('\r')
+        || trimmed.starts_with('{')
+        || trimmed.starts_with('[')
+    {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return None;
+    }
+    let without_scheme = if lower.starts_with("file://") {
+        trimmed.get(7..).unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    let clean = without_scheme
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(without_scheme)
+        .trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let raw = std::path::Path::new(clean);
+    let candidate = if raw.is_relative() {
+        base_dir?.join(raw)
+    } else {
+        raw.to_path_buf()
+    };
+    if !candidate.exists() || !candidate.is_file() {
+        return None;
+    }
+    let ext = candidate
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())?;
+    if !matches!(
+        ext.as_str(),
+        "py" | "js" | "cjs" | "mjs" | "jar" | "m3u" | "m3u8" | "txt" | "json"
+    ) {
+        return None;
+    }
+    let canon = std::fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
+    let local_dir = store_parent.join("local_sources");
+    let local_dir_canon = std::fs::canonicalize(&local_dir).unwrap_or_else(|_| local_dir.clone());
+    if canon.starts_with(&local_dir_canon) {
+        return None;
+    }
+    std::fs::create_dir_all(&local_dir).ok()?;
+    let stem = candidate
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("source");
+    let mut hasher = DefaultHasher::new();
+    canon.to_string_lossy().hash(&mut hasher);
+    let hash8 = format!("{:08x}", (hasher.finish() & 0xffff_ffff) as u32);
+    let dest = local_dir.join(format!("{stem}_{hash8}.{ext}"));
+    std::fs::copy(&canon, &dest).ok()?;
+    Some(dest.to_string_lossy().to_string())
+}
+
+fn persist_bundle_sources(
+    store_parent: &std::path::Path,
+    sources: &mut [solis_core::models::SourceSite],
+) -> bool {
+    let mut changed = false;
+    for src in sources.iter_mut() {
+        let base_dir = src.base_url.as_deref().and_then(|b| {
+            let bt = b.trim();
+            let bl = bt.to_ascii_lowercase();
+            if bt.is_empty() || bl.starts_with("http://") || bl.starts_with("https://") {
+                return None;
+            }
+            let stripped = if bl.starts_with("file://") {
+                bt.get(7..).unwrap_or(bt)
+            } else {
+                bt
+            };
+            let p = std::path::Path::new(stripped);
+            if p.is_dir() {
+                Some(p.to_path_buf())
+            } else {
+                p.parent().map(std::path::Path::to_path_buf)
+            }
+        });
+        if let Some(new_api) = persist_local_source_file(store_parent, &src.api, base_dir.as_deref()) {
+            src.api = new_api;
+            changed = true;
+        }
+        if let Some(jar) = src.jar_url.as_deref() {
+            if let Some(new_jar) = persist_local_source_file(store_parent, jar, base_dir.as_deref()) {
+                src.jar_url = Some(new_jar);
+                changed = true;
+            }
+        }
+        if let Some(ext) = src.ext.as_deref() {
+            if let Some(new_ext) = persist_local_source_file(store_parent, ext, base_dir.as_deref()) {
+                src.ext = Some(new_ext);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
 
 fn runtime() -> Result<&'static Runtime> {
     if let Some(rt) = RUNTIME.get() {
@@ -111,6 +229,12 @@ pub extern "system" fn Java_com_solisreel_android_core_SolisNative_nativeInit(
                 }
                 instance.spider.set_drive_cookies(cookies);
                 let _ = CORE.set(Arc::new(instance));
+                if let Some(parent) = std::path::Path::new(&path)
+                    .parent()
+                    .filter(|d| !d.as_os_str().is_empty())
+                {
+                    let _ = STORE_PARENT.set(parent.to_path_buf());
+                }
                 json!({ "ok": true }).to_string()
             }
             Err(e) => err_json(e),
@@ -277,6 +401,22 @@ async fn dispatch(core: &Arc<SolisCore>, method: &str, payload: Value) -> Result
                 .to_ascii_lowercase();
             let is_catpaw_md5 = clean_path.ends_with(".js.md5");
             let is_js_url = clean_path.ends_with(".js");
+            let is_standalone_local = !clean_path.starts_with("http://")
+                && !clean_path.starts_with("https://")
+                && matches!(
+                    clean_path.rsplit('.').next(),
+                    Some("py" | "js" | "cjs" | "mjs" | "jar" | "m3u" | "m3u8" | "txt")
+                );
+            let normalized_input = if is_standalone_local {
+                if let Some(store_parent) = STORE_PARENT.get() {
+                    persist_local_source_file(store_parent, &normalized_input, None)
+                        .unwrap_or(normalized_input)
+                } else {
+                    normalized_input
+                }
+            } else {
+                normalized_input
+            };
 
             let bundle = if is_catpaw_md5 {
                 if let Some(catpaw_url) = core.spider.get_bridge("catpaw") {
@@ -325,6 +465,10 @@ async fn dispatch(core: &Arc<SolisCore>, method: &str, payload: Value) -> Result
             let source_count = bundle.sources.len();
             let live_count = bundle.lives.len();
             let parse_count = bundle.parses.len();
+            let mut bundle = bundle;
+            if let Some(store_parent) = STORE_PARENT.get() {
+                persist_bundle_sources(store_parent, &mut bundle.sources);
+            }
             let sources = core.store.upsert_sources(bundle.sources).await?;
             let lives = core.store.upsert_lives(bundle.lives).await?;
             let parses = core.store.upsert_parses(bundle.parses).await?;
@@ -345,6 +489,12 @@ async fn dispatch(core: &Arc<SolisCore>, method: &str, payload: Value) -> Result
 
         "list_sources" => {
             let sources = core.store.list_sources().await;
+            let mut sources = sources;
+            if let Some(store_parent) = STORE_PARENT.get() {
+                if persist_bundle_sources(store_parent, &mut sources) {
+                    sources = core.store.upsert_sources(sources).await?;
+                }
+            }
             Ok(serde_json::to_value(sources)?)
         }
         "reorder_source_groups" => {
