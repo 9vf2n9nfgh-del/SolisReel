@@ -317,6 +317,11 @@ class SolisMpvView @JvmOverloads constructor(
         mpv.setOptionString("volume-max", "200")
         mpv.setOptionString("sub-auto", "no")
         mpv.setOptionString("sub-font-size", "42")
+        mpv.setOptionString("sub-fonts-dir", "/system/fonts")
+        mpv.setOptionString("sub-font", "Noto Sans CJK SC")
+        mpv.setOptionString("sub-codepage", "utf8:gb18030:big5")
+        mpv.setOptionString("sub-scale-by-window", "yes")
+        mpv.setOptionString("sub-border-size", "2.5")
         mpv.setOptionString("alang", "zh,chi,zho,chs,cht,en,eng")
         mpv.setOptionString("slang", "zh,chi,zho,chs,cht,en,eng")
     }
@@ -602,6 +607,7 @@ class SolisMpvView @JvmOverloads constructor(
         if (!initialized || destroyed || filePath.isBlank()) return
         runCatching {
             mpv.command("sub-add", filePath, "select")
+            mpv.setPropertyString("sub-visibility", "yes")
             val (audios, subs) = readTracksSafe()
             mainHandler.post { listener?.onTracksUpdated(audios, subs) }
         }
