@@ -379,90 +379,11 @@ pub async fn search_online_subtitles(client: &Client, keyword: &str) -> Result<V
     let encoded = url::form_urlencoded::byte_serialize(q.as_bytes()).collect::<String>();
     let mut results = Vec::new();
 
-    // 源 1: OpenSubtitles REST 公共查询（免登录直出下载链接）
-    let os_url = format!("https://rest.opensubtitles.org/search/query-{encoded}/sublanguageid-chi,zht,zhe,eng");
-    if let Ok(resp) = client
-        .get(&os_url)
-        .header("User-Agent", "TemporaryUserAgent")
-        .timeout(Duration::from_secs(8))
-        .send()
-        .await
-    {
-        if let Ok(arr) = resp.json::<Vec<serde_json::Value>>().await {
-            for item in arr.into_iter().take(20) {
-                let title = item
-                    .get("SubFileName")
-                    .and_then(|v| v.as_str())
-                    .or_else(|| item.get("MovieReleaseName").and_then(|v| v.as_str()))
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let dl = item
-                    .get("SubDownloadLink")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .replace(".gz", "");
-                let lang = item
-                    .get("LanguageName")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("中文字幕")
-                    .to_string();
-                let fmt = item
-                    .get("SubFormat")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("srt")
-                    .to_string();
-                if !title.is_empty() && dl.starts_with("http") {
-                    results.push(OnlineSubtitleItem {
-                        title,
-                        lang,
-                        format: fmt,
-                        source: "OpenSubtitles".into(),
-                        download_url: dl,
-                    });
-                }
-            }
-        }
-    }
+    let assrt_url = format!("https://assrt.net/sub/?searchword={encoded}");
+    if let Ok(resp) = client.get(&assrt_url).header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36").header("Referer", "https://assrt.net/").timeout(Duration::from_secs(10)).send().await {
+        if let Ok(html) = resp.text().await { results = parse_assrt_search_html(&html); } }
 
-    // 源 2: 字幕库 (zimuku.org) 公开搜索页解析
-    let zmk_url = format!("https://zimuku.org/search?q={encoded}");
-    if let Ok(resp) = client
-        .get(&zmk_url)
-        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36")
-        .timeout(Duration::from_secs(8))
-        .send()
-        .await
-    {
-        if let Ok(html) = resp.text().await {
-            let mut rest = html.as_str();
-            let mut added = 0usize;
-            while added < 12 {
-                let Some(idx) = rest.find("/detail/") else { break };
-                rest = &rest[idx..];
-                let Some(end_href) = rest.find('"') else { break };
-                let href = &rest[..end_href];
-                rest = &rest[end_href + 1..];
-                let title = if let Some(t_idx) = rest.find("title=\"") {
-                    let sub = &rest[t_idx + 7..];
-                    sub.find('"').map(|q| xml_unescape(&sub[..q])).unwrap_or_default()
-                } else {
-                    String::new()
-                };
-                if !title.is_empty() && href.ends_with(".html") {
-                    results.push(OnlineSubtitleItem {
-                        title,
-                        lang: "中文字幕".into(),
-                        format: "srt/ass".into(),
-                        source: "字幕库".into(),
-                        download_url: format!("https://zimuku.org{href}"),
-                    });
-                    added += 1;
-                }
-            }
-        }
-    }
+
 
     Ok(results)
 }
@@ -476,50 +397,23 @@ pub async fn download_online_subtitle(
     std::fs::create_dir_all(&dir)?;
 
     let mut target_url = url.trim().to_string();
-    // 如果是字幕库详情页，自动提取真实下载链接
-    if target_url.contains("zimuku.org/detail/") {
-        if let Ok(resp) = client
-            .get(&target_url)
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0 Safari/537.36")
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await
-        {
-            if let Ok(html) = resp.text().await {
-                if let Some(pos) = html.find("/dld/") {
-                    let sub = &html[pos..];
-                    if let Some(end) = sub.find('"') {
-                        target_url = format!("https://zimuku.org{}", &sub[..end]);
-                    }
-                }
-            }
-        }
-    }
+    if target_url.contains("assrt.net") && target_url.contains("/xml/sub/") {
+        if let Ok(resp) = client.get(&target_url).header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36").header("Referer", "https://assrt.net/").timeout(Duration::from_secs(10)).send().await { if let Ok(html) = resp.text().await { if let Some(dl) = extract_assrt_download_url(&html) { target_url = dl; } } } }
+    let referer = if target_url.contains("assrt.net") { "https://assrt.net/" } else { "" };
+    let mut req = client.get(&target_url).header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36").timeout(Duration::from_secs(15));
+    if !referer.is_empty() { req = req.header("Referer", referer); }
+    let resp = req.send().await.context("下载在线字幕失败")?; let bytes = resp.bytes().await?; if bytes.is_empty() { return Err(anyhow!("下载到的字幕文件为空")); }
+    let (data, ext) = if bytes.starts_with(b"PK\x03\x04") { extract_best_subtitle_from_zip(&bytes)? } else if bytes.starts_with(&[0x1f, 0x8b]) { let mut decoder = flate2::read::GzDecoder::new(std::io::Cursor::new(&bytes)); let mut out = Vec::new(); std::io::Read::read_to_end(&mut decoder, &mut out).context("解压 GZIP 字幕失败")?; if out.is_empty() { return Err(anyhow!("解压后的字幕文件为空")); } (out, subtitle_ext_from_url(&target_url)) } else { (bytes.to_vec(), subtitle_ext_from_url(&target_url)) };
+    let path = dir.join(format!("online_{}.{ext}", uuid::Uuid::new_v4().simple())); std::fs::write(&path, &data)?; Ok(path.to_string_lossy().to_string())
 
-    let resp = client
-        .get(&target_url)
-        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0 Safari/537.36")
-        .header("Referer", "https://zimuku.org/")
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await
-        .context("下载在线字幕失败")?;
 
-    let ext = if target_url.to_ascii_lowercase().contains(".ass") {
-        "ass"
-    } else if target_url.to_ascii_lowercase().contains(".vtt") {
-        "vtt"
-    } else {
-        "srt"
-    };
-    let bytes = resp.bytes().await?;
-    if bytes.is_empty() {
-        return Err(anyhow!("下载到的字幕文件为空"));
-    }
-    let path = dir.join(format!("online_{}.{ext}", uuid::Uuid::new_v4().simple()));
-    std::fs::write(&path, &bytes)?;
-    Ok(path.to_string_lossy().to_string())
 }
+fn subtitle_ext_from_url(url: &str) -> &'static str { let lower = url.to_ascii_lowercase(); if lower.contains(".ass") { "ass" } else if lower.contains(".ssa") { "ssa" } else if lower.contains(".vtt") { "vtt" } else { "srt" } }
+fn extract_html_attr(tag: &str, attr: &str) -> Option<String> { let lower = tag.to_ascii_lowercase(); let needle = format!("{attr}="); let mut pos = 0usize; while let Some(rel) = lower[pos..].find(&needle) { let idx = pos + rel; let prev = if idx > 0 { lower.as_bytes()[idx - 1] } else { b' ' }; if !matches!(prev, b' ' | b'\t' | b'\n' | b'\r') { pos = idx + needle.len(); continue; } let rest = tag[idx + needle.len()..].trim_start(); if let Some(after) = rest.strip_prefix('"') { return after.find('"').map(|e| after[..e].to_string()); } if let Some(after) = rest.strip_prefix('\'') { return after.find('\'').map(|e| after[..e].to_string()); } let end = rest.find(|c: char| c.is_whitespace() || c == '>' || c == '/').unwrap_or(rest.len()); return Some(rest[..end].to_string()); } None }
+fn is_assrt_detail_href(href: &str) -> bool { let path = href.strip_prefix("https://assrt.net").or_else(|| href.strip_prefix("http://assrt.net")).unwrap_or(href); let Some(rest) = path.strip_prefix("/xml/sub/") else { return false; }; let Some(rest) = rest.strip_suffix(".xml") else { return false; }; let mut parts = rest.split('/'); let (Some(a), Some(b), None) = (parts.next(), parts.next(), parts.next()) else { return false; }; !a.is_empty() && !b.is_empty() && a.bytes().all(|c| c.is_ascii_digit()) && b.bytes().all(|c| c.is_ascii_digit()) }
+fn parse_assrt_search_html(html: &str) -> Vec<OnlineSubtitleItem> { let mut results = Vec::new(); let mut seen = HashSet::new(); let lower = html.to_ascii_lowercase(); let mut pos = 0usize; while results.len() < 20 { let Some(rel) = lower[pos..].find("<a") else { break; }; let start = pos + rel; let after = lower.as_bytes().get(start + 2).copied(); if !matches!(after, Some(b' ' | b'\t' | b'\n' | b'\r')) { pos = start + 2; continue; } let Some(end_rel) = html[start..].find('>') else { break; }; let tag = &html[start..start + end_rel + 1]; pos = start + end_rel + 1; let Some(href_raw) = extract_html_attr(tag, "href") else { continue; }; let href = xml_unescape(href_raw.trim()); if !is_assrt_detail_href(&href) { continue; } let title = extract_html_attr(tag, "title").map(|t| xml_unescape(t.trim())).unwrap_or_default(); if title.is_empty() { continue; } let download_url = if href.starts_with("http://") || href.starts_with("https://") { href } else { format!("https://assrt.net{href}") }; if !seen.insert(download_url.clone()) { continue; } results.push(OnlineSubtitleItem { title, lang: "中文字幕".into(), format: "srt/ass".into(), source: "伪射手".into(), download_url }); } results }
+fn extract_assrt_download_url(html: &str) -> Option<String> { let lower = html.to_ascii_lowercase(); let mut pos = 0usize; while let Some(rel) = lower[pos..].find("<a") { let start = pos + rel; let after = lower.as_bytes().get(start + 2).copied(); if !matches!(after, Some(b' ' | b'\t' | b'\n' | b'\r')) { pos = start + 2; continue; } let end_rel = html[start..].find('>')?; let tag = &html[start..start + end_rel + 1]; pos = start + end_rel + 1; if let Some(href_raw) = extract_html_attr(tag, "href") { let href = xml_unescape(href_raw.trim()); if href.contains("/download/") { if href.starts_with("http://") || href.starts_with("https://") { return Some(href); } if href.starts_with('/') { return Some(format!("https://assrt.net{href}")); } return Some(format!("https://assrt.net/{href}")); } } } None }
+fn extract_best_subtitle_from_zip(bytes: &[u8]) -> Result<(Vec<u8>, &'static str)> { let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).context("解析 ZIP 字幕包失败")?; let mut best: Option<(usize, i32, u64, &'static str)> = None; for i in 0..archive.len() { let Ok(file) = archive.by_index(i) else { continue; }; if file.is_dir() { continue; } let name = file.name().to_string(); let lower = name.to_lowercase(); let (ext, fmt_score) = if lower.ends_with(".ass") { ("ass", 20) } else if lower.ends_with(".ssa") { ("ssa", 15) } else if lower.ends_with(".srt") { ("srt", 10) } else if lower.ends_with(".vtt") { ("vtt", 5) } else { continue; }; let mut score = fmt_score; if lower.contains("chs") { score += 40; } if lower.contains("zh") { score += 25; } if name.contains("简") { score += 40; } if name.contains("双语") { score += 30; } if name.contains("中") { score += 20; } let size = file.size(); let is_better = match best { None => true, Some((_, bs, bsz, _)) => score > bs || (score == bs && size > bsz) }; if is_better { best = Some((i, score, size, ext)); } } let Some((idx, _, _, ext)) = best else { return Err(anyhow!("ZIP 压缩包内未找到可用的字幕文件")); }; let mut file = archive.by_index(idx).context("读取 ZIP 字幕条目失败")?; let mut out = Vec::new(); std::io::Read::read_to_end(&mut file, &mut out).context("解压 ZIP 字幕条目失败")?; if out.is_empty() { return Err(anyhow!("解压后的字幕文件为空")); } Ok((out, ext)) }
 
 // ============================================================
 // 3. 局域网 DLNA / UPnP 自动发现电视设备 + 一键投屏
