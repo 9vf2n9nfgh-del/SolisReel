@@ -353,7 +353,6 @@ class SolisMpvView @JvmOverloads constructor(
     }
 
     private fun hwdecOptionForMode(mode: String): String = when (mode) {
-        "hw_copy" -> "mediacodec-copy"
         "sw" -> "no"
         else -> "mediacodec,mediacodec-copy"
     }
@@ -361,15 +360,15 @@ class SolisMpvView @JvmOverloads constructor(
     private fun maybeAutoEnableSoftwareForDv(vararg values: String?) {
         if (destroyed || !initialized) return
         if (values.none { isDolbyVisionValue(it) }) return
-        if (decodeMode != "hw" || userManuallySelectedDecode) return
-        decodeMode = "hw_copy"
+        if (decodeMode == "sw" || userManuallySelectedDecode) return
+        decodeMode = "sw"
         runCatching {
-            mpv.setPropertyString("hwdec", "mediacodec-copy")
+            mpv.setPropertyString("hwdec", "no")
             if (!userPaused && fileActive) {
                 mpv.setPropertyBoolean("pause", false)
             }
         }
-        mainHandler.post { listener?.onDecodeModeChanged("hw_copy") }
+        mainHandler.post { listener?.onDecodeModeChanged("sw") }
     }
 
     private fun trySeekReloadOnEarlyEnd(): Boolean {
@@ -457,7 +456,7 @@ class SolisMpvView @JvmOverloads constructor(
         audioCodecName = ""
         isBufferingState = true
         runCatching {
-            val initialMode = if (preferDvMapping) "hw_copy" else "hw"
+            val initialMode = if (preferDvMapping) "sw" else "hw"
             decodeMode = initialMode
             mpv.setPropertyString("hwdec", hwdecOptionForMode(initialMode))
             if (!userAgent.isNullOrBlank()) {
@@ -539,11 +538,7 @@ class SolisMpvView @JvmOverloads constructor(
 
     fun cycleDecodeMode(): String {
         userManuallySelectedDecode = true
-        val next = when (decodeMode) {
-            "hw" -> "hw_copy"
-            "hw_copy" -> "sw"
-            else -> "hw"
-        }
+        val next = if (decodeMode == "sw") "hw" else "sw"
         decodeMode = next
         if (initialized && !destroyed) {
             runCatching {
