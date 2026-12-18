@@ -360,7 +360,7 @@ fun MobilePlayerSettingsCard() {
                 OutlinedTextField(
                     value = danmakuApiUrl,
                     onValueChange = { danmakuApiUrl = it },
-                    placeholder = { Text("留空用默认，或填自建 danmu_api 地址") },
+                    placeholder = { Text("留空内置腾讯/B站弹幕，可填自建 danmu_api") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
