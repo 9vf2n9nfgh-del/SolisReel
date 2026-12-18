@@ -1355,7 +1355,7 @@ fun loadHome(sid: String, forceRefresh: Boolean = false) {
                 vodClasses = loadedClasses
                 vodItems = loadedItems
                         if (loadedItems.isNotEmpty()) homeRecommendedItems = loadedItems
-            }.isSuccess
+            }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.isSuccess
             if (!bundleOk) {
                 runCatching {
                     val res = withContext(Dispatchers.IO) {
@@ -1367,7 +1367,7 @@ fun loadHome(sid: String, forceRefresh: Boolean = false) {
                     vodClasses = loadedClasses
                     vodItems = loadedItems
                         if (loadedItems.isNotEmpty()) homeRecommendedItems = loadedItems
-                }.onFailure { e -> homeError = e.message; SolisNative.call("push_log", JSONObject().apply { put("level", "error"); put("source", "android"); put("message", "cms_home: ${e.message}") }) }
+                }.onFailure { e -> if (e is kotlinx.coroutines.CancellationException) throw e; if (selectedSourceKey == sid) { homeError = e.message; SolisNative.call("push_log", JSONObject().apply { put("level", "error"); put("source", "android"); put("message", "cms_home: ${e.message}") }) } }
             }
             if (loadedItems.size < 24 && loadedClasses.isNotEmpty() && homeError == null) {
                 val extraItems = runCatching {
@@ -1399,7 +1399,7 @@ fun loadHome(sid: String, forceRefresh: Boolean = false) {
                     if (merged.isNotEmpty()) homeRecommendedItems = merged
                 }
             }
-            loading = false
+            if (selectedSourceKey == sid) loading = false
         }
     }
 
@@ -1496,7 +1496,7 @@ hasMore = false
         }
     }
 }.onFailure { e ->
-homeError = e.message
+if (e !is kotlinx.coroutines.CancellationException) homeError = e.message
 }
 loading = false
 }
