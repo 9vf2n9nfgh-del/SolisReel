@@ -213,7 +213,32 @@ class AndroidSpiderBridge(private val context: Context) {
         }
         out.flush()
     }
-    
+        private fun forwardToNodeBridge(bodyText: String): String {
+        val nodeBase = AndroidCatPawBridge.activeBaseUrl
+            ?: AndroidCatPawBridge(context.applicationContext).start()
+            ?: throw IllegalStateException("本地 Node 桥接尚未就绪，请稍后重试")
+        val conn = (java.net.URL("$nodeBase/spider/invoke").openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 10000
+            readTimeout = 45000
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        return try {
+            conn.outputStream.use { it.write(bodyText.toByteArray(StandardCharsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val respText = stream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            if (code !in 200..299) {
+                val errMsg = runCatching { JSONObject(respText).optString("error", "") }.getOrDefault("")
+                throw IllegalStateException(errMsg.ifBlank { "海阔运行时返回 HTTP $code" })
+            }
+            respText
+        } finally {
+            conn.disconnect()
+        }
+        }
+        
                     
     private fun handleInvoke(bodyText: String): String {
         return try {
@@ -225,6 +250,9 @@ class AndroidSpiderBridge(private val context: Context) {
                      val pyResult = ensurePythonRunner().callAttr("invoke_spider", bodyText).toString()
                      JSONObject(pyResult)
                      return pyResult
+                 }
+                 if (apiLower.endsWith(".hiker") || apiLower.contains("home_rule_v2")) {
+                     return forwardToNodeBridge(bodyText)
                  }
                  if (sourceType == "spider_js" || apiLower.endsWith(".js")) return jsBridge.invoke(bodyText)
                  syncDriveCookies(req.optJSONObject("drive_cookies"))
