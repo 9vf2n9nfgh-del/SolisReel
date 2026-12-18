@@ -6284,7 +6284,10 @@ if (jsonFiles.isNotEmpty()) {
 }
 error("压缩包中未找到 JSON 配置文件")
 }
-if (uri.authority == "com.android.externalstorage.documents") {
+val isStandaloneScript = displayName.endsWith(".py", ignoreCase = true) ||
+        displayName.endsWith(".js", ignoreCase = true) ||
+        displayName.endsWith(".jar", ignoreCase = true)
+    if (!isStandaloneScript && uri.authority == "com.android.externalstorage.documents") {
     val docId = runCatching { android.provider.DocumentsContract.getDocumentId(uri) }.getOrNull()
     if (!docId.isNullOrBlank() && docId.startsWith("primary:", ignoreCase = true)) {
         val relPath = docId.substringAfter(":")
@@ -6294,7 +6297,11 @@ if (uri.authority == "com.android.externalstorage.documents") {
         }
     }
 }
-val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+val dotIdx = displayName.lastIndexOf('.')
+    val rawStem = if (dotIdx > 0) displayName.substring(0, dotIdx) else displayName
+    val ext = if (dotIdx > 0) displayName.substring(dotIdx).lowercase() else ""
+    val cleanStem = rawStem.replace(Regex("[/\\\\:*?\"<>|\\s]+"), "_").trim('_').ifBlank { "local" }
+    val safeName = "${cleanStem}_${System.currentTimeMillis() % 100000}$ext"
 val dir = File(context.filesDir, "local_sources").apply { mkdirs() }
 val targetFile = File(dir, safeName)
 context.contentResolver.openInputStream(uri)?.use { input ->
