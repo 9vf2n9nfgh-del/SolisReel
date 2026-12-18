@@ -8,8 +8,16 @@ import java.net.ServerSocket
 import java.net.URL
 
 class AndroidCatPawBridge(private val context: Context) {
+    companion object {
+        @Volatile
+        var activeBaseUrl: String? = null
+    }
+    
     fun start(): String? {
         return try {
+            activeBaseUrl?.let { existing ->
+                if (probeHealth("$existing/health")) return existing
+            }
             val baseDir = File(context.filesDir, "catpaw")
             val dataDir = File(baseDir, "data")
             if (!dataDir.exists()) dataDir.mkdirs()
@@ -33,6 +41,7 @@ class AndroidCatPawBridge(private val context: Context) {
             val healthUrl = "$baseUrl/health"
             repeat(50) {
                 if (probeHealth(healthUrl)) {
+                    activeBaseUrl = baseUrl
                     return baseUrl
                 }
                 Thread.sleep(200)
