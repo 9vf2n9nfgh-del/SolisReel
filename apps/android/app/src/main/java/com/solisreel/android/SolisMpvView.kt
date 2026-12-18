@@ -44,7 +44,7 @@ class SolisMpvView @JvmOverloads constructor(
         fun onBufferingChanged(isBuffering: Boolean) {}
         fun onVideoSizeChanged(width: Int, height: Int) {}
         fun onCodecChanged(videoCodec: String, audioCodec: String) {}
-        fun onDecodeModeChanged(isSoftware: Boolean) {}
+        fun onDecodeModeChanged(mode: String) {}
         fun onTracksUpdated(audioTracks: List<MpvTrackInfo>, subTracks: List<MpvTrackInfo>) {}
         fun onEnded() {}
         fun onError(message: String) {}
@@ -71,8 +71,10 @@ class SolisMpvView @JvmOverloads constructor(
         private set
     @Volatile var audioCodecName: String = ""
         private set
-    @Volatile var isSoftwareDecode: Boolean = false
+    @Volatile var decodeMode: String = "hw"
         private set
+    val isSoftwareDecode: Boolean
+        get() = decodeMode == "sw"
 
     private var userPaused: Boolean = false
     private var pendingSpeed: Float = 1.0f
@@ -350,18 +352,24 @@ class SolisMpvView @JvmOverloads constructor(
             v == "dav1"
     }
 
+    private fun hwdecOptionForMode(mode: String): String = when (mode) {
+        "hw_copy" -> "mediacodec-copy"
+        "sw" -> "no"
+        else -> "mediacodec,mediacodec-copy"
+    }
+
     private fun maybeAutoEnableSoftwareForDv(vararg values: String?) {
         if (destroyed || !initialized) return
         if (values.none { isDolbyVisionValue(it) }) return
-        if (isSoftwareDecode || userManuallySelectedDecode) return
-        isSoftwareDecode = true
+        if (decodeMode != "hw" || userManuallySelectedDecode) return
+        decodeMode = "hw_copy"
         runCatching {
-            mpv.setPropertyString("hwdec", "no")
+            mpv.setPropertyString("hwdec", "mediacodec-copy")
             if (!userPaused && fileActive) {
                 mpv.setPropertyBoolean("pause", false)
             }
         }
-        mainHandler.post { listener?.onDecodeModeChanged(true) }
+        mainHandler.post { listener?.onDecodeModeChanged("hw_copy") }
     }
 
     private fun trySeekReloadOnEarlyEnd(): Boolean {
@@ -426,7 +434,7 @@ class SolisMpvView @JvmOverloads constructor(
         url: String,
         userAgent: String?,
         headers: Map<String, String>,
-        preferSoftwareForDv: Boolean = false,
+        preferDvMapping: Boolean = false,
         startPositionMs: Long = 0L
     ) {
         if (destroyed || !initialized || url.isBlank()) return
@@ -449,8 +457,9 @@ class SolisMpvView @JvmOverloads constructor(
         audioCodecName = ""
         isBufferingState = true
         runCatching {
-            isSoftwareDecode = preferSoftwareForDv
-            mpv.setPropertyString("hwdec", if (preferSoftwareForDv) "no" else "mediacodec,mediacodec-copy")
+            val initialMode = if (preferDvMapping) "hw_copy" else "hw"
+            decodeMode = initialMode
+            mpv.setPropertyString("hwdec", hwdecOptionForMode(initialMode))
             if (!userAgent.isNullOrBlank()) {
                 mpv.setPropertyString("user-agent", userAgent)
             }
@@ -528,18 +537,23 @@ class SolisMpvView @JvmOverloads constructor(
         }
     }
 
-    fun toggleSoftwareDecode(): Boolean {
+    fun cycleDecodeMode(): String {
         userManuallySelectedDecode = true
-        isSoftwareDecode = !isSoftwareDecode
+        val next = when (decodeMode) {
+            "hw" -> "hw_copy"
+            "hw_copy" -> "sw"
+            else -> "hw"
+        }
+        decodeMode = next
         if (initialized && !destroyed) {
             runCatching {
-                mpv.setPropertyString("hwdec", if (isSoftwareDecode) "no" else "mediacodec,mediacodec-copy")
+                mpv.setPropertyString("hwdec", hwdecOptionForMode(next))
                 if (!userPaused && fileActive) {
                     mpv.setPropertyBoolean("pause", false)
                 }
             }
         }
-        return isSoftwareDecode
+        return next
     }
 
     fun setSpeed(speed: Float) {
