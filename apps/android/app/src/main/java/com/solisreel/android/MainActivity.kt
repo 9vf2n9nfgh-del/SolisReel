@@ -6284,9 +6284,15 @@ if (jsonFiles.isNotEmpty()) {
 }
 error("压缩包中未找到 JSON 配置文件")
 }
-val isStandaloneScript = displayName.endsWith(".py", ignoreCase = true) ||
-        displayName.endsWith(".js", ignoreCase = true) ||
-        displayName.endsWith(".jar", ignoreCase = true)
+    val lowerName = displayName.lowercase()
+    val isStandaloneScript = lowerName.endsWith(".py") ||
+        lowerName.endsWith(".js") ||
+lowerName.endsWith(".cjs") ||
+lowerName.endsWith(".mjs") ||
+lowerName.endsWith(".jar") ||
+lowerName.endsWith(".m3u") ||
+lowerName.endsWith(".m3u8") ||
+lowerName.endsWith(".txt")
     if (!isStandaloneScript && uri.authority == "com.android.externalstorage.documents") {
     val docId = runCatching { android.provider.DocumentsContract.getDocumentId(uri) }.getOrNull()
     if (!docId.isNullOrBlank() && docId.startsWith("primary:", ignoreCase = true)) {
