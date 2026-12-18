@@ -44,6 +44,7 @@ class SolisMpvView @JvmOverloads constructor(
         fun onBufferingChanged(isBuffering: Boolean) {}
         fun onVideoSizeChanged(width: Int, height: Int) {}
         fun onCodecChanged(videoCodec: String, audioCodec: String) {}
+        fun onDecodeModeChanged(isSoftware: Boolean) {}
         fun onTracksUpdated(audioTracks: List<MpvTrackInfo>, subTracks: List<MpvTrackInfo>) {}
         fun onEnded() {}
         fun onError(message: String) {}
@@ -86,6 +87,7 @@ class SolisMpvView @JvmOverloads constructor(
     @Volatile private var lastSeekTargetMs: Long = -1L
     @Volatile private var lastSeekWallMs: Long = 0L
     private var seekReloadAttemptedForTarget: Long = -1L
+    @Volatile private var userManuallySelectedDecode: Boolean = false
 
     private val eventObserver = object : MPV.EventObserver {
         override fun eventProperty(property: String) {}
@@ -160,11 +162,17 @@ class SolisMpvView @JvmOverloads constructor(
             when (property) {
                 "video-codec" -> {
                     videoCodecName = value
+                    maybeAutoEnableSoftwareForDv(value)
                     mainHandler.post { listener?.onCodecChanged(videoCodecName, audioCodecName) }
                 }
                 "audio-codec-name" -> {
                     audioCodecName = value
                     mainHandler.post { listener?.onCodecChanged(videoCodecName, audioCodecName) }
+                }
+                "video-params/colormatrix",
+                "video-dec-params/colormatrix",
+                "video-params/gamma" -> {
+                    maybeAutoEnableSoftwareForDv(value)
                 }
             }
         }
@@ -204,6 +212,10 @@ class SolisMpvView @JvmOverloads constructor(
                     val ac = runCatching { mpv.getPropertyString("audio-codec-name") }.getOrNull().orEmpty()
                     if (vc.isNotBlank()) videoCodecName = vc
                     if (ac.isNotBlank()) audioCodecName = ac
+                    val cm = runCatching { mpv.getPropertyString("video-params/colormatrix") }.getOrNull().orEmpty()
+                    val decCm = runCatching { mpv.getPropertyString("video-dec-params/colormatrix") }.getOrNull().orEmpty()
+                    val gm = runCatching { mpv.getPropertyString("video-params/gamma") }.getOrNull().orEmpty()
+                    maybeAutoEnableSoftwareForDv(cm, decCm, gm, videoCodecName)
                     val (audios, subs) = readTracksSafe()
                     mainHandler.post {
                         listener?.onBufferingChanged(false)
@@ -220,9 +232,13 @@ class SolisMpvView @JvmOverloads constructor(
                         videoHeight = h
                         dispatchVideoSize()
                     }
+                    val cm = runCatching { mpv.getPropertyString("video-params/colormatrix") }.getOrNull().orEmpty()
+                    val decCm = runCatching { mpv.getPropertyString("video-dec-params/colormatrix") }.getOrNull().orEmpty()
+                    val gm = runCatching { mpv.getPropertyString("video-params/gamma") }.getOrNull().orEmpty()
+                    maybeAutoEnableSoftwareForDv(cm, decCm, gm, videoCodecName)
                 }
                 MPV.mpvEvent.MPV_EVENT_END_FILE -> {
-                   val reasonNode = runCatching { data.get("reason") }.getOrNull()
+                    val reasonNode = runCatching { data.get("reason") }.getOrNull()
                     val reasonStr = runCatching { reasonNode?.asString() }.getOrNull().orEmpty()
                     val reasonInt = runCatching { reasonNode?.asInt()?.toInt() }.getOrNull()
                     val err = runCatching { data.get("file_error")?.asString() }.getOrNull().orEmpty()
@@ -273,7 +289,7 @@ class SolisMpvView @JvmOverloads constructor(
     }
 
     override fun initOptions() {
-       setVo(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) "gpu-next" else "gpu")
+        setVo(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) "gpu-next" else "gpu")
         mpv.setOptionString("gpu-context", "android")
         mpv.setOptionString("opengl-es", "yes")
         mpv.setOptionString("profile", "fast")
@@ -317,18 +333,48 @@ class SolisMpvView @JvmOverloads constructor(
         mpv.observeProperty("video-params/h", MPV.mpvFormat.MPV_FORMAT_INT64)
         mpv.observeProperty("video-codec", MPV.mpvFormat.MPV_FORMAT_STRING)
         mpv.observeProperty("audio-codec-name", MPV.mpvFormat.MPV_FORMAT_STRING)
+        mpv.observeProperty("video-params/colormatrix", MPV.mpvFormat.MPV_FORMAT_STRING)
+        mpv.observeProperty("video-dec-params/colormatrix", MPV.mpvFormat.MPV_FORMAT_STRING)
+        mpv.observeProperty("video-params/gamma", MPV.mpvFormat.MPV_FORMAT_STRING)
     }
+
+    private fun isDolbyVisionValue(raw: String?): Boolean {
+        val v = raw?.lowercase(Locale.US)?.trim().orEmpty()
+        if (v.isEmpty()) return false
+        return v.contains("dolby") ||
+            v.contains("dovi") ||
+            v == "dvhe" ||
+            v == "dvh1" ||
+            v == "dvav" ||
+            v == "dva1" ||
+            v == "dav1"
+    }
+
+    private fun maybeAutoEnableSoftwareForDv(vararg values: String?) {
+        if (destroyed || !initialized) return
+        if (values.none { isDolbyVisionValue(it) }) return
+        if (isSoftwareDecode || userManuallySelectedDecode) return
+        isSoftwareDecode = true
+        runCatching {
+            mpv.setPropertyString("hwdec", "no")
+            if (!userPaused && fileActive) {
+                mpv.setPropertyBoolean("pause", false)
+            }
+        }
+        mainHandler.post { listener?.onDecodeModeChanged(true) }
+    }
+
     private fun trySeekReloadOnEarlyEnd(): Boolean {
         if (destroyed || !initialized || lastLoadedUrl.isBlank()) return false
-val target = lastSeekTargetMs
-if (target < 0L) return false
-val elapsed = System.currentTimeMillis() - lastSeekWallMs
-if (lastSeekWallMs <= 0L || elapsed > 8_000L) return false
-if (durationMs > 0L && durationMs - target <= 12_000L) return false
-if (seekReloadAttemptedForTarget == target) return false
-seekReloadAttemptedForTarget = target
-mainHandler.post {
-        if (!destroyed) {
+        val target = lastSeekTargetMs
+        if (target < 0L) return false
+        val elapsed = System.currentTimeMillis() - lastSeekWallMs
+        if (lastSeekWallMs <= 0L || elapsed > 8_000L) return false
+        if (durationMs > 0L && durationMs - target <= 12_000L) return false
+        if (seekReloadAttemptedForTarget == target) return false
+        seekReloadAttemptedForTarget = target
+        mainHandler.post {
+            if (!destroyed) {
                 reloadCurrentAt(target)
             }
         }
@@ -374,7 +420,7 @@ mainHandler.post {
             Log.e("SolisMpvView", "Failed to reload media in libmpv", it)
         }
     }
-    
+
     fun loadMediaIfChanged(
         nonce: Int,
         url: String,
@@ -385,6 +431,7 @@ mainHandler.post {
     ) {
         if (destroyed || !initialized || url.isBlank()) return
         if (nonce == lastLoadedNonce) return
+        userManuallySelectedDecode = false
         lastLoadedNonce = nonce
         lastLoadedUrl = url
         lastLoadedUa = userAgent
@@ -482,6 +529,7 @@ mainHandler.post {
     }
 
     fun toggleSoftwareDecode(): Boolean {
+        userManuallySelectedDecode = true
         isSoftwareDecode = !isSoftwareDecode
         if (initialized && !destroyed) {
             runCatching {
