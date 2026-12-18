@@ -3951,6 +3951,7 @@ fun Media3PlayerOverlay(
     val isLikelyDolbyVision = remember(session.title, session.routeName, session.currentIndex, resolvedUrl) { val hint = "${session.title} ${session.episodes.getOrNull(session.currentIndex)?.name.orEmpty()} ${session.routeName} ${resolvedUrl.orEmpty()}".lowercase(); hint.contains("dolby") || hint.contains("dovi") || hint.contains("杜比") || Regex("(^|[^a-z0-9])dv([^a-z0-9]|$)").containsMatchIn(hint) }
     var playerEngine by remember(session.directUrl, session.currentIndex) { mutableStateOf(if (preferredEngineMode == "auto") { if (isLikelyDolbyVision) "mpv" else "exo" } else preferredEngineMode) }
     var autoFallbackUsedForEp by remember(session.directUrl, session.currentIndex) { mutableStateOf(false) }
+    var detectedDolbyVisionStream by remember(session.directUrl, session.currentIndex) { mutableStateOf(false) }
     val useMpv = playerEngine == "mpv"
     var mpvViewRef by remember { mutableStateOf<SolisMpvView?>(null) }
     var mpvPendingUrl by remember { mutableStateOf("") }
@@ -4327,9 +4328,9 @@ fun Media3PlayerOverlay(
             mpvPendingUa = effectiveUa
             mpvPendingHeaders = headerMap.toMap()
             mpvPendingStartMs = initialResumeMs
-            mpvSoftwareDecode = isLikelyDolbyVision
+            mpvSoftwareDecode = isLikelyDolbyVision || detectedDolbyVisionStream
             mpvLoadNonce += 1
-            mpvViewRef?.loadMediaIfChanged(mpvLoadNonce, finalUrl, effectiveUa, mpvPendingHeaders, preferSoftwareForDv = isLikelyDolbyVision, startPositionMs = initialResumeMs)
+            mpvViewRef?.loadMediaIfChanged(mpvLoadNonce, finalUrl, effectiveUa, mpvPendingHeaders, preferSoftwareForDv = isLikelyDolbyVision || detectedDolbyVisionStream, startPositionMs = initialResumeMs)
         } else if (playErrorMsg == null) {
             val isLocalProxyStream = finalUrl.contains("127.0.0.1") || finalUrl.contains("localhost")
             val dsFactory = DefaultHttpDataSource.Factory().setConnectTimeoutMs(8_000).setReadTimeoutMs(if (isLocalProxyStream) 30_000 else 15_000)
@@ -4525,6 +4526,13 @@ fun Media3PlayerOverlay(
                                         mpvVideoCodec = vCodec
                                         mpvAudioCodec = aCodec
                                     }
+                                    override fun onDecodeModeChanged(isSoftware: Boolean) {
+                                        mpvSoftwareDecode = isSoftware
+                                        if (isSoftware) {
+                                            detectedDolbyVisionStream = true
+                                            Toast.makeText(context, "检测到杜比视界视频流，已自动启用软解原色映射", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
                                     override fun onTracksUpdated(audios: List<MpvTrackInfo>, subs: List<MpvTrackInfo>) {
                                         mpvAudioTracks = audios
                                         mpvSubTracks = subs
@@ -4557,7 +4565,7 @@ fun Media3PlayerOverlay(
                             view.setSpeed(speed)
                             view.setVolumePercent(loudnessPercent)
                             if (mpvPendingUrl.isNotBlank()) {
-                                view.loadMediaIfChanged(mpvLoadNonce, mpvPendingUrl, mpvPendingUa, mpvPendingHeaders, preferSoftwareForDv = isLikelyDolbyVision, startPositionMs = mpvPendingStartMs)
+                                view.loadMediaIfChanged(mpvLoadNonce, mpvPendingUrl, mpvPendingUa, mpvPendingHeaders, preferSoftwareForDv = isLikelyDolbyVision || detectedDolbyVisionStream, startPositionMs = mpvPendingStartMs)
                             }
                         },
                         onRelease = { view ->
@@ -4603,6 +4611,30 @@ fun Media3PlayerOverlay(
             val hasVideoFrame = videoWidth > 0 && videoHeight > 0
             val isConfirmedPureAudioCandidate = !session.isLive && !resolving && exoPlaybackState == Player.STATE_READY && !hasVideoFrame && !hasVideoTrack && (hasAudioTrack || (likelyAudioRoute && tracksInspected)); LaunchedEffect(isConfirmedPureAudioCandidate, likelyAudioRoute, session.directUrl, session.currentIndex, reloadNonce) { if (isConfirmedPureAudioCandidate) { kotlinx.coroutines.delay(if (likelyAudioRoute) 350L else 700L); audioVisualConfirmed = true } else { audioVisualConfirmed = false } }
             val showAudioVisual = isConfirmedPureAudioCandidate && audioVisualConfirmed
+            val exoDetectedDolbyVision = remember(tracksInspected, exoPlaybackState, videoWidth, videoHeight) {
+                exoPlayer.currentTracks.groups.any { group ->
+                    group.type == C.TRACK_TYPE_VIDEO && (0 until group.length).any { idx ->
+                        val fmt = group.getTrackFormat(idx)
+                        val mime = fmt.sampleMimeType?.lowercase().orEmpty()
+                        val codecs = fmt.codecs?.lowercase().orEmpty()
+                        mime == androidx.media3.common.MimeTypes.VIDEO_DOLBY_VISION ||
+                            mime.contains("dolby") ||
+                            codecs.contains("dvhe") ||
+                            codecs.contains("dvh1") ||
+                            codecs.contains("dvav") ||
+                            codecs.contains("dva1") ||
+                            codecs.contains("dav1")
+                    }
+                }
+            }
+            LaunchedEffect(exoDetectedDolbyVision, useMpv, preferredEngineMode, resolving, autoFallbackUsedForEp) {
+                if (preferredEngineMode == "auto" && !useMpv && !resolving && !autoFallbackUsedForEp && exoDetectedDolbyVision) {
+                    detectedDolbyVisionStream = true
+                    autoFallbackUsedForEp = true
+                    Toast.makeText(context, "检测到杜比视界(DV)视频流，已自动切换 MPV 原色播放", Toast.LENGTH_SHORT).show()
+                    switchPlayerEngine("mpv")
+                }
+            }
             val unsupportedVideoGroup = remember(tracksInspected, exoPlaybackState, videoWidth, videoHeight) {
                 exoPlayer.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.length > 0 && !it.isSupported }
             }
