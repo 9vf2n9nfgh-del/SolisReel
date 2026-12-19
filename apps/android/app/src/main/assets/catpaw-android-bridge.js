@@ -700,6 +700,7 @@ function doReq(urlStr, opt, redirectsLeft, cb) {
   const method = String((opt && opt.method) || 'GET').toUpperCase();
   const timeout = Math.min(Math.max(Number((opt && opt.timeout) || 15000), 2000), 30000);
   const wantHex = Boolean(opt && opt.toHex);
+  const rawBinary = Boolean(opt && opt.rawBinary);
   const req = lib.request(u, { method, headers, timeout, rejectUnauthorized: false }, (res) => {
     const code = res.statusCode || 0;
     if ([301, 302, 303, 307, 308].includes(code) && res.headers.location && redirectsLeft > 0) {
@@ -715,7 +716,7 @@ function doReq(urlStr, opt, redirectsLeft, cb) {
     res.on('data', (c) => chunks.push(c));
     res.on('end', () => {
       let buf = Buffer.concat(chunks);
-      if (!wantHex) {
+      if (!wantHex && !rawBinary) {
         const enc = String(res.headers['content-encoding'] || '').toLowerCase();
         try {
           if (enc.includes('gzip')) buf = zlib.gunzipSync(buf);
@@ -728,7 +729,9 @@ function doReq(urlStr, opt, redirectsLeft, cb) {
   });
   req.on('timeout', () => req.destroy(new Error('timeout')));
   req.on('error', (e) => cb({ ok: false, error: String(e) }));
-  if (opt && opt.body != null && method !== 'GET' && method !== 'HEAD') {
+  if (opt && opt.bodyBase64 != null && method !== 'GET' && method !== 'HEAD') {
+    req.write(Buffer.from(opt.bodyBase64, 'base64'));
+  } else if (opt && opt.body != null && method !== 'GET' && method !== 'HEAD') {
     req.write(typeof opt.body === 'string' ? opt.body : JSON.stringify(opt.body));
   }
   req.end();
@@ -967,6 +970,154 @@ function extractHikerParam(myUrl, key, defVal = '') {
   return defVal;
 }
 
+
+function makeHikerJavaShims() {
+  const toBuf = (arr) => {
+    if (Buffer.isBuffer(arr)) return arr;
+    if (arr instanceof Uint8Array || arr instanceof Int8Array) return Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength);
+    if (Array.isArray(arr)) return Buffer.from(arr.map((b) => Number(b) & 255));
+    if (typeof arr === 'string') return Buffer.from(arr, 'utf8');
+    return Buffer.alloc(0);
+  };
+  const toSignedByteArr = (buf) => {
+    const out = new Int8Array(buf.length);
+    for (let i = 0; i < buf.length; i++) out[i] = buf[i] > 127 ? buf[i] - 256 : buf[i];
+    return out;
+  };
+  class ByteArrayOutputStream {
+    constructor() { this._chunks = []; }
+    write(b, off, len) {
+      if (typeof b === 'number') { this._chunks.push(Buffer.from([b & 255])); return; }
+      const buf = toBuf(b);
+      if (off !== undefined && len !== undefined) this._chunks.push(buf.subarray(off, off + len));
+      else this._chunks.push(buf);
+    }
+    flush() {}
+    close() {}
+    toByteArray() { return toSignedByteArr(Buffer.concat(this._chunks)); }
+  }
+  class ByteArrayInputStream {
+    constructor(b) { this._buf = toBuf(b); this._pos = 0; }
+    read(target, off = 0, len) {
+      if (!target) return this._pos < this._buf.length ? this._buf[this._pos++] : -1;
+      if (this._pos >= this._buf.length) return -1;
+      const n = Math.min(len !== undefined ? len : target.length - off, this._buf.length - this._pos);
+      for (let i = 0; i < n; i++) { const v = this._buf[this._pos++]; target[off + i] = v > 127 ? v - 256 : v; }
+      return n;
+    }
+    close() {}
+  }
+  class GZIPOutputStream {
+    constructor(out) { this._out = out; this._chunks = []; }
+    write(b, off, len) {
+      const buf = toBuf(b);
+      this._chunks.push(off !== undefined && len !== undefined ? buf.subarray(off, off + len) : buf);
+    }
+    finish() { this._out.write(zlib.gzipSync(Buffer.concat(this._chunks))); this._chunks = []; }
+    close() { if (this._chunks.length) this.finish(); }
+  }
+  class GZIPInputStream {
+    constructor(bais) { this._inner = new ByteArrayInputStream(zlib.gunzipSync(bais._buf)); }
+    read(target, off, len) { return this._inner.read(target, off, len); }
+    close() {}
+  }
+  function JString(val, charset) {
+    const cs = String(charset || 'utf8').toLowerCase().replace('-', '');
+    const s = (Buffer.isBuffer(val) || val instanceof Int8Array || val instanceof Uint8Array || Array.isArray(val))
+      ? toBuf(val).toString(cs)
+      : String(val ?? '');
+    const obj = new String(s);
+    obj.getBytes = (c) => toSignedByteArr(Buffer.from(s, String(c || 'utf8').toLowerCase().replace('-', '')));
+    obj.toString = () => s;
+    obj.valueOf = () => s;
+    return obj;
+  }
+  class JURL {
+    constructor(u) { this._url = String(u || ''); }
+    openConnection() {
+      const url = this._url;
+      let method = 'GET', timeout = 15000, headers = {}, outStream = null, resp = null;
+      const exec = () => {
+        if (resp) return resp;
+        const opt = { method, headers, timeout, rawBinary: true };
+        if (outStream && method !== 'GET' && method !== 'HEAD') {
+          opt.bodyBase64 = toBuf(outStream.toByteArray()).toString('base64');
+        }
+        resp = hikerFetchSyncRaw(url, opt);
+        return resp;
+      };
+      return {
+        setConnectTimeout(ms) { timeout = Math.max(timeout, Number(ms) || 15000); },
+        setReadTimeout(ms) { timeout = Math.max(timeout, Number(ms) || 15000); },
+        setUseCaches() {}, setDoInput() {}, setDoOutput() {}, setFixedLengthStreamingMode() {}, setInstanceFollowRedirects() {},
+        setRequestMethod(m) { method = String(m || 'GET').toUpperCase(); },
+        setRequestProperty(k, v) { headers[String(k)] = String(v); },
+        getOutputStream() { outStream = new ByteArrayOutputStream(); return outStream; },
+        getResponseCode() { return exec().status; },
+        getInputStream() { const r = exec(); return r.status >= 200 && r.status < 400 ? new ByteArrayInputStream(r.bodyBuf) : null; },
+        getErrorStream() { const r = exec(); return r.status >= 400 ? new ByteArrayInputStream(r.bodyBuf) : null; },
+        getHeaderField(k) { const r = exec(); return r.headers[String(k || '').toLowerCase()] || null; },
+        disconnect() {},
+      };
+    }
+  }
+  const java = {
+    lang: {
+      Byte: { TYPE: 'byte' },
+      String: JString,
+      reflect: { Array: { newInstance: (_, len) => new Int8Array(Number(len) || 0) } },
+    },
+    io: { ByteArrayInputStream, ByteArrayOutputStream },
+    net: { URL: JURL },
+    security: {
+      SecureRandom: class { nextBytes(arr) { const rb = crypto.randomBytes(arr.length); for (let i = 0; i < arr.length; i++) arr[i] = rb[i] > 127 ? rb[i] - 256 : rb[i]; } },
+      MessageDigest: { getInstance: (alg) => ({ digest: (b) => toSignedByteArr(crypto.createHash(String(alg).toLowerCase().replace('-', '')).update(toBuf(b)).digest()) }) },
+    },
+    util: {
+      UUID: { randomUUID: () => ({ toString: () => crypto.randomUUID() }) },
+      zip: { GZIPInputStream, GZIPOutputStream },
+    },
+  };
+  const javax = {
+    crypto: {
+      spec: {
+        SecretKeySpec: class { constructor(k, alg) { this.key = toBuf(k); this.alg = alg; } },
+        IvParameterSpec: class { constructor(iv) { this.iv = toBuf(iv); } },
+      },
+      Mac: {
+        getInstance: (alg) => {
+          let key = Buffer.alloc(0);
+          const nodeAlg = String(alg || 'HmacSHA256').toLowerCase().replace(/^hmac/, '');
+          return {
+            init(spec) { key = toBuf(spec.key || spec); },
+            doFinal(msg) { return toSignedByteArr(crypto.createHmac(nodeAlg, key).update(toBuf(msg)).digest()); },
+          };
+        },
+      },
+      Cipher: {
+        ENCRYPT_MODE: 1,
+        DECRYPT_MODE: 2,
+        getInstance: (trans) => {
+          let mode = 1, key = Buffer.alloc(0), iv = Buffer.alloc(0);
+          const t = String(trans || '').toUpperCase();
+          return {
+            init(m, keySpec, ivSpec) { mode = m; key = toBuf(keySpec.key || keySpec); iv = ivSpec ? toBuf(ivSpec.iv || ivSpec) : Buffer.alloc(0); },
+            doFinal(data) {
+              const bits = key.length * 8;
+              const isEcb = t.includes('ECB');
+              const alg = isEcb ? `aes-${bits}-ecb` : `aes-${bits}-cbc`;
+              const c = mode === 1 ? crypto.createCipheriv(alg, key, isEcb ? null : iv) : crypto.createDecipheriv(alg, key, isEcb ? null : iv);
+              if (t.includes('NOPADDING')) c.setAutoPadding(false);
+              return toSignedByteArr(Buffer.concat([c.update(toBuf(data)), c.final()]));
+            },
+          };
+        },
+      },
+    },
+  };
+  return { java, javax };
+}
+
 function runHikerScript(scriptText, state, opts = {}) {
   const rawScript = String(scriptText || '').trim();
   if (!rawScript) return { result: [], ret: undefined, exports: {} };
@@ -976,7 +1127,11 @@ function runHikerScript(scriptText, state, opts = {}) {
   const myUrl = String(opts.myUrl || '');
   const onResult = typeof opts.onResult === 'function' ? opts.onResult : (arr) => { captured = arr; };
   const dollar = hikerMakeDollar(state, { ...opts, onResult });
+  const { java, javax } = makeHikerJavaShims();
   const ctx = vm.createContext({
+    java,
+    javax,
+    Packages: { java, javax },
     MY_URL: myUrl,
     MY_PAGE: Number(opts.myPage || 1),
     MY_KEYWORD: String(opts.myKeyword || ''),
@@ -1034,7 +1189,7 @@ function mapHikerItems(rawItems, state, bridgePort, isDetailMode = false) {
   for (const item of rawItems || []) {
     if (!item || typeof item !== 'object') continue;
     const col = String(item.col_type || '').toLowerCase();
-    const title = String(item.title || '').replace(/<[^>]+>/g, '').trim();
+    const title = String(item.title || '').replace(/<[^>]+>/g, '').replace(/[“”‘‘’’]/g, '').trim();
     const url = String(item.url || '').trim();
     if (!isDetailMode && (col === 'scroll_button' || col === 'flex_button') && title && url.includes('@lazyRule=')) {
       const tid = `hcat_${catIdx++}`;
@@ -1052,7 +1207,7 @@ function mapHikerItems(rawItems, state, bridgePort, isDetailMode = false) {
     }
     if (HIKER_NON_VIDEO_COLS.has(col) || !title || !url || url === 'hiker://empty' || url === 'javascript:;' || url.startsWith('hiker://page/')) continue;
     const vodId = 'hk_' + crypto.createHash('md5').update(`${title}|${url}`).digest('hex').slice(0, 14);
-    const vodPic = registerHikerImgProxy(item.pic_url || item.img || '', bridgePort);
+    const vodPic = registerHikerImgProxy(item.pic_url || item.img || item.pic || '', bridgePort);
     const vodRemarks = String(item.desc || '').replace(/<[^>]+>/g, '').trim();
     if (state.items.size > 1200) {
       const firstKey = state.items.keys().next().value;
