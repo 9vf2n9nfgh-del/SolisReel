@@ -13,6 +13,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
 const JS_BRIDGE_SCRIPT: &str = include_str!("../../../../runtimes/js/spider-js-bridge.mjs");
+const MKZ_RUNTIME_SCRIPT: &str = include_str!("../../../../runtimes/js/mkz-runtime.cjs");
 const PY_BRIDGE_SCRIPT: &str = include_str!("../../../../runtimes/python/spider_py_bridge.py");
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -78,6 +79,7 @@ impl RuntimeHost {
         std::fs::create_dir_all(&js_dir).context("create runtimes/js dir")?;
         std::fs::write(js_dir.join("spider-js-bridge.mjs"), JS_BRIDGE_SCRIPT)
             .context("write spider-js-bridge.mjs")?;
+        std::fs::write(js_dir.join("mkz-runtime.cjs"), MKZ_RUNTIME_SCRIPT).context("write mkz-runtime.cjs")?;
 
         let py_dir = runtimes_dir.join("python");
         std::fs::create_dir_all(&py_dir).context("create runtimes/python dir")?;
