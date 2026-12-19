@@ -398,6 +398,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestAllFilesAccessIfNeeded(force: Boolean = false) {
         if (hasAllFilesAccess()) return
+        // TV 版首次启动不自动跳转系统“所有文件访问权限”设置页（部分电视/精简盒子无此页或遥控器难以操作），仅手动触发(force=true)时申请
+        if (!force && TvMode.isTv(this)) return
         val prefs = getSharedPreferences("solis_mobile_prefs", Context.MODE_PRIVATE)
         if (!force && prefs.getBoolean("asked_all_files_v1", false)) return
         prefs.edit().putBoolean("asked_all_files_v1", true).apply()
@@ -461,8 +463,35 @@ class MainActivity : AppCompatActivity() {
         syncSavedDriveCookiesToExternalStorage()
     }
 
+    private fun applyTvImmersiveFullscreen() {
+        if (!TvMode.isTv(this)) return
+        runCatching {
+            androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+            @Suppress("DEPRECATION")
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+            controller.systemBarsBehavior =
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyTvImmersiveFullscreen()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState); val prefs = getSharedPreferences("solis_boot_guard", MODE_PRIVATE); if (prefs.getBoolean("booting", false)) { solisSafeBootMode = true }; prefs.edit().putBoolean("booting", true).commit(); window.decorView.postDelayed({ prefs.edit().putBoolean("booting", false).apply() }, 4000L)
+        applyTvImmersiveFullscreen()
         installSolisCoilImageLoader(this)
         AndroidSpiderBridge.updateCurrentActivity(this)
         requestAllFilesAccessIfNeeded(force = false)
@@ -684,6 +713,8 @@ quickPendingLocal = Pair(displayName, resolvedPath)
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
+                val isTvTop = remember { TvMode.isTv(context) }
+                if (!isTvTop) {
                 val infiniteTransition = rememberInfiniteTransition(label = "auroraTopBar")
                 val shimmerPhase by infiniteTransition.animateFloat(
                     initialValue = 0f,
@@ -820,6 +851,7 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                             }
                         }
                     )
+                }
                 }
             },
             bottomBar = {
@@ -4363,12 +4395,16 @@ fun Media3PlayerOverlay(
         ).show()
     }
 
+    val isTvDevice = remember { TvMode.isTv(context) }
+
     fun applySystemBars(hide: Boolean) {
         val win = activity?.window ?: return
+        val effectiveHide = hide || isTvDevice
         runCatching {
+            androidx.core.view.WindowCompat.setDecorFitsSystemWindows(win, !effectiveHide)
             val controller = androidx.core.view.WindowCompat.getInsetsController(win, win.decorView)
             controller.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            if (hide) {
+            if (effectiveHide) {
                 controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
             } else {
                 controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
@@ -4426,7 +4462,7 @@ fun Media3PlayerOverlay(
 
     BackHandler {
         applySystemBars(false)
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        activity?.requestedOrientation = if (isTvDevice) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         onClose()
     }
 
@@ -4438,7 +4474,7 @@ fun Media3PlayerOverlay(
             mpvViewRef = null
             exoPlayer.release()
             applySystemBars(false)
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activity?.requestedOrientation = if (isTvDevice) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
     DisposableEffect(exoPlayer, session.currentIndex, autoNext, sleepMinutes) {
@@ -4448,7 +4484,7 @@ fun Media3PlayerOverlay(
                     videoWidth = videoSize.width
                     videoHeight = videoSize.height
                     if (!manualOrientation) {
-                        val shouldLand = videoSize.width >= videoSize.height
+                        val shouldLand = isTvDevice || videoSize.width >= videoSize.height
                         isLandscape = shouldLand
                         activity?.requestedOrientation = if (shouldLand) {
                             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -4859,7 +4895,7 @@ fun Media3PlayerOverlay(
                                             videoWidth = w
                                             videoHeight = h
                                             if (!manualOrientation) {
-                                                val shouldLand = w >= h
+                                                val shouldLand = isTvDevice || w >= h
                                                 isLandscape = shouldLand
                                                 activity?.requestedOrientation = if (shouldLand) {
                                                     ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -5389,7 +5425,7 @@ if (showDownloaderPickerDialog) {
                     IconButton(
                         onClick = {
                             applySystemBars(false)
-                            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                            activity?.requestedOrientation = if (isTvDevice) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                             onClose()
                         }
                     ) {
