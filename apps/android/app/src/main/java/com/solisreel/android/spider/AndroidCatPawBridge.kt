@@ -28,6 +28,12 @@ class AndroidCatPawBridge(private val context: Context) {
                     input.copyTo(output)
                 }
             }
+            val mkzFile = File(baseDir, "mkz-runtime.js")
+            context.assets.open("mkz-runtime.js").use { input ->
+                mkzFile.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
 
             val port = allocateLocalPort()
             val started = SolisNative.nativeStartNodeBridge(
