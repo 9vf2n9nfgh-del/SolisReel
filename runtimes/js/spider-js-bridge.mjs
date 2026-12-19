@@ -11,6 +11,8 @@ import { Worker, MessageChannel, receiveMessageOnPort } from 'node:worker_thread
 import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
+import mkzRuntimeMod from './mkz-runtime.cjs';
 
 const require = createRequire(import.meta.url);
 
@@ -2895,6 +2897,7 @@ function handleHikerImageProxy(reqUrl, res) {
   imgReq.on('timeout', () => imgReq.destroy(new Error('timeout')));
 }
 // ==================== End HikerView Runtime ====================
+const { isMkzSource, invokeMkzSpider, handleMkzResProxy } = mkzRuntimeMod.createMkzRuntime({ fs: fsSync, crypto, zlib, vm, hikerFetchSync, localOrigin: HIKER_LOCAL_ORIGIN, mobileUa: HIKER_MOBILE_UA });
 
 const server = http.createServer(async (req, res) => {
   const url = (req.url || '').split('?')[0];
@@ -2915,14 +2918,14 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 500, { ok: false, error: String(err) });
     }
   }
-  if (req.method === 'GET' && url === '/hiker/img') {
+  if (req.method === 'GET' && url === '/mkz/res') { const reqUrl = new URL(req.url || '/', `${HIKER_LOCAL_ORIGIN}:${port}`); return handleMkzResProxy(reqUrl, res); } if (req.method === 'GET' && url === '/hiker/img') {
     const reqUrl = new URL(req.url || '/', `${HIKER_LOCAL_ORIGIN}:${port}`);
     return handleHikerImageProxy(reqUrl, res);
   }
   if (req.method === 'POST' && url === '/spider/invoke') {
     try {
       const { action, site_id, source_type, api, ext, base_url, jar_url, params, drive_cookies } = await readJson(req);
-      if (isHikerSource(api)) {
+      if (isMkzSource(api)) { const out = await invokeMkzSpider({ action, api, ext, params }, port); return sendJson(res, 200, out); } if (isHikerSource(api)) {
         const out = await invokeHikerSpider({ action, api, ext, params }, port);
         return sendJson(res, 200, out);
       }
