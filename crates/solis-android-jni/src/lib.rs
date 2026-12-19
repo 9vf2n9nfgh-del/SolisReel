@@ -68,7 +68,7 @@ fn persist_local_source_file(
         .map(|e| e.to_ascii_lowercase())?;
     if !matches!(
         ext.as_str(),
-        "py" | "js" | "cjs" | "mjs" | "jar" | "m3u" | "m3u8" | "txt" | "json" | "hiker"
+        "py" | "js" | "cjs" | "mjs" | "jar" | "m3u" | "m3u8" | "txt" | "json" | "hiker" | "mkz"
     ) {
         return None;
     }
@@ -405,7 +405,7 @@ async fn dispatch(core: &Arc<SolisCore>, method: &str, payload: Value) -> Result
                 && !clean_path.starts_with("https://")
                 && matches!(
                     clean_path.rsplit('.').next(),
-                    Some("py" | "js" | "cjs" | "mjs" | "jar" | "m3u" | "m3u8" | "txt" | "hiker")
+                    Some("py" | "js" | "cjs" | "mjs" | "jar" | "m3u" | "m3u8" | "txt" | "hiker" | "mkz")
                 );
             let normalized_input = if is_standalone_local {
                 if let Some(store_parent) = STORE_PARENT.get() {
