@@ -292,8 +292,9 @@ function createMkzRuntime(deps) {
       let res;
       if (parts.length) {
         parts.push({ ops: cur, sep: '' });
-        const joined = parts.map((p) => (p.ops.length ? evalE2Plain(input, p.ops, vars, false) : '') + p.sep).join('');
-        res = wantList ? [joined] : joined;
+        const isIdentity = parts.length === 2 && !parts[0].ops.length && !parts[1].ops.length && !parts[0].sep && !parts[1].sep;
+        const joined = isIdentity ? String(input ?? '') : parts.map((p) => (p.ops.length ? evalE2Plain(input, p.ops, vars, false) : '') + p.sep).join('');
+        res = wantList ? (joined !== '' ? [joined] : []) : joined;
       } else res = evalE2Plain(input, cur, vars, wantList);
       if ((wantList ? res.length > 0 : String(res).trim() !== '') || si === segs.length - 1) return res;
     }
@@ -337,7 +338,7 @@ function createMkzRuntime(deps) {
       if (!m) break;
       s = s.slice(0, idx) + `for (let ${m[1]} = 0; ${m[1]} < (${cond.inner}); ${m[1]}++) {` + after.slice(m[0].length);
     }
-    return s.replace(/\belseif\b/g, 'else if').replace(/读源码\(\s*地址\s*:/g, '读源码(');
+    return s.replace(/\belseif\b/g, 'else if').replace(/读源码\(\s*地址\s*:/g, '读源码(').replace(/([^\n;{}])\s+var\s+/g, '$1; var ');
   }
 
   const interp = (str, vars) => String(str ?? '').replace(/#([a-zA-Z0-9_\u4e00-\u9fff]+)#/g, (_, k) => vars[k] !== undefined ? String(vars[k]) : '');
@@ -382,6 +383,12 @@ function createMkzRuntime(deps) {
     if (node.__tag === 'js') {
       const ctx = vm.createContext(Object.assign({}, vars, {
         CryptoJS: makeCryptoJS(), getCode: () => String(vars['源'] ?? input ?? ''),
+        getVar: (k) => (vars && vars[k] !== undefined ? String(vars[k]) : ''),
+        setVar: (k, v) => { if (vars) vars[k] = v; },
+        putVar: (k, v) => { if (vars) vars[k] = v; },
+        e2: (s, ex) => evalE2(s, ex, vars, false),
+        e2Arr: (s, ex) => evalE2(s, ex, vars, true),
+        getHttp: (u, opt) => /^https?:\/\//i.test(String(u || '')) ? hikerFetchSync(String(u), opt || { headers: { 'User-Agent': mobileUa } }) : '',
         e3: (j) => evalNode({ __tag: '简', code: j }, input, vars, arch, openedRef),
         Buffer, atob: (b) => Buffer.from(String(b || ''), 'base64').toString('binary'), btoa: (s) => Buffer.from(String(s || ''), 'binary').toString('base64'),
       }));
@@ -477,18 +484,34 @@ function createMkzRuntime(deps) {
     if (pType === 'TAB面板') {
       if (pageNum > 1) return { classes: [], list: [] };
       const views = Array.isArray(pg['视图']) ? pg['视图'] : [];
-      if (views.length === 1) {
-        const ref = typeof views[0] === 'string' ? views[0] : views[0]?.['引用'];
-        if (ref) return renderPage(arch, state, resolvePath(dir, ref), vars, pageNum, port, depth + 1);
-      }
-      const items = [], classes = [];
+      const expanded = [];
       for (let i = 0; i < views.length; i++) {
         const v = views[i], ref = typeof v === 'string' ? v : v?.['引用'];
         if (!ref) continue;
-        const title = typeof v === 'string' ? ref.replace(/\.mk$/i, '') : String(v['标题'] || `分区${i + 1}`);
-        const tid = regNode(state, { mkPath: resolvePath(dir, ref), vars: Object.assign({}, vars) });
-        classes.push({ type_id: tid, type_name: title });
-        items.push({ vod_id: tid, vod_name: title, vod_pic: '', vod_remarks: '子目录', vod_tag: 'folder' });
+        const rawTitle = typeof v === 'string' ? ref.replace(/\.mk$/i, '') : interp(String(v['标题'] || `分区${i + 1}`), vars);
+        const varName = typeof v === 'object' && v ? String(v['变量名'] || '').trim() : '';
+        const lines = rawTitle.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        if (varName && (lines.length > 1 || (lines.length === 1 && lines[0].includes('=')))) {
+          for (const line of lines) {
+            const eq = line.indexOf('=');
+            const label = eq >= 0 ? line.slice(0, eq).trim() : line;
+            const val = eq >= 0 ? line.slice(eq + 1).trim() : line;
+            if (!label) continue;
+            expanded.push({ ref, title: label, vars: Object.assign({}, vars, { [varName]: val }) });
+          }
+        } else {
+          const title = rawTitle.trim() || `分区${i + 1}`;
+          expanded.push({ ref, title, vars: Object.assign({}, vars) });
+        }
+      }
+      if (expanded.length === 1) {
+        return renderPage(arch, state, resolvePath(dir, expanded[0].ref), expanded[0].vars, pageNum, port, depth + 1);
+      }
+      const items = [], classes = [];
+      for (const e of expanded) {
+        const tid = regNode(state, { mkPath: resolvePath(dir, e.ref), vars: e.vars });
+        classes.push({ type_id: tid, type_name: e.title });
+        items.push({ vod_id: tid, vod_name: e.title, vod_pic: '', vod_remarks: '子目录', vod_tag: 'folder' });
       }
       return { classes, list: items };
     }
