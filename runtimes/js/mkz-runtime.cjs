@@ -250,7 +250,20 @@ function createMkzRuntime(deps) {
         if (typeof obj === 'string') {
           try { obj = JSON.parse(obj); } catch (_) { try { obj = vm.runInNewContext('(' + obj + ')', {}, { timeout: 500 }); } catch (__) { obj = null; } }
         }
-        if (arg && obj != null) for (const k of arg.split('.')) { if (obj == null) break; obj = obj[k]; }
+        if (arg && obj != null) {
+          const keys = arg.split('.');
+          for (let ki = 0; ki < keys.length; ki++) {
+            const k = keys[ki];
+            if (obj == null) break;
+            if (Array.isArray(obj) && !/^\d+$/.test(k)) {
+              obj = (wantList && ki === keys.length - 1)
+                ? obj.map((x) => (x && typeof x === 'object' ? x[k] : undefined)).filter((x) => x !== undefined)
+                : (obj[0] && typeof obj[0] === 'object' ? obj[0][k] : undefined);
+            } else {
+              obj = obj[k];
+            }
+          }
+        }
         val = Array.isArray(obj) ? (wantList ? obj.map((x) => typeof x === 'string' ? x : JSON.stringify(x)) : JSON.stringify(obj)) : (obj && typeof obj === 'object' ? JSON.stringify(obj) : (obj == null ? '' : String(obj)));
       } else if (name === 'css' || name === 'get') { const l = cssSelect(Array.isArray(val) ? val.join('\n') : val, arg); val = wantList ? l : (l[0] || ''); }
       else if (name === 'href') val = getAttr(Array.isArray(val) ? val[0] : val, 'href');
@@ -269,9 +282,26 @@ function createMkzRuntime(deps) {
       else if (name === 'en64') val = Buffer.from(String(val ?? ''), 'utf8').toString('base64');
       else if (name === 'time') { const ts = Number(val); if (ts > 0) val = new Date(ts < 1e12 ? ts * 1000 : ts).toISOString().slice(0, 10); }
       else if (name === 'byt') {
-        const [a, b] = arg.split('##'), str = String(val ?? ''), ia = a ? str.indexOf(a) : 0;
-        if (ia >= 0) { const rest = str.slice(ia + (a ? a.length : 0)), ib = b ? rest.indexOf(b) : rest.length; val = ib >= 0 ? rest.slice(0, ib) : rest; } else val = '';
+        const str = Array.isArray(val) ? val.join('\n') : String(val ?? '');
+        const hits = [];
+        const reA = /<a\b[^>]*>[\s\S]*?<\/a>/gi;
+        let m;
+        while ((m = reA.exec(str))) {
+          if (m[0].replace(/<[^>]+>/g, '').includes(arg)) hits.push(m[0]);
+        }
+        val = wantList ? hits : (hits[0] || '');
       }
+      else if (name === 'il') {
+        const arr = Array.isArray(val) ? val : (val ? [val] : []);
+        try { const re = new RegExp(arg); val = arr.filter((x) => re.test(String(x))); } catch (_) { val = arr.filter((x) => String(x).includes(arg)); }
+      }
+      else if (name === 'is') {
+        const arr = Array.isArray(val) ? val : (val ? [val] : []);
+        try { const re = new RegExp(arg); val = arr.filter((x) => !re.test(String(x))); } catch (_) { val = arr.filter((x) => !String(x).includes(arg)); }
+      }
+      else if (name === 'xu') { val = Array.isArray(val) ? val.slice().reverse() : val; }
+      else if (name === 'tzc' || name === 'tzc2') { const str = String(val ?? ''), idx = name === 'tzc' ? str.indexOf(arg) : str.lastIndexOf(arg); val = idx >= 0 ? str.slice(0, idx + arg.length) : str; }
+      else if (name === 'z2') { try { const ms = [...String(val ?? '').matchAll(new RegExp(arg, 'g'))].map((m) => m[1] ?? m[0]); val = wantList ? ms : (ms[0] || ''); } catch (_) { val = wantList ? [] : ''; } }
     }
     if (wantList) {
       if (Array.isArray(val)) return val;
@@ -325,7 +355,7 @@ function createMkzRuntime(deps) {
       const body = readBal(s, bs, '{', '}');
       if (!body) break;
       const br = body.inner.split(/\r?\n/).map((l) => l.trim().match(/^(.+?)\s*->\s*(.+)$/)).filter(Boolean)
-        .map((m) => m[1].trim() === 'else' ? `else { return (${m[2].trim()}); }` : `if (__sw == (${m[1].trim()})) { return (${m[2].trim()}); }`);
+        .map((m) => (m[1].trim() === 'else' || m[1].trim() === '否则') ? `else { return (${m[2].trim()}); }` : `if (__sw == (${m[1].trim()})) { return (${m[2].trim()}); }`);
       s = s.slice(0, idx) + `((__sw) => { ${br.join(' ')} return ""; })(${cond.inner})` + s.slice(body.end);
     }
     g = 0;
@@ -334,9 +364,17 @@ function createMkzRuntime(deps) {
       if (idx < 0) break;
       const cond = readBal(s, idx + 2, '(', ')');
       if (!cond) break;
-      const after = s.slice(cond.end), m = after.match(/^\s*\{\s*([a-zA-Z0-9_\u4e00-\u9fff]+)\s*->/);
-      if (!m) break;
-      s = s.slice(0, idx) + `for (let ${m[1]} = 0; ${m[1]} < (${cond.inner}); ${m[1]}++) {` + after.slice(m[0].length);
+      const after = s.slice(cond.end);
+      const mArrow = after.match(/^\s*\{\s*([a-zA-Z0-9_\u4e00-\u9fff]+)\s*->/);
+      const mPlain = !mArrow ? after.match(/^\s*\{/) : null;
+      if (!mArrow && !mPlain) break;
+      const vName = mArrow ? mArrow[1] : 'it';
+      const rest = after.slice((mArrow || mPlain)[0].length);
+      const rm = cond.inner.match(/^(.+?)\s+到\s+(.+)$/);
+      const loopHdr = rm
+        ? `for (let ${vName} = (${rm[1]}); ${vName} <= (${rm[2]}); ${vName}++) {`
+        : `for (let ${vName} = 0; ${vName} < (${cond.inner}); ${vName}++) {`;
+      s = s.slice(0, idx) + loopHdr + rest;
     }
     return s.replace(/\belseif\b/g, 'else if').replace(/读源码\(\s*地址\s*:/g, '读源码(').replace(/([^\n;{}])\s+var\s+/g, '$1; var ');
   }
@@ -358,14 +396,35 @@ function createMkzRuntime(deps) {
         读资源文件: (n) => arch.readText(`res/${String(n || '').trim()}`) || '',
         读源码: (arg) => {
           let u = '', method = 'GET', headers = { 'User-Agent': mobileUa }, body;
+          const reqVars = Object.assign({}, vars);
           if (arg && typeof arg === 'object') {
-            u = interp(arg['地址'] || arg.url || '', vars);
+            if (arg['起始'] !== undefined && vars.PN !== undefined) {
+              const start = Number(arg['起始']) || 0;
+              reqVars.PN = String(Math.max(start, (Number(vars.PN) || 1) - 1 + start));
+            }
+            u = interp(arg['地址'] || arg.url || '', reqVars);
             if (arg['请求方式'] || arg.method) method = String(arg['请求方式'] || arg.method).toUpperCase();
-            if (arg['协议头'] && typeof arg['协议头'] === 'object') Object.assign(headers, arg['协议头']);
-            if (arg['提交'] || arg.body) { body = interp(arg['提交'] || arg.body, vars); if (method === 'GET') method = 'POST'; }
-          } else u = interp(String(arg || ''), vars);
+            const hdr = arg['协议头'] || arg.headers;
+            if (hdr && typeof hdr === 'object') Object.assign(headers, hdr);
+            else if (typeof hdr === 'string' && hdr.includes(':')) {
+              for (const line of hdr.split(/\r?\n/)) {
+                const ci = line.indexOf(':');
+                if (ci > 0) headers[line.slice(0, ci).trim()] = line.slice(ci + 1).trim();
+              }
+            }
+            const ck = arg.COOKIE || arg.cookie;
+            if (ck) headers.Cookie = String(ck);
+            const postData = arg.POST ?? arg.post ?? arg['提交'] ?? arg.body;
+            if (postData !== undefined && postData !== '') {
+              body = typeof postData === 'string' ? interp(postData, reqVars) : JSON.stringify(postData);
+              if (method === 'GET') method = 'POST';
+            }
+          } else u = interp(String(arg || ''), reqVars);
           return /^https?:\/\//i.test(u) ? hikerFetchSync(u, { method, headers, body }) : '';
         },
+        BASE64加密: (s) => Buffer.from(String(s ?? ''), 'utf8').toString('base64'),
+        BASE64解密: (s) => { try { return Buffer.from(String(s ?? ''), 'base64').toString('utf8'); } catch (_) { return ''; } },
+        取随机数: (a, b) => Math.floor(Math.random() * ((Number(b) || 100) - (Number(a) || 0) + 1)) + (Number(a) || 0),
         e2: (src, ex) => evalE2(src, ex, vars, false),
         e2s: (src, ex) => { const a = evalE2(src, ex, vars, true); Object.defineProperty(a, '成员数', { get: () => a.length }); return a; },
         寻找文本: (s, sub) => String(s ?? '').indexOf(String(sub ?? '')),
@@ -376,7 +435,7 @@ function createMkzRuntime(deps) {
         打开: (t) => { if (openedRef) openedRef.target = String(t || ''); return t; },
       }));
       try {
-        const r = vm.runInContext(`String.prototype.e2=function(x){return e2(String(this),x)};String.prototype.e2s=function(x){return e2s(String(this),x)};\n${transpileJian(code)}`, ctx, { timeout: 15000 });
+        const r = vm.runInContext(`String.prototype.e2=function(x){return e2(String(this),x)};String.prototype.e2s=function(x){return e2s(String(this),x)};Object.defineProperty(Array.prototype,'成员数',{get(){return this.length},configurable:true});Array.prototype.加入=function(x){return this.push(x)};\n${transpileJian(code)}`, ctx, { timeout: 15000 });
         return r == null ? '' : r;
       } catch (_) { return ''; }
     }
@@ -430,6 +489,42 @@ function createMkzRuntime(deps) {
     return id;
   };
 
+  function resolveSpecialSource(val, vars) {
+    if (val === '#UOKHTTP' || val === '#UJSOUP') {
+      const u = interp(String(vars['地址'] || ''), vars);
+      return /^https?:\/\//i.test(u) ? hikerFetchSync(u, { headers: { 'User-Agent': mobileUa } }) : '';
+    }
+    return val;
+  }
+
+  function evalSpecList(input, selector, vars, arch) {
+    if (!selector) return input != null && input !== '' ? [input] : [];
+    const code = String(selector.code || '').trim();
+    if (selector.__tag === 'e2' || (selector.__tag === '简' && code.startsWith('.'))) {
+      return evalE2(input, code, vars, true);
+    }
+    if (!code) return input != null && input !== '' ? [input] : [];
+    const r = evalNode(selector, input, vars, arch);
+    if (Array.isArray(r)) return r.map((x) => (typeof x === 'string' ? x : JSON.stringify(x)));
+    if (typeof r === 'string') {
+      if (r.trim().startsWith('[')) {
+        try { const a = JSON.parse(r); if (Array.isArray(a)) return a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))); } catch (_) {}
+      }
+      return r ? [r] : [];
+    }
+    if (r && typeof r === 'object') return [JSON.stringify(r)];
+    return [];
+  }
+
+  function unescapePlayUrl(u) {
+    let s = String(u || '').trim();
+    if (s.includes('?') && s.includes('%26')) {
+      const qi = s.indexOf('?');
+      s = s.slice(0, qi) + s.slice(qi).replace(/%26/gi, '&');
+    }
+    return s;
+  }
+
   function renderPage(arch, state, mkPath, initVars, pageNum, port, depth = 0) {
     if (depth > 6) return { classes: [], list: [] };
     const txt = arch.readText(mkPath);
@@ -439,19 +534,28 @@ function createMkzRuntime(deps) {
     const dir = dirname(mkPath), pType = pg['类型'];
     const vars = Object.assign({ K: '11', PN: String(pageNum || 1) }, initVars || {});
     vars.PN = String(pageNum || 1);
-    for (const { key, val } of pairs(pg['界面操作'])) vars[key] = evalNode(val, vars['源'] || '', vars, arch);
+    for (const { key, val } of pairs(pg['界面操作'])) {
+      let v = evalNode(val, vars['源'] || '', vars, arch);
+      if (key === '源') v = resolveSpecialSource(v, vars);
+      vars[key] = v;
+    }
 
     const filterFolders = [];
     if ((pType === '列表' || pType === '通用列表') && pg['属性'] && pg['属性']['筛选']) {
-      const segs = interp(String(pg['属性']['筛选']), vars).split('+').filter(Boolean);
-      if (segs.length >= 2 && segs[0] !== 'b') {
+      const filterLines = interp(String(pg['属性']['筛选']), vars).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      let addedFolders = false;
+      for (const line of filterLines) {
+        const segs = line.split('+').filter(Boolean);
+        if (segs.length < 2 || segs[0] === 'b') continue;
         const vName = segs[0].trim();
         const opts = segs.slice(1).map((x) => { const e = x.indexOf('='); return e > 0 ? { label: x.slice(0, e).trim(), val: x.slice(e + 1).trim() } : null; }).filter(Boolean);
-        if (opts.length && vars[vName] === undefined) {
+        const shouldInit = opts.length && (vars[vName] === undefined || (vName === '源' && !vars.__filterApplied));
+        if (shouldInit) {
           vars[vName] = opts[0].val;
-          if (pageNum === 1 && opts.length > 1) {
+          if (!addedFolders && pageNum === 1 && opts.length > 1) {
+            addedFolders = true;
             for (const o of opts.slice(1, 20)) {
-              const fid = regNode(state, { mkPath, vars: Object.assign({}, vars, { [vName]: o.val }), filterOverride: `${vName}=${o.val}` });
+              const fid = regNode(state, { mkPath, vars: Object.assign({}, vars, { [vName]: o.val, __filterApplied: true }), filterOverride: `${vName}=${o.val}` });
               filterFolders.push({ vod_id: fid, vod_name: `[分类] ${o.label}`, vod_pic: '', vod_remarks: '筛选', vod_tag: 'folder' });
             }
           }
@@ -462,7 +566,9 @@ function createMkzRuntime(deps) {
     let listSpec = null;
     for (const { key, val } of pairs(pg['数据'])) {
       if (key === '表项' && val && val.__listSpec) { listSpec = val; continue; }
-      vars[key] = evalNode(val, vars['源'] || '', vars, arch);
+      let v = evalNode(val, vars['源'] || '', vars, arch);
+      if (key === '源') v = resolveSpecialSource(v, vars);
+      vars[key] = v;
     }
 
     if (pType === '抽屉布局') {
@@ -488,7 +594,7 @@ function createMkzRuntime(deps) {
       for (let i = 0; i < views.length; i++) {
         const v = views[i], ref = typeof v === 'string' ? v : v?.['引用'];
         if (!ref) continue;
-        const rawTitle = typeof v === 'string' ? ref.replace(/\.mk$/i, '') : interp(String(v['标题'] || `分区${i + 1}`), vars);
+        const rawTitle = typeof v === 'string' ? ref.replace(/\.mk$/i, '') : interp(String(v['标题'] || ref.replace(/\.mk$/i, '') || `分区${i + 1}`), vars);
         const varName = typeof v === 'object' && v ? String(v['变量名'] || '').trim() : '';
         const lines = rawTitle.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
         if (varName && (lines.length > 1 || (lines.length === 1 && lines[0].includes('=')))) {
@@ -526,11 +632,11 @@ function createMkzRuntime(deps) {
     }
     if (pType === '列表' || pType === '通用列表') {
       if (pageNum > 1 && !txt.includes('#PN#')) return { classes: [], list: [] };
-      const rawList = listSpec ? evalE2(vars['源'], listSpec.selector.code, vars, true) : [];
+      const rawList = listSpec ? evalSpecList(vars['源'], listSpec.selector, vars, arch) : [];
       const clickEv = Array.isArray(pg['事件']) ? pg['事件'].find((e) => e['名称'] === '项目被点击') : null;
       const list = [...filterFolders];
       for (const raw of rawList) {
-        const iv = Object.assign({}, vars);
+        const iv = Object.assign({}, vars, { '源': raw });
         for (const { key, val } of pairs(listSpec.fields)) iv[key] = evalNode(val, raw, iv, arch);
         const title = String(iv['标题'] || '').replace(/<[^>]+>/g, '').trim();
         if (!title) continue;
@@ -550,7 +656,7 @@ function createMkzRuntime(deps) {
 
   function runPlayPage(arch, nodeInfo) {
     if (nodeInfo.mkPath === '#播放器') {
-      const u = String(nodeInfo.vars?.['地址'] || '').trim();
+      const u = unescapePlayUrl(nodeInfo.vars?.['地址'] || '');
       return { list: [{ vod_id: nodeInfo.title || 'mkz_vod', vod_name: nodeInfo.title || '', vod_pic: nodeInfo.pic || '', vod_remarks: nodeInfo.remarks || '', vod_content: '', vod_play_from: '默认线路', vod_play_url: u ? `正片$${u}` : '' }] };
     }
     let mkPath = nodeInfo.mkPath, txt = arch.readText(mkPath);
@@ -558,41 +664,60 @@ function createMkzRuntime(deps) {
     const vars = Object.assign({}, nodeInfo.vars || {});
     let pg = parseEon(txt);
     if (pg && pg['类型'] !== '播放器' && pg['属性'] && pg['属性']['头部视图']) {
-      for (const { key, val } of pairs(pg['界面操作'])) vars[key] = evalNode(val, vars['源'] || '', vars, arch);
-      for (const { key, val } of pairs(pg['数据'])) { if (key !== '表项') vars[key] = evalNode(val, vars['源'] || '', vars, arch); }
+      for (const { key, val } of pairs(pg['界面操作'])) { let v = evalNode(val, vars['源'] || '', vars, arch); if (key === '源') v = resolveSpecialSource(v, vars); vars[key] = v; }
+      for (const { key, val } of pairs(pg['数据'])) { if (key !== '表项') { let v = evalNode(val, vars['源'] || '', vars, arch); if (key === '源') v = resolveSpecialSource(v, vars); vars[key] = v; } }
       mkPath = resolvePath(dirname(mkPath), pg['属性']['头部视图']);
       txt = arch.readText(mkPath);
       if (!txt) return { list: [] };
       pg = parseEon(txt);
     }
     if (!pg || pg['类型'] !== '播放器') return { list: [] };
-    for (const { key, val } of pairs(pg['界面操作'])) vars[key] = evalNode(val, vars['源'] || '', vars, arch);
+    for (const { key, val } of pairs(pg['界面操作'])) { let v = evalNode(val, vars['源'] || '', vars, arch); if (key === '源') v = resolveSpecialSource(v, vars); vars[key] = v; }
     let srcSpec = null;
     for (const { key, val } of pairs(pg['数据'])) {
       if (key === '源项' && val && val.__listSpec) { srcSpec = val; continue; }
-      vars[key] = evalNode(val, vars['源'] || '', vars, arch);
+      let v = evalNode(val, vars['源'] || '', vars, arch);
+      if (key === '源') v = resolveSpecialSource(v, vars);
+      vars[key] = v;
     }
     const ifaceAddr = pairs(pg['接口']).find((p) => p.key === '地址')?.val;
     const playFroms = [], playUrls = [];
-    const srcList = srcSpec ? evalE2(vars['源'], srcSpec.selector.code, vars, true) : [vars['源']];
+    const srcList = srcSpec ? evalSpecList(vars['源'], srcSpec.selector, vars, arch) : [vars['源']];
     for (let si = 0; si < srcList.length; si++) {
       const rawSrc = srcList[si], sv = Object.assign({}, vars, { '源': rawSrc });
       let epSpec = null;
       if (srcSpec) for (const { key, val } of pairs(srcSpec.fields)) { if (key === '表项' && val && val.__listSpec) { epSpec = val; continue; } sv[key] = evalNode(val, rawSrc, sv, arch); }
       const route = String(sv['标题'] || `线路${si + 1}`).replace(/<[^>]+>/g, '').trim();
       const eps = [];
-      const epRawList = epSpec ? evalE2(rawSrc, epSpec.selector.code, sv, true) : [];
+      const epRawList = epSpec ? evalSpecList(rawSrc, epSpec.selector, sv, arch) : [];
       for (let ei = 0; ei < epRawList.length; ei++) {
-        const ev = Object.assign({}, sv);
+        const ev = Object.assign({}, sv, { '源': epRawList[ei] });
         for (const { key, val } of pairs(epSpec.fields)) ev[key] = evalNode(val, epRawList[ei], ev, arch);
         const epTitle = String(ev['标题'] || `第${ei + 1}集`).replace(/<[^>]+>/g, '').trim();
         let epAddr = String(ev['地址'] || '').trim();
         if (!epAddr) continue;
         if (ifaceAddr) {
-          const res = evalNode(ifaceAddr, epAddr, Object.assign({}, ev, { '地址': epAddr }), arch);
-          if (Array.isArray(res) && res.length) { res.forEach((r) => { if (r && r.url) eps.push(`${epTitle}-${r.name || '线路'}$${r.url}`); }); continue; }
-          if (typeof res === 'string' && /^https?:\/\//i.test(res.trim())) epAddr = res.trim();
+          let res = evalNode(ifaceAddr, epAddr, Object.assign({}, ev, { '地址': epAddr }), arch);
+          if (typeof res === 'string') {
+            const tr = res.trim();
+            if ((tr.startsWith('[') && tr.endsWith(']')) || (tr.startsWith('{') && tr.endsWith('}'))) {
+              try { res = JSON.parse(tr); } catch (_) {}
+            }
+          }
+          if (Array.isArray(res) && res.length) {
+            let added = 0;
+            res.forEach((r) => {
+              const ru = unescapePlayUrl(r && (r.url || r.src || ''));
+              if (ru && /^https?:\/\//i.test(ru)) { eps.push(`${epTitle}-${r.name || r.title || '线路'}$${ru}`); added++; }
+            });
+            if (added > 0) continue;
+          } else if (res && typeof res === 'object' && res.url && /^https?:\/\//i.test(String(res.url).trim())) {
+            epAddr = unescapePlayUrl(res.url);
+          } else if (typeof res === 'string' && /^https?:\/\//i.test(res.trim())) {
+            epAddr = unescapePlayUrl(res.trim());
+          }
         }
+        epAddr = unescapePlayUrl(epAddr);
         eps.push(`${epTitle}$${epAddr}`);
       }
       if (eps.length) { playFroms.push(route); playUrls.push(eps.join('#')); }
@@ -618,7 +743,13 @@ function createMkzRuntime(deps) {
       const node = state.nodes.get(id);
       return node && node.mkPath ? runPlayPage(arch, node) : { list: [] };
     }
-    if (action === 'play') { const u = String(params.id || params.url || '').trim(); const isDirect = /\.(m3u8|mp4|flv|mkv|ts)(\?|$)/i.test(u); return { parse: isDirect ? 0 : 1, url: u, header: { 'User-Agent': mobileUa } }; }
+    if (action === 'play') {
+      const u = unescapePlayUrl(params.id || params.url || '');
+      const isDirect = /\.(m3u8|mp4|flv|mkv|ts|m4s)(\?|$)/i.test(u) || /bilivideo\.com|acgvideo\.com/i.test(u);
+      const hdr = { 'User-Agent': mobileUa };
+      if (/bilivideo\.com|acgvideo\.com/i.test(u)) hdr.Referer = 'https://www.bilibili.com/';
+      return { parse: isDirect ? 0 : 1, url: u, header: hdr };
+    }
     return { list: [] };
   }
 
