@@ -6,6 +6,7 @@ const net = require('node:net');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 
 function parseArgs(argv) {
   let port = 19803;
