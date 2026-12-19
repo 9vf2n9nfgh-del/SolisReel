@@ -154,7 +154,7 @@ function createMkzRuntime(deps) {
     return parseVal();
   }
 
-  const pairs = (n) => !n ? [] : n.__pairs ? n.entries : (typeof n === 'object' && !Array.isArray(n) ? Object.entries(n).map(([key, val]) => ({ key, val })) : []);
+  const pairs = (n) => !n ? [] : n.__pairs ? n.entries.map((e) => (e && typeof e === 'object' && 'key' in e && 'val' in e ? e : { key: '', val: e })) : (typeof n === 'object' && !Array.isArray(n) ? Object.entries(n).map(([key, val]) => ({ key, val })) : []);
 
   function makeCryptoJS() {
     const toBuf = (w) => Buffer.isBuffer(w) ? w : (w && w._buf ? w._buf : Buffer.from(String(w ?? ''), 'utf8'));
@@ -345,6 +345,7 @@ function createMkzRuntime(deps) {
 
   function transpileJian(code) {
     let s = String(code || '').trim(), g = 0;
+    s = s.replace(/([^\n;{\s(])([ \t]+)(var\s+[a-zA-Z0-9_\u4e00-\u9fff]+)/g, '$1;$2$3');
     while (g++ < 30) {
       const idx = s.indexOf('判断(');
       if (idx < 0) break;
@@ -381,7 +382,7 @@ function createMkzRuntime(deps) {
 
   const interp = (str, vars) => String(str ?? '').replace(/#([a-zA-Z0-9_\u4e00-\u9fff]+)#/g, (_, k) => vars[k] !== undefined ? String(vars[k]) : '');
 
-  function evalNode(node, input, vars, arch, openedRef) {
+  function evalNode(node, input, vars, arch, openedRef, writeBack = false) {
     if (node == null) return '';
     if (typeof node === 'string') return interp(node, vars);
     if (typeof node !== 'object') return String(node);
@@ -416,7 +417,16 @@ function createMkzRuntime(deps) {
             if (ck) headers.Cookie = String(ck);
             const postData = arg.POST ?? arg.post ?? arg['提交'] ?? arg.body;
             if (postData !== undefined && postData !== '') {
-              body = typeof postData === 'string' ? interp(postData, reqVars) : JSON.stringify(postData);
+              if (typeof postData === 'string') {
+                body = interp(postData, reqVars);
+                if (body.startsWith('@')) {
+                  body = body.slice(1);
+                  if (!Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json; charset=utf-8';
+                }
+              } else {
+                body = JSON.stringify(postData);
+                if (!Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json; charset=utf-8';
+              }
               if (method === 'GET') method = 'POST';
             }
           } else u = interp(String(arg || ''), reqVars);
@@ -436,6 +446,12 @@ function createMkzRuntime(deps) {
       }));
       try {
         const r = vm.runInContext(`String.prototype.e2=function(x){return e2(String(this),x)};String.prototype.e2s=function(x){return e2s(String(this),x)};Object.defineProperty(Array.prototype,'成员数',{get(){return this.length},configurable:true});Array.prototype.加入=function(x){return this.push(x)};\n${transpileJian(code)}`, ctx, { timeout: 15000 });
+        if (writeBack && vars) {
+          for (const k of Object.keys(ctx)) {
+            const cv = ctx[k];
+            if (typeof cv === 'string' || typeof cv === 'number' || typeof cv === 'boolean') vars[k] = cv;
+          }
+        }
         return r == null ? '' : r;
       } catch (_) { return ''; }
     }
@@ -535,9 +551,11 @@ function createMkzRuntime(deps) {
     const vars = Object.assign({ K: '11', PN: String(pageNum || 1) }, initVars || {});
     vars.PN = String(pageNum || 1);
     for (const { key, val } of pairs(pg['界面操作'])) {
-      let v = evalNode(val, vars['源'] || '', vars, arch);
-      if (key === '源') v = resolveSpecialSource(v, vars);
-      vars[key] = v;
+      let v = evalNode(val, vars['源'] || '', vars, arch, null, !key);
+      if (key) {
+        if (key === '源') v = resolveSpecialSource(v, vars);
+        vars[key] = v;
+      }
     }
 
     const filterFolders = [];
@@ -566,9 +584,11 @@ function createMkzRuntime(deps) {
     let listSpec = null;
     for (const { key, val } of pairs(pg['数据'])) {
       if (key === '表项' && val && val.__listSpec) { listSpec = val; continue; }
-      let v = evalNode(val, vars['源'] || '', vars, arch);
-      if (key === '源') v = resolveSpecialSource(v, vars);
-      vars[key] = v;
+      let v = evalNode(val, vars['源'] || '', vars, arch, null, !key);
+      if (key) {
+        if (key === '源') v = resolveSpecialSource(v, vars);
+        vars[key] = v;
+      }
     }
 
     if (pType === '抽屉布局') {
@@ -618,6 +638,31 @@ function createMkzRuntime(deps) {
         const tid = regNode(state, { mkPath: resolvePath(dir, e.ref), vars: e.vars });
         classes.push({ type_id: tid, type_name: e.title });
         items.push({ vod_id: tid, vod_name: e.title, vod_pic: '', vod_remarks: '子目录', vod_tag: 'folder' });
+      }
+      return { classes, list: items };
+    }
+    if (pType === '标签块') {
+      if (pageNum > 1) return { classes: [], list: [] };
+      const viewRef = pg['属性'] && pg['属性']['视图'];
+      if (!viewRef) return { classes: [], list: [] };
+      const tp = resolvePath(dir, viewRef);
+      const rawList = listSpec ? evalSpecList(vars['源'], listSpec.selector, vars, arch) : [];
+      const items = [], classes = [];
+      for (let i = 0; i < rawList.length; i++) {
+        const raw = rawList[i];
+        const iv = Object.assign({}, vars, { '源': raw });
+        for (const { key, val } of pairs(listSpec.fields)) {
+          const v = evalNode(val, raw, iv, arch, null, !key);
+          if (key) iv[key] = v;
+        }
+        const title = String(iv['标题'] || `分组${i + 1}`).replace(/<[^>]+>/g, '').trim();
+        const tid = regNode(state, { mkPath: tp, vars: iv });
+        classes.push({ type_id: tid, type_name: title });
+        items.push({ vod_id: tid, vod_name: title, vod_pic: '', vod_remarks: '分组', vod_tag: 'folder' });
+      }
+      if (items.length === 1) {
+        const only = state.nodes.get(items[0].vod_id);
+        if (only) return renderPage(arch, state, only.mkPath, only.vars, pageNum, port, depth + 1);
       }
       return { classes, list: items };
     }
