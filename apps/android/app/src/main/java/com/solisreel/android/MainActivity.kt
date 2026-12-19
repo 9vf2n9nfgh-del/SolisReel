@@ -6292,7 +6292,7 @@ lowerName.endsWith(".mjs") ||
 lowerName.endsWith(".jar") ||
 lowerName.endsWith(".m3u") ||
 lowerName.endsWith(".m3u8") ||
-lowerName.endsWith(".txt") || lowerName.endsWith(".hiker")
+lowerName.endsWith(".txt") || lowerName.endsWith(".hiker") || lowerName.endsWith(".mkz")
     if (!isStandaloneScript && uri.authority == "com.android.externalstorage.documents") {
     val docId = runCatching { android.provider.DocumentsContract.getDocumentId(uri) }.getOrNull()
     if (!docId.isNullOrBlank() && docId.startsWith("primary:", ignoreCase = true)) {
