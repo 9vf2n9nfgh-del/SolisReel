@@ -1242,10 +1242,10 @@ function handleHikerImageProxy(reqUrl, res) {
 }
 // ==================== End HikerView Runtime ====================
 
-const server = http.createServer(async (req, res) => {
+const { isMkzSource, invokeMkzSpider, handleMkzResProxy } = require('./mkz-runtime.js').createMkzRuntime({ fs, crypto, zlib, vm, hikerFetchSync, localOrigin: HIKER_LOCAL_ORIGIN, mobileUa: HIKER_MOBILE_UA }); const server = http.createServer(async (req, res) => {
   try {
     const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${BRIDGE_PORT}`);
-    if (req.method === 'GET' && reqUrl.pathname === '/hiker/img') {
+    if (req.method === 'GET' && reqUrl.pathname === '/mkz/res') { return handleMkzResProxy(reqUrl, res); } if (req.method === 'GET' && reqUrl.pathname === '/hiker/img') {
       return handleHikerImageProxy(reqUrl, res);
     }
     if (req.method === 'GET' && reqUrl.pathname === '/health') {
@@ -1270,7 +1270,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && reqUrl.pathname === '/spider/invoke') {
       const payload = await readJsonBody(req);
-      const data = isHikerSource(payload.api)
+      const data = isMkzSource(payload.api) ? await invokeMkzSpider(payload, BRIDGE_PORT) : isHikerSource(payload.api)
         ? await invokeHikerSpider(payload, BRIDGE_PORT)
         : await invokeCatpawSpider(payload);
       return sendJson(res, 200, data);
