@@ -987,8 +987,11 @@ pub async fn import_subscription_bundle(
             .iter()
             .all(|s| s.source_type == "spider_js" || s.source_type == "spider_catvod");
     let all_hiker_sources = !bundle.sources.is_empty() && bundle.sources.iter().all(|s| s.api.to_ascii_lowercase().ends_with(".hiker"));
+    let all_mkz_sources = !bundle.sources.is_empty() && bundle.sources.iter().all(|s| s.api.to_ascii_lowercase().ends_with(".mkz"));
     let type_prefix = if all_hiker_sources {
         "[海阔] "
+    } else if all_mkz_sources {
+        "[M扩展] "
     } else if is_catvod_url || all_js_sources {
         "[猫影视] "
         } else if all_py_sources {
@@ -1160,6 +1163,29 @@ searchable: true,
 quick_search: true,
 base_url: None,
     group_name: Some("海阔规则".to_string()),
+}],
+spider_js_count: 1,
+..Default::default()
+});
+}
+"mkz" => {
+return Ok(ParsedBundle {
+sources: vec![SourceSite {
+id: stable_id("src", &path_str),
+name,
+api: path_str,
+enabled: true,
+avg_latency_ms: 800,
+failure_count: 0,
+last_ok_at: None,
+source_type: "spider_js".to_string(),
+ext: None,
+jar_url: None,
+jar_md5: None,
+searchable: true,
+quick_search: true,
+base_url: None,
+    group_name: Some("M扩展".to_string()),
 }],
 spider_js_count: 1,
 ..Default::default()
