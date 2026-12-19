@@ -1500,7 +1500,7 @@ if custom_name
             .map(|e| {
                 matches!(
                     e.to_ascii_lowercase().as_str(),
-                    "py" | "js" | "json" | "txt" | "m3u" | "m3u8" | "jar" | "hiker"
+                    "py" | "js" | "json" | "txt" | "m3u" | "m3u8" | "jar" | "hiker" | "mkz"
                 )
             })
             .unwrap_or(false);
