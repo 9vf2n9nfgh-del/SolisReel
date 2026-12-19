@@ -2347,14 +2347,22 @@ function doReq(urlStr, opt, redirectsLeft, cb) {
   const isHttps = u.protocol === 'https:';
   const lib = isHttps ? https : http;
   const rawHeaders = (opt && opt.headers && typeof opt.headers === 'object') ? opt.headers : {};
-  const headers = Object.assign({
-    'User-Agent': 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36',
-    'Accept-Encoding': 'gzip, deflate',
-  }, rawHeaders);
+  const headers = {};
+  const hasHdr = (name) => Object.keys(rawHeaders).some((k) => k.toLowerCase() === name);
+  if (!hasHdr('user-agent')) headers['User-Agent'] = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36';
+  if (!hasHdr('accept-encoding')) headers['Accept-Encoding'] = 'gzip, deflate';
+  Object.assign(headers, rawHeaders);
   const method = String((opt && opt.method) || 'GET').toUpperCase();
-  const timeout = Math.min(Math.max(Number((opt && opt.timeout) || 15000), 2000), 30000);
+  const timeout = Math.min(Math.max(Number((opt && opt.timeout) || 12000), 2000), 30000);
   const wantHex = Boolean(opt && opt.toHex);
-  const rawBinary = Boolean(opt && opt.rawBinary);
+  let bodyBuf = null;
+  if (method !== 'GET' && method !== 'HEAD') {
+    if (opt && opt.bodyBase64 != null) bodyBuf = Buffer.from(opt.bodyBase64, 'base64');
+    else if (opt && opt.body != null) bodyBuf = Buffer.from(typeof opt.body === 'string' ? opt.body : JSON.stringify(opt.body), 'utf8');
+    if (bodyBuf && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-length')) {
+      headers['Content-Length'] = String(bodyBuf.length);
+    }
+  }
   const req = lib.request(u, { method, headers, timeout, rejectUnauthorized: false }, (res) => {
     const code = res.statusCode || 0;
     if ([301, 302, 303, 307, 308].includes(code) && res.headers.location && redirectsLeft > 0) {
@@ -2370,7 +2378,7 @@ function doReq(urlStr, opt, redirectsLeft, cb) {
     res.on('data', (c) => chunks.push(c));
     res.on('end', () => {
       let buf = Buffer.concat(chunks);
-      if (!wantHex && !rawBinary) {
+      if (!wantHex) {
         const enc = String(res.headers['content-encoding'] || '').toLowerCase();
         try {
           if (enc.includes('gzip')) buf = zlib.gunzipSync(buf);
@@ -2383,10 +2391,8 @@ function doReq(urlStr, opt, redirectsLeft, cb) {
   });
   req.on('timeout', () => req.destroy(new Error('timeout')));
   req.on('error', (e) => cb({ ok: false, error: String(e) }));
-  if (opt && opt.bodyBase64 != null && method !== 'GET' && method !== 'HEAD') {
-    req.write(Buffer.from(opt.bodyBase64, 'base64'));
-  } else if (opt && opt.body != null && method !== 'GET' && method !== 'HEAD') {
-    req.write(typeof opt.body === 'string' ? opt.body : JSON.stringify(opt.body));
+  if (bodyBuf) {
+    req.write(bodyBuf);
   }
   req.end();
 }
@@ -2690,10 +2696,10 @@ function makeHikerJavaShims() {
     constructor(u) { this._url = String(u || ''); }
     openConnection() {
       const url = this._url;
-      let method = 'GET', timeout = 15000, headers = {}, outStream = null, resp = null;
+      let method = 'GET', timeout = 7000, headers = {}, outStream = null, resp = null;
       const exec = () => {
         if (resp) return resp;
-        const opt = { method, headers, timeout, rawBinary: true };
+        const opt = { method, headers, timeout: Math.min(Math.max(timeout, 3000), 8000), rawBinary: true };
         if (outStream && method !== 'GET' && method !== 'HEAD') {
           opt.bodyBase64 = toBuf(outStream.toByteArray()).toString('base64');
         }
@@ -2701,8 +2707,8 @@ function makeHikerJavaShims() {
         return resp;
       };
       return {
-        setConnectTimeout(ms) { timeout = Math.max(timeout, Number(ms) || 15000); },
-        setReadTimeout(ms) { timeout = Math.max(timeout, Number(ms) || 15000); },
+        setConnectTimeout(ms) { timeout = Math.min(Number(ms) || 7000, 8000); },
+        setReadTimeout(ms) { timeout = Math.min(Number(ms) || 7000, 8000); },
         setUseCaches() {}, setDoInput() {}, setDoOutput() {}, setFixedLengthStreamingMode() {}, setInstanceFollowRedirects() {},
         setRequestMethod(m) { method = String(m || 'GET').toUpperCase(); },
         setRequestProperty(k, v) { headers[String(k)] = String(v); },
@@ -2827,7 +2833,7 @@ function runHikerScript(scriptText, state, opts = {}) {
     Buffer,
     URL,
   });
-  const ret = vm.runInContext(jsCode, ctx, { timeout: 25000 });
+  const ret = vm.runInContext(jsCode, ctx, { timeout: 45000 });
   return { result: captured, ret, exports: dollar.exports };
 }
 
