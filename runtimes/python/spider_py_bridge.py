@@ -20,7 +20,10 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 DEFAULT_UA = "okhttp/3.15"
+_BRIDGE_PORT = 19803
 _SPIDER_CACHE = {}
+_SPIDER_BY_SITE_KEY = {}
+_LAST_SPIDER = None
 _SPIDER_LOCK = threading.Lock()
 _CACHE_DIR = os.path.join(tempfile.gettempdir(), "solisreel_py_spiders")
 
@@ -92,6 +95,13 @@ class BaseSpider:
 
     def localProxy(self, param):
         return [200, "video/MP2T", "", {}]
+
+    def getProxyUrl(self, local=True):
+        sk = getattr(self, "_solis_site_key", "")
+        base = f"http://127.0.0.1:{_BRIDGE_PORT}/proxy?do=py"
+        if sk:
+            base += "&siteKey=" + urllib.parse.quote(str(sk), safe="")
+        return base
 
     def fetch(self, url, headers=None, method="GET", data=None, timeout=15):
         req_headers = {"User-Agent": DEFAULT_UA}
@@ -448,10 +458,16 @@ def _resolve_spider_path(api):
 
 
 def _load_spider_instance(site_id, api, ext):
+    global _LAST_SPIDER
     cache_key = f"{site_id}::{api}"
+    site_key = str(site_id or "").strip() or os.path.basename(str(api or ""))
     with _SPIDER_LOCK:
         if cache_key in _SPIDER_CACHE:
-            return _SPIDER_CACHE[cache_key]
+            inst = _SPIDER_CACHE[cache_key]
+            _LAST_SPIDER = inst
+            if site_key:
+                _SPIDER_BY_SITE_KEY[site_key] = inst
+            return inst
     
         file_path = _resolve_spider_path(api)
         script_dir = os.path.dirname(os.path.abspath(file_path))
@@ -473,8 +489,12 @@ def _load_spider_instance(site_id, api, ext):
             raise RuntimeError(f"No Spider subclass found in {api}")
     
         inst = spider_cls()
+        inst._solis_site_key = site_key
         inst.init(ext or "")
         _SPIDER_CACHE[cache_key] = inst
+        if site_key:
+            _SPIDER_BY_SITE_KEY[site_key] = inst
+        _LAST_SPIDER = inst
         return inst
 
 
@@ -582,8 +602,65 @@ class BridgeHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _handle_local_proxy(self, parsed):
+        qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        params = {k: (v[0] if isinstance(v, list) and v else "") for k, v in qs.items()}
+        site_key = (params.get("siteKey") or params.get("site_key") or "").strip()
+        with _SPIDER_LOCK:
+            inst = _SPIDER_BY_SITE_KEY.get(site_key) if site_key else None
+            if inst is None:
+                inst = _LAST_SPIDER
+        if inst is None:
+            self._send_json(404, {"error": "No active Python spider for localProxy"})
+            return
+        try:
+            res = inst.localProxy(params)
+        except Exception as e:
+            self._send_json(500, {"error": f"localProxy failed: {type(e).__name__}: {e}"})
+            return
+
+        status = 200
+        ctype = "application/octet-stream"
+        data = b""
+        extra_headers = {}
+        if isinstance(res, (list, tuple)) and len(res) >= 3:
+            try:
+                status = int(res[0])
+            except Exception:
+                status = 200
+            if res[1]:
+                ctype = str(res[1])
+            raw_data = res[2]
+            if isinstance(raw_data, (bytes, bytearray)):
+                data = bytes(raw_data)
+            elif raw_data is not None:
+                data = str(raw_data).encode("utf-8")
+            if len(res) >= 4 and isinstance(res[3], dict):
+                extra_headers = res[3]
+        elif isinstance(res, (bytes, bytearray)):
+            data = bytes(res)
+        elif isinstance(res, str):
+            ctype = "text/plain; charset=utf-8"
+            data = res.encode("utf-8")
+
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        if ctype.lower().startswith("image/"):
+            self.send_header("Cache-Control", "public, max-age=3600")
+        for hk, hv in extra_headers.items():
+            lk = str(hk).lower()
+            if lk in ("content-length", "transfer-encoding", "connection", "content-type"):
+                continue
+            self.send_header(str(hk), str(hv))
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if data:
+            self.wfile.write(data)
+
     def do_GET(self):
-        if self.path == "/health":
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/health":
             self._send_json(
                 200,
                 {
@@ -592,6 +669,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     "version": sys.version.split()[0],
                 },
             )
+        elif parsed.path == "/proxy":
+            self._handle_local_proxy(parsed)
         else:
             self._send_json(404, {"error": "Not found"})
 
@@ -610,9 +689,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
 
 def main():
+    global _BRIDGE_PORT
     parser = argparse.ArgumentParser(description="Python TVBox Spider Bridge")
     parser.add_argument("--port", type=int, default=19803, help="Listen port")
     args = parser.parse_args()
+    _BRIDGE_PORT = args.port
     server = ThreadingHTTPServer(("127.0.0.1", args.port), BridgeHandler)
     try:
         server.serve_forever()
