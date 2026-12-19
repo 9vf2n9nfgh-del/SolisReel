@@ -78,6 +78,7 @@ jobs:
           Copy-Item "runtimes\jvm-bridge\enjarify_cli.py" "dist\SolisReel\runtimes\jvm\enjarify_cli.py" -Force
           Copy-Item "runtimes\jvm-bridge\enjarify\*" "dist\SolisReel\runtimes\jvm\enjarify\" -Recurse -Force
           Copy-Item "runtimes\js\spider-js-bridge.mjs" "dist\SolisReel\runtimes\js\"
+          Copy-Item "runtimes\js\mkz-runtime.cjs" "dist\SolisReel\runtimes\js\"
           Copy-Item "runtimes\python\spider_py_bridge.py" "dist\SolisReel\runtimes\python\"
           New-Item -ItemType Directory -Force -Path "dist\SolisReel\runtimes\jvm\libs" | Out-Null
           $mavenJars = @(
