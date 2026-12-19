@@ -2377,6 +2377,8 @@ async function openVodDetail(sourceId, vodId, fallbackItem = null, opts = {}) {
       creditsEl.classList.add('hidden');
       creditsEl.innerHTML = '';
     }
+    state.detail = null;
+    if ($('btn-detail-play')) $('btn-detail-play').textContent = '▶ 立即播放';
     $('detail-desc').textContent = '正在加载详情与播放线路...';
     $('detail-route-tabs').innerHTML = '';
     $('detail-episode-grid').innerHTML = '<div class="empty-state">正在加载播放线路...</div>';
@@ -2614,6 +2616,7 @@ if (!epEl.dataset.delegated) { epEl.dataset.delegated = '1'; epEl.addEventListen
 
   if (!epEl.dataset.marqueeBound) { epEl.dataset.marqueeBound = '1'; epEl.addEventListener('mouseover', (e) => { const btn = e.target.closest('.ep-btn'); if (!btn || !epEl.contains(btn) || (e.relatedTarget && btn.contains(e.relatedTarget))) return; const label = btn.querySelector('.episode-label'); if (!label) return; const style = getComputedStyle(btn); const visibleWidth = btn.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0); const overflow = label.scrollWidth - visibleWidth; if (overflow > 2) { const dist = Math.ceil(overflow); const dur = Math.min(10, Math.max(2.4, dist / 42)); btn.style.setProperty('--marquee-dist', `-${dist}px`); btn.style.setProperty('--marquee-dur', `${dur.toFixed(2)}s`); btn.classList.add('is-marquee'); } else { btn.classList.remove('is-marquee'); } }); epEl.addEventListener('mouseout', (e) => { const btn = e.target.closest('.ep-btn'); if (!btn || !epEl.contains(btn) || (e.relatedTarget && btn.contains(e.relatedTarget))) return; btn.classList.remove('is-marquee'); }); }
   if( !detail?.routes?.length) {
+    if ($('btn-detail-play')) $('btn-detail-play').textContent = '▶ 立即播放';
     toolsEl?.classList.add('hidden');
     const title = (detail?.vod_name || '').trim();
     epEl.innerHTML = '<div class="empty-state">暂无可播放线路</div>';
@@ -2667,8 +2670,8 @@ const renderEpisodeArea = () => { epEl.innerHTML = ''; epEl._renderToken = (epEl
     return;
   }
 
-  const detailKey = `${detail.source_id}:${detail.vod_id}`;
-  const savedHist = (state.history || []).find((h) => h.key === detailKey);
+  const detailKey = (detail.source_id && detail.vod_id) ? `${detail.source_id}:${detail.vod_id}` : '';
+  const savedHist = detailKey ? (state.history || []).find((h) => h.key === detailKey) : null;
   const playBtn = $('btn-detail-play');
   if (playBtn) {
     if (savedHist && Number(savedHist.position_secs || 0) > 3) {
@@ -3445,7 +3448,7 @@ function bindEvents() {
   $('btn-detail-play').addEventListener('click', () => {
     const d = state.detail;
     if (!d?.routes?.length) return;
-    const savedHist = (state.history || []).find((h) => h.key === `${d.source_id}:${d.vod_id}`);
+    const savedHist = (d.source_id && d.vod_id) ? (state.history || []).find((h) => h.key === `${d.source_id}:${d.vod_id}`) : null;
     if (savedHist) {
       let rIdx = state.detailRouteIdx;
       if (savedHist.route_name) {
