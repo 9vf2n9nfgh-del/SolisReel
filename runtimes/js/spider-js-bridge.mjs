@@ -3065,6 +3065,539 @@ function handleHikerImageProxy(reqUrl, res) {
 }
 // ==================== End HikerView Runtime ====================
 
+// ==================== Extra Ecosystems (Stremio / Kazumi / uzVideo) ====================
+const EXTRA_CACHE = new Map();
+const EXTRA_ENV = new Map();
+
+function isExtraEcosystemSource(api) {
+  const s = String(api || '').trim().toLowerCase();
+  return s.startsWith('stremio://') || s.startsWith('kazumi://') || s.startsWith('uzvideo://');
+}
+
+function extraHttpGet(urlStr, headers = {}, method = 'GET', body = undefined) {
+  const opt = {
+    method,
+    headers: Object.assign({ 'User-Agent': HIKER_MOBILE_UA }, headers || {}),
+    timeout: 12000,
+  };
+  if (body !== undefined && body !== null) opt.body = body;
+  const r = hikerFetchSyncRaw(urlStr, opt);
+  return {
+    ok: !!(r && r.ok && r.status >= 200 && r.status < 400),
+    status: r ? r.status : 0,
+    headers: (r && r.headers) || {},
+    body: r && r.bodyBuf ? r.bodyBuf.toString('utf8') : '',
+  };
+}
+
+function resolveAbsUrl(href, base) {
+  const s = String(href || '').trim();
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  if (s.startsWith('//')) return 'https:' + s;
+  try { return new URL(s, base).toString(); } catch (_) { return s; }
+}
+
+// ---------- 1. Stremio Addon Runtime ----------
+function stremioBaseFromManifest(manifestUrl) {
+  return String(manifestUrl || '').replace(/\/manifest\.json(\?.*)?$/i, '').replace(/\/+$/, '');
+}
+
+async function invokeStremioSpider(action, manifestUrl, params) {
+  const base = stremioBaseFromManifest(manifestUrl);
+  let manifest = EXTRA_CACHE.get('stremio:' + manifestUrl);
+  if (!manifest) {
+    const r = extraHttpGet(manifestUrl);
+    manifest = JSON.parse(r.body || '{}');
+    EXTRA_CACHE.set('stremio:' + manifestUrl, manifest);
+  }
+  const catalogs = Array.isArray(manifest.catalogs) ? manifest.catalogs : [];
+  const mapMeta = (m, fallbackType) => {
+    const t = m.type || fallbackType || 'movie';
+    return {
+      vod_id: `${t}::${m.id}`,
+      vod_name: String(m.name || m.id || ''),
+      vod_pic: String(m.poster || m.background || ''),
+      vod_remarks: String(m.releaseInfo || (m.imdbRating ? `IMDb ${m.imdbRating}` : '') || ''),
+    };
+  };
+
+  if (action === 'home') {
+    const classes = catalogs.map((c) => ({
+      type_id: `${c.type || 'movie'}::${c.id}`,
+      type_name: String(c.name || c.id || c.type || 'Catalog'),
+    }));
+    let list = [];
+    if (catalogs.length > 0) {
+      const c0 = catalogs[0];
+      try {
+        const r = extraHttpGet(`${base}/catalog/${encodeURIComponent(c0.type)}/${encodeURIComponent(c0.id)}.json`);
+        const j = JSON.parse(r.body || '{}');
+        list = (j.metas || []).slice(0, 40).map((m) => mapMeta(m, c0.type));
+      } catch (_) {}
+    }
+    return { class: classes, list };
+  }
+
+  if (action === 'category') {
+    const tid = String(params.tid || params.t || '');
+    const pg = Math.max(1, Number(params.pg || params.page || 1) || 1);
+    const [type, cid] = tid.includes('::') ? tid.split('::') : ['movie', tid];
+    const skip = (pg - 1) * 20;
+    const url = skip > 0
+      ? `${base}/catalog/${encodeURIComponent(type)}/${encodeURIComponent(cid)}/skip=${skip}.json`
+      : `${base}/catalog/${encodeURIComponent(type)}/${encodeURIComponent(cid)}.json`;
+    const r = extraHttpGet(url);
+    const j = JSON.parse(r.body || '{}');
+    const list = (j.metas || []).map((m) => mapMeta(m, type));
+    return { page: pg, pagecount: list.length >= 20 ? pg + 1 : pg, list };
+  }
+
+  if (action === 'search') {
+    const wd = String(params.wd || params.key || '').trim();
+    if (!wd) return { list: [] };
+    const list = [];
+    const searchable = catalogs.filter((c) =>
+      Array.isArray(c.extra) ? c.extra.some((e) => e && e.name === 'search') : Array.isArray(c.extraSupported) && c.extraSupported.includes('search')
+    );
+    for (const c of (searchable.length ? searchable : catalogs).slice(0, 3)) {
+      try {
+        const r = extraHttpGet(`${base}/catalog/${encodeURIComponent(c.type)}/${encodeURIComponent(c.id)}/search=${encodeURIComponent(wd)}.json`);
+        const j = JSON.parse(r.body || '{}');
+        for (const m of (j.metas || []).slice(0, 20)) list.push(mapMeta(m, c.type));
+      } catch (_) {}
+    }
+    return { list };
+  }
+
+  if (action === 'detail') {
+    const rawId = Array.isArray(params.ids) ? params.ids[0] : (params.ids || params.id || params.vod_id || '');
+    const [type, id] = String(rawId).includes('::') ? String(rawId).split('::') : ['movie', String(rawId)];
+    let meta = {};
+    try {
+      const r = extraHttpGet(`${base}/meta/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`);
+      meta = (JSON.parse(r.body || '{}')).meta || {};
+    } catch (_) {}
+    let playFroms = [];
+    let playUrls = [];
+    if (Array.isArray(meta.videos) && meta.videos.length > 0) {
+      const bySeason = new Map();
+      for (const v of meta.videos) {
+        const sn = v.season != null ? `第${v.season}季` : '正片';
+        if (!bySeason.has(sn)) bySeason.set(sn, []);
+        const epTitle = v.episode != null ? `第${v.episode}集 ${v.title || v.name || ''}`.trim() : String(v.title || v.name || v.id);
+        bySeason.get(sn).push(`${epTitle}$stremio_play://${base}|${type}|${v.id}`);
+      }
+      for (const [sn, eps] of bySeason.entries()) {
+        playFroms.push(sn);
+        playUrls.push(eps.join('#'));
+      }
+    } else {
+      let streams = [];
+      try {
+        const sr = extraHttpGet(`${base}/stream/${encodeURIComponent(type)}/${encodeURIComponent(id)}.json`);
+        streams = (JSON.parse(sr.body || '{}')).streams || [];
+      } catch (_) {}
+      const httpStreams = streams.filter((s) => s && typeof s.url === 'string' && /^https?:\/\//i.test(s.url));
+      if (httpStreams.length > 0) {
+        playFroms.push('Stremio直链');
+        playUrls.push(httpStreams.map((s, idx) => `${String(s.name || s.title || `线路${idx + 1}`).replace(/[\r\n$#]+/g, ' ')}$${s.url}`).join('#'));
+      } else {
+        playFroms.push('Stremio');
+        playUrls.push(`播放$stremio_play://${base}|${type}|${id}`);
+      }
+    }
+    return {
+      list: [{
+        vod_id: `${type}::${id}`,
+        vod_name: String(meta.name || id),
+        vod_pic: String(meta.poster || meta.background || ''),
+        vod_year: String(meta.releaseInfo || meta.year || ''),
+        vod_content: String(meta.description || ''),
+        vod_actor: Array.isArray(meta.cast) ? meta.cast.join(', ') : '',
+        vod_director: Array.isArray(meta.director) ? meta.director.join(', ') : '',
+        vod_play_from: playFroms.join('$$$'),
+        vod_play_url: playUrls.join('$$$'),
+      }],
+    };
+  }
+
+  if (action === 'play') {
+    const id = String(params.id || params.url || '');
+    if (/^https?:\/\//i.test(id)) return { parse: 0, jx: 0, url: id };
+    if (id.startsWith('stremio_play://')) {
+      const [sBase, type, vid] = id.slice('stremio_play://'.length).split('|');
+      const sr = extraHttpGet(`${sBase}/stream/${encodeURIComponent(type)}/${encodeURIComponent(vid)}.json`);
+      const streams = (JSON.parse(sr.body || '{}')).streams || [];
+      const pick = streams.find((s) => s && typeof s.url === 'string' && /^https?:\/\//i.test(s.url));
+      if (pick) {
+        const hdr = pick.behaviorHints && pick.behaviorHints.proxyHeaders && pick.behaviorHints.proxyHeaders.request;
+        return Object.assign({ parse: 0, jx: 0, url: pick.url }, hdr ? { header: hdr } : {});
+      }
+      const extPick = streams.find((s) => s && s.externalUrl);
+      if (extPick) return { parse: 1, jx: 0, url: extPick.externalUrl };
+    }
+    return { parse: 0, jx: 0, url: '' };
+  }
+  return {};
+}
+
+// ---------- 2. Kazumi Rule Runtime (Lightweight DOM + XPath) ----------
+const VOID_HTML_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+
+function parseMiniDom(html) {
+  const root = { tag: '#root', attrs: {}, children: [], text: '' };
+  const stack = [root];
+  const s = String(html || '').replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+  const re = /<\/([a-zA-Z0-9:-]+)\s*>|<([a-zA-Z0-9:-]+)([^>]*?)(\/?)>|([^<]+)/g;
+  let m;
+  while ((m = re.exec(s))) {
+    if (m[1]) {
+      const closeTag = m[1].toLowerCase();
+      for (let i = stack.length - 1; i >= 1; i--) {
+        if (stack[i].tag === closeTag) { stack.length = i; break; }
+      }
+    } else if (m[2]) {
+      const tag = m[2].toLowerCase();
+      const attrs = {};
+      const attrStr = m[3] || '';
+      const are = /([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+      let am;
+      while ((am = are.exec(attrStr))) {
+        attrs[am[1].toLowerCase()] = am[2] ?? am[3] ?? am[4] ?? '';
+      }
+      const node = { tag, attrs, children: [], text: '' };
+      stack[stack.length - 1].children.push(node);
+      if (!m[4] && !VOID_HTML_TAGS.has(tag)) stack.push(node);
+    } else if (m[5]) {
+      const t = m[5].replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"');
+      if (t.trim()) stack[stack.length - 1].children.push({ tag: '#text', attrs: {}, children: [], text: t });
+    }
+  }
+  return root;
+}
+
+function domInnerText(node) {
+  if (!node) return '';
+  if (node.tag === '#text') return node.text;
+  return (node.children || []).map(domInnerText).join('').replace(/\s+/g, ' ').trim();
+}
+
+function evalMiniXPath(rootNode, expr) {
+  const raw = String(expr || '').trim();
+  if (!raw || !rootNode) return [];
+  const steps = [];
+  let i = 0;
+  while (i < raw.length) {
+    let deep = false;
+    if (raw.startsWith('//', i)) { deep = true; i += 2; }
+    else if (raw[i] === '/') { i += 1; }
+    else if (raw.startsWith('./', i)) { i += 2; }
+    let j = i;
+    let inBr = 0;
+    while (j < raw.length) {
+      if (raw[j] === '[') inBr++;
+      else if (raw[j] === ']') inBr = Math.max(0, inBr - 1);
+      else if (raw[j] === '/' && inBr === 0) break;
+      j++;
+    }
+    const seg = raw.slice(i, j).trim();
+    if (seg) steps.push({ deep, seg });
+    i = j;
+  }
+
+  let nodes = [rootNode];
+  for (const { deep, seg } of steps) {
+    if (seg === 'text()') {
+      return nodes.map((n) => domInnerText(n)).filter(Boolean);
+    }
+    if (seg.startsWith('@')) {
+      const ak = seg.slice(1).toLowerCase();
+      return nodes.map((n) => (n.attrs && n.attrs[ak]) || '').filter(Boolean);
+    }
+    const pm = seg.match(/^([a-zA-Z0-9_*-]+)(.*)$/);
+    if (!pm) continue;
+    const targetTag = pm[1].toLowerCase();
+    const preds = [];
+    const pre = /\[([^\]]+)\]/g;
+    let prm;
+    while ((prm = pre.exec(pm[2] || ''))) preds.push(prm[1].trim());
+
+    const next = [];
+    const matchTag = (n) => n.tag !== '#text' && (targetTag === '*' || n.tag === targetTag);
+    const matchPreds = (candList) => {
+      let arr = candList;
+      for (const p of preds) {
+        if (/^\d+$/.test(p)) {
+          const idx = Number(p) - 1;
+          arr = idx >= 0 && idx < arr.length ? [arr[idx]] : [];
+        } else {
+          const eqM = p.match(/^@([a-zA-Z0-9_:-]+)\s*=\s*['"]([^'"]*)['"]$/);
+          const cntM = p.match(/^contains\(\s*@([a-zA-Z0-9_:-]+)\s*,\s*['"]([^'"]*)['"]\s*\)$/);
+          if (eqM) arr = arr.filter((n) => String((n.attrs && n.attrs[eqM[1].toLowerCase()]) || '') === eqM[2]);
+          else if (cntM) arr = arr.filter((n) => String((n.attrs && n.attrs[cntM[1].toLowerCase()]) || '').includes(cntM[2]));
+        }
+      }
+      return arr;
+    };
+
+    for (const cur of nodes) {
+      if (!deep) {
+        const direct = (cur.children || []).filter(matchTag);
+        next.push(...matchPreds(direct));
+      } else {
+        const walk = (x) => {
+          const direct = (x.children || []).filter(matchTag);
+          if (direct.length) next.push(...matchPreds(direct));
+          for (const ch of (x.children || [])) {
+            if (ch.tag !== '#text') walk(ch);
+          }
+        };
+        walk(cur);
+      }
+    }
+    nodes = next;
+    if (nodes.length === 0) break;
+  }
+  return nodes;
+}
+
+async function invokeKazumiSpider(action, ruleUrl, params) {
+  let rule = EXTRA_CACHE.get('kazumi:' + ruleUrl);
+  if (!rule) {
+    const r = extraHttpGet(ruleUrl);
+    rule = JSON.parse(r.body || '{}');
+    EXTRA_CACHE.set('kazumi:' + ruleUrl, rule);
+  }
+  const baseURL = String(rule.baseURL || '');
+  const uaHdr = rule.userAgent ? { 'User-Agent': rule.userAgent } : {};
+
+  if (action === 'home' || action === 'category') {
+    const list = [];
+    if (baseURL) {
+      try {
+        const r = extraHttpGet(baseURL, uaHdr);
+        const dom = parseMiniDom(r.body);
+        const links = evalMiniXPath(dom, '//a');
+        const seen = new Set();
+        for (const a of links) {
+          const href = resolveAbsUrl(a.attrs && a.attrs.href, baseURL);
+          const imgs = evalMiniXPath(a, '//img');
+          const img = imgs[0] ? resolveAbsUrl(imgs[0].attrs['data-original'] || imgs[0].attrs['data-src'] || imgs[0].attrs.src, baseURL) : '';
+          const title = (a.attrs && a.attrs.title) || (imgs[0] && imgs[0].attrs && imgs[0].attrs.alt) || domInnerText(a);
+          if (href && img && title && title.length >= 2 && !seen.has(href)) {
+            seen.add(href);
+            list.push({ vod_id: href, vod_name: title.slice(0, 60), vod_pic: img, vod_remarks: rule.name || 'Kazumi' });
+            if (list.length >= 30) break;
+          }
+        }
+      } catch (_) {}
+    }
+    return { class: [{ type_id: 'home', type_name: rule.name || '番剧' }], list };
+  }
+
+  if (action === 'search') {
+    const wd = String(params.wd || params.key || '').trim();
+    if (!wd || !rule.searchURL) return { list: [] };
+    const sUrl = String(rule.searchURL).replace('@keyword', encodeURIComponent(wd));
+    const r = extraHttpGet(sUrl, Object.assign({ Referer: baseURL }, uaHdr));
+    const dom = parseMiniDom(r.body);
+    const items = evalMiniXPath(dom, rule.searchList);
+    const list = [];
+    for (const node of items) {
+      const nameRes = evalMiniXPath(node, rule.searchName);
+      const linkRes = evalMiniXPath(node, rule.searchResult);
+      const name = typeof nameRes[0] === 'string' ? nameRes[0] : domInnerText(nameRes[0]);
+      const hrefNode = linkRes[0];
+      const href = resolveAbsUrl(typeof hrefNode === 'string' ? hrefNode : (hrefNode && hrefNode.attrs && hrefNode.attrs.href), baseURL);
+      const imgs = evalMiniXPath(node, '//img');
+      const pic = imgs[0] ? resolveAbsUrl(imgs[0].attrs['data-original'] || imgs[0].attrs['data-src'] || imgs[0].attrs.src, baseURL) : '';
+      if (name && href) list.push({ vod_id: href, vod_name: name.trim(), vod_pic: pic, vod_remarks: rule.name || '' });
+    }
+    return { list };
+  }
+
+  if (action === 'detail') {
+    const rawId = Array.isArray(params.ids) ? params.ids[0] : (params.ids || params.id || params.vod_id || '');
+    const dUrl = resolveAbsUrl(rawId, baseURL);
+    const r = extraHttpGet(dUrl, Object.assign({ Referer: baseURL }, uaHdr));
+    const dom = parseMiniDom(r.body);
+    const roads = evalMiniXPath(dom, rule.chapterRoads);
+    const playFroms = [];
+    const playUrls = [];
+    for (let idx = 0; idx < roads.length; idx++) {
+      const eps = evalMiniXPath(roads[idx], rule.chapterResult);
+      const epList = [];
+      for (const ep of eps) {
+        const epName = domInnerText(ep) || `第${epList.length + 1}集`;
+        const epHref = resolveAbsUrl(ep.attrs && ep.attrs.href, dUrl);
+        if (epHref) epList.push(`${epName.replace(/[\r\n$#]+/g, ' ')}$${epHref}`);
+      }
+      if (epList.length > 0) {
+        playFroms.push(`线路${idx + 1}`);
+        playUrls.push(epList.join('#'));
+      }
+    }
+    const h1 = evalMiniXPath(dom, '//h1')[0];
+    return {
+      list: [{
+        vod_id: dUrl,
+        vod_name: domInnerText(h1) || rule.name || '番剧',
+        vod_pic: '',
+        vod_play_from: playFroms.join('$$$'),
+        vod_play_url: playUrls.join('$$$'),
+      }],
+    };
+  }
+
+  if (action === 'play') {
+    const epUrl = resolveAbsUrl(params.id || params.url || '', baseURL);
+    if (/\.(m3u8|mp4)(\?|$)/i.test(epUrl)) return { parse: 0, jx: 0, url: epUrl };
+    try {
+      const r = extraHttpGet(epUrl, Object.assign({ Referer: baseURL }, uaHdr));
+      const mPlayer = r.body.match(/player_aaaa\s*=\s*(\{[\s\S]*?\})\s*<\/script>/i);
+      if (mPlayer) {
+        const pj = JSON.parse(mPlayer[1]);
+        if (pj.url && /^https?:\/\/.*\.(m3u8|mp4)/i.test(pj.url)) {
+          return { parse: 0, jx: 0, url: pj.url, header: { Referer: epUrl, 'User-Agent': rule.userAgent || HIKER_MOBILE_UA } };
+        }
+      }
+      const mDirect = r.body.match(/https?:\/\/[^"'\\\s<>]+\.m3u8(?:\?[^"'\\\s<>]*)?/i);
+      if (mDirect) return { parse: 0, jx: 0, url: mDirect[0], header: { Referer: epUrl, 'User-Agent': rule.userAgent || HIKER_MOBILE_UA } };
+    } catch (_) {}
+    return { parse: 1, jx: 0, url: epUrl, header: { Referer: baseURL, 'User-Agent': rule.userAgent || HIKER_MOBILE_UA } };
+  }
+  return {};
+}
+
+// ---------- 3. uzVideo JS Extension Runtime ----------
+function loadUzVideoModule(jsUrl, extWebSite) {
+  const key = 'uz:' + jsUrl + '::' + String(extWebSite || '');
+  if (EXTRA_CACHE.has(key)) return EXTRA_CACHE.get(key);
+  const r = extraHttpGet(jsUrl);
+  let code = String(r.body || '')
+    .replace(/\/\/\s*ignore[\s\S]*?\/\/\s*ignore/gi, '')
+    .replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '')
+    .replace(/^\s*export\s+(async\s+)?function\s+/gm, '$1function ')
+    .replace(/^\s*export\s+(const|let|var)\s+/gm, '$1 ');
+
+  class VideoClass { constructor() { this.type_id = ''; this.type_name = ''; this.hasSubclass = false; } }
+  class VideoSubclass { constructor() { this.id = ''; this.name = ''; } }
+  class VideoDetail { constructor() { this.vod_id = ''; this.vod_name = ''; this.vod_pic = ''; this.vod_remarks = ''; this.vod_year = ''; this.vod_area = ''; this.vod_content = ''; this.vod_actor = ''; this.vod_director = ''; this.vod_play_from = ''; this.vod_play_url = ''; this.panUrls = []; } }
+  class RepVideoClassList { constructor() { this.data = []; this.error = ''; } }
+  class RepVideoSubclassList { constructor() { this.data = {}; this.error = ''; } }
+  class RepVideoList { constructor() { this.data = []; this.error = ''; } }
+  class RepVideoDetail { constructor() { this.data = null; this.error = ''; } }
+  class RepVideoPlayUrl { constructor() { this.data = ''; this.headers = {}; this.error = ''; } }
+  class UZArgs { constructor(o = {}) { Object.assign(this, o); } }
+
+  const uzReq = async (u, options = {}) => {
+    const method = (options && options.method) || 'GET';
+    const hdrs = (options && options.headers) || {};
+    const body = options && options.data !== undefined ? (typeof options.data === 'string' ? options.data : JSON.stringify(options.data)) : undefined;
+    const res = extraHttpGet(u, hdrs, method, body);
+    let data = res.body;
+    if (options && options.responseType === 'json') {
+      try { data = JSON.parse(res.body); } catch (_) {}
+    }
+    return { code: res.status, headers: res.headers, data, error: res.ok ? '' : `HTTP ${res.status}` };
+  };
+
+  const sandbox = {
+    console, URL, URLSearchParams, Buffer, setTimeout, clearTimeout,
+    encodeURIComponent, decodeURIComponent, encodeURI, decodeURI, JSON, Math, Date, RegExp, Map, Set, Promise,
+    VideoClass, VideoSubclass, VideoDetail, RepVideoClassList, RepVideoSubclassList, RepVideoList, RepVideoDetail, RepVideoPlayUrl, UZArgs,
+    ReqResponseType: { json: 'json', plain: 'plain', bytes: 'bytes' },
+    ReqAddressType: { ipv4: 'ipv4', ipv6: 'ipv6', any: 'any' },
+    req: uzReq,
+    getEnv: async (tag, k) => EXTRA_ENV.get(`${tag}:${k}`) || '',
+    setEnv: async (tag, k, v) => { EXTRA_ENV.set(`${tag}:${k}`, String(v ?? '')); },
+    toast: () => {},
+    goToVerify: async () => '',
+    openWebToBindEnv: async () => '',
+    formatBackData: (d) => (typeof d === 'string' ? d : JSON.stringify(d)),
+    UZUtils: { debugLog: () => {}, getHostFromURL: (u) => { try { return new URL(u).origin; } catch (_) { return ''; } } },
+    kIsDesktop: false, kIsAndroid: true, kIsIOS: false, kIsWindows: false, kIsMacOS: false, kIsTV: false, kLocale: 'zh_CN', kAppVersion: '1.6.60',
+    JSONbig: JSON,
+    Crypto: typeof CryptoJS !== 'undefined' ? CryptoJS : {},
+    Encrypt: {},
+    cheerio: { load: (html) => {
+      const dom = parseMiniDom(html);
+      const wrap = (arr) => ({
+        length: arr.length,
+        text: () => arr.map(domInnerText).join(''),
+        attr: (k) => (arr[0] && arr[0].attrs && arr[0].attrs[String(k).toLowerCase()]) || '',
+        each: (fn) => arr.forEach((el, idx) => fn(idx, el)),
+        find: (sel) => wrap(arr.flatMap((el) => evalMiniXPath(el, '//' + sel.replace(/^\./, '*[@class="').replace(/^#/, '*[@id="').replace(/([a-z0-9_-]+)\.([a-z0-9_-]+)/i, '$1[contains(@class,"$2")]')))),
+      });
+      return (sel) => typeof sel === 'object' ? wrap([sel]) : wrap(evalMiniXPath(dom, '//' + String(sel || '*')));
+    }},
+  };
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(code + '\n;this.__uzExports = { appConfig: typeof appConfig !== "undefined" ? appConfig : null, getClassList: typeof getClassList === "function" ? getClassList : null, getVideoList: typeof getVideoList === "function" ? getVideoList : null, getVideoDetail: typeof getVideoDetail === "function" ? getVideoDetail : null, getVideoPlayUrl: typeof getVideoPlayUrl === "function" ? getVideoPlayUrl : null, searchVideo: typeof searchVideo === "function" ? searchVideo : null };', ctx, { timeout: 15000 });
+  const exp = ctx.__uzExports || {};
+  if (exp.appConfig && extWebSite) {
+    try { exp.appConfig.webSite = extWebSite; } catch (_) {}
+  }
+  EXTRA_CACHE.set(key, exp);
+  return exp;
+}
+
+async function invokeUzVideoSpider(action, jsUrl, ext, params) {
+  const mod = loadUzVideoModule(jsUrl, ext);
+  const parseRet = (r) => (typeof r === 'string' ? JSON.parse(r) : (r || {}));
+
+  if (action === 'home') {
+    const cls = mod.getClassList ? parseRet(await mod.getClassList({})) : {};
+    const classes = (cls.data || []).map((c) => ({ type_id: String(c.type_id || ''), type_name: String(c.type_name || '') }));
+    let list = [];
+    if (classes.length > 0 && mod.getVideoList) {
+      try {
+        const vl = parseRet(await mod.getVideoList({ url: classes[0].type_id, page: 1 }));
+        list = vl.data || [];
+      } catch (_) {}
+    }
+    return { class: classes, list };
+  }
+  if (action === 'category') {
+    const tid = String(params.tid || params.t || '');
+    const pg = Math.max(1, Number(params.pg || params.page || 1) || 1);
+    const vl = mod.getVideoList ? parseRet(await mod.getVideoList({ url: tid, page: pg })) : {};
+    return { page: pg, list: vl.data || [] };
+  }
+  if (action === 'search') {
+    const wd = String(params.wd || params.key || '').trim();
+    const pg = Math.max(1, Number(params.pg || params.page || 1) || 1);
+    const sl = mod.searchVideo ? parseRet(await mod.searchVideo({ searchWord: wd, page: pg })) : {};
+    return { page: pg, list: sl.data || [] };
+  }
+  if (action === 'detail') {
+    const rawId = Array.isArray(params.ids) ? params.ids[0] : (params.ids || params.id || params.vod_id || '');
+    const dt = mod.getVideoDetail ? parseRet(await mod.getVideoDetail({ url: String(rawId) })) : {};
+    const d = dt.data;
+    return { list: d ? (Array.isArray(d) ? d : [d]) : [] };
+  }
+  if (action === 'play') {
+    const rawId = String(params.id || params.url || '');
+    const pl = mod.getVideoPlayUrl ? parseRet(await mod.getVideoPlayUrl({ url: rawId, flag: String(params.flag || '') })) : {};
+    return Object.assign({ parse: 0, jx: 0, url: String(pl.data || '') }, pl.headers && Object.keys(pl.headers).length ? { header: pl.headers } : {});
+  }
+  return {};
+}
+
+async function invokeExtraEcosystemSpider(payload) {
+  const api = String(payload.api || '').trim();
+  const action = String(payload.action || 'home').trim();
+  const params = payload.params || {};
+  const lower = api.toLowerCase();
+  if (lower.startsWith('stremio://')) return invokeStremioSpider(action, api.slice('stremio://'.length), params);
+  if (lower.startsWith('kazumi://')) return invokeKazumiSpider(action, api.slice('kazumi://'.length), params);
+  if (lower.startsWith('uzvideo://')) return invokeUzVideoSpider(action, api.slice('uzvideo://'.length), payload.ext || '', params);
+  return {};
+}
+// ==================== End Extra Ecosystems ====================
+
+
 
 const server = http.createServer(async (req, res) => {
   const url = (req.url || '').split('?')[0];
@@ -3092,6 +3625,10 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && url === '/spider/invoke') {
     try {
       const { action, site_id, source_type, api, ext, base_url, jar_url, params, drive_cookies } = await readJson(req);
+      if (isExtraEcosystemSource(api)) {
+        const out = await invokeExtraEcosystemSpider({ action, api, ext, params });
+        return sendJson(res, 200, out);
+      }
       if (isHikerSource(api)) {
         const out = await invokeHikerSpider({ action, api, ext, params }, port);
         return sendJson(res, 200, out);
