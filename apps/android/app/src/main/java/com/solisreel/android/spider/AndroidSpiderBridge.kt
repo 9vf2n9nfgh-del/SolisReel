@@ -251,7 +251,7 @@ class AndroidSpiderBridge(private val context: Context) {
                      JSONObject(pyResult)
                      return pyResult
                  }
-                 if (apiLower.endsWith(".hiker") || apiLower.contains("home_rule_v2") || apiLower.endsWith(".mkz")) {
+                 if (apiLower.endsWith(".hiker") || apiLower.contains("home_rule_v2")) {
                      return forwardToNodeBridge(bodyText)
                  }
                  if (sourceType == "spider_js" || apiLower.endsWith(".js")) return jsBridge.invoke(bodyText)
