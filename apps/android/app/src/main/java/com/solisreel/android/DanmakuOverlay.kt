@@ -1,30 +1,29 @@
 package com.solisreel.android
 
 import android.content.Context
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.net.Uri
 import android.provider.OpenableColumns
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlin.math.abs
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -760,6 +759,42 @@ object LocalSubtitleHelper {
     }
 }
 
+private class ActiveDanmaku(
+    val text: String,
+    val colorInt: Int,
+    val lane: Int,
+    val startTimeMs: Double,
+    val widthPx: Float,
+    val speedPxPerMs: Float,
+    val endTimeMs: Double
+)
+
+private class DanmakuEngineState {
+    var clockMs: Double = 0.0
+    var initialized: Boolean = false
+    var nextIndex: Int = 0
+    var lastContainerWidthPx: Float = 0f
+    var lastLaneCount: Int = 0
+    val activeItems: MutableList<ActiveDanmaku> = ArrayList(32)
+    var lastInLane: Array<ActiveDanmaku?> = arrayOfNulls(10)
+
+    fun reset(newClockMs: Double, sortedItems: List<DanmakuItem>) {
+        clockMs = newClockMs
+        initialized = true
+        activeItems.clear()
+        lastInLane.fill(null)
+        // Binary search to first item with timeMs >= newClockMs - 300
+        val target = (newClockMs - 300.0).toLong()
+        var lo = 0
+        var hi = sortedItems.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (sortedItems[mid].timeMs < target) lo = mid + 1 else hi = mid
+        }
+        nextIndex = lo
+    }
+}
+
 @Composable
 fun PlayerDanmakuLayer(
     items: List<DanmakuItem>,
@@ -768,76 +803,179 @@ fun PlayerDanmakuLayer(
     isPlaying: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    var renderPosMs by remember { mutableStateOf(positionMs) }
+    if (!enabled || items.isEmpty()) return
 
-    LaunchedEffect(positionMs, isPlaying, enabled, items) {
-        renderPosMs = positionMs
-        if (!isPlaying || !enabled || items.isEmpty()) return@LaunchedEffect
-        val startWallMs = System.currentTimeMillis()
-        val basePosMs = positionMs
+    val sortedItems = remember(items) {
+        items.asSequence()
+            .filter { it.text.isNotBlank() }
+            .sortedBy { it.timeMs }
+            .toList()
+    }
+    if (sortedItems.isEmpty()) return
+
+    val density = LocalDensity.current
+    val textSizePx = with(density) { 16.sp.toPx() }
+    val strokeWidthPx = with(density) { 2.2.dp.toPx() }
+    val topMarginPx = with(density) { 10.dp.toPx() }
+    val laneHeightPx = textSizePx * 1.48f
+    val minGapPx = with(density) { 44.dp.toPx() }
+
+    val fillPaint = remember(textSizePx) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = textSizePx
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            style = Paint.Style.FILL
+            isSubpixelText = true
+        }
+    }
+    val strokePaint = remember(textSizePx, strokeWidthPx) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = textSizePx
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            style = Paint.Style.STROKE
+            strokeWidth = strokeWidthPx
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+            color = 0xCC000000.toInt()
+            isSubpixelText = true
+        }
+    }
+    val textBaselineOffset = remember(fillPaint) {
+        val fm = fillPaint.fontMetrics
+        -fm.ascent
+    }
+
+    val engine = remember(sortedItems) { DanmakuEngineState() }
+    val latestPosMs by rememberUpdatedState(positionMs)
+    val latestPlaying by rememberUpdatedState(isPlaying)
+    var frameTick by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(enabled, sortedItems) {
+        var lastFrameNanos = 0L
         while (isActive) {
-            delay(33L)
-            renderPosMs = basePosMs + (System.currentTimeMillis() - startWallMs)
+            withFrameNanos { frameNanos ->
+                val targetPos = latestPosMs.toDouble()
+                if (!engine.initialized || abs(targetPos - engine.clockMs) > 650.0) {
+                    engine.reset(targetPos, sortedItems)
+                    lastFrameNanos = frameNanos
+                } else if (latestPlaying) {
+                    val dtMs = if (lastFrameNanos == 0L) 16.67 else ((frameNanos - lastFrameNanos) / 1_000_000.0).coerceIn(0.0, 50.0)
+                    lastFrameNanos = frameNanos
+                    val drift = targetPos - engine.clockMs
+                    // Gentle PLL rate adjustment (±4% max) keeps motion 100% monotonic & jitter-free
+                    val rate = 1.0 + (drift / 1500.0).coerceIn(-0.04, 0.04)
+                    engine.clockMs += dtMs * rate
+                } else {
+                    lastFrameNanos = frameNanos
+                }
+                frameTick = frameNanos
+            }
         }
     }
 
-    if (!enabled || items.isEmpty()) return
-
-    val windowMs = 7000L
-    val trackCount = 6
-    val trackHeight = 26.dp
-    val windowStart = renderPosMs - windowMs
-
-    val activeItems = remember(items, renderPosMs) {
-        items.asSequence()
-            .filter { it.timeMs in windowStart..renderPosMs }
-            .take(18)
-            .toList()
-    }
-
-    if (activeItems.isEmpty()) return
-
-    BoxWithConstraints(
+    Canvas(
         modifier = modifier
             .fillMaxSize()
             .clipToBounds()
     ) {
-        val density = LocalDensity.current
-        val containerWidthPx = constraints.maxWidth.toFloat()
-        if (containerWidthPx <= 0f) return@BoxWithConstraints
+        // Read frameTick strictly inside draw phase to avoid Compose recomposition
+        @Suppress("UNUSED_VARIABLE")
+        val tick = frameTick
 
-        val trackHeightPx = with(density) { trackHeight.toPx() }
-        val charWidthPx = with(density) { 16.sp.toPx() }
-        val horizontalPaddingPx = with(density) { 24.dp.toPx() }
+        val widthPx = size.width
+        val heightPx = size.height
+        if (widthPx <= 0f || heightPx <= 0f) return@Canvas
 
-        activeItems.forEach { item ->
-            val progress = ((renderPosMs - item.timeMs).toFloat() / windowMs.toFloat()).coerceIn(0f, 1f)
-            val estimatedWidthPx = item.text.length * charWidthPx + horizontalPaddingPx
-            val totalDistance = containerWidthPx + estimatedWidthPx
-            val xPx = containerWidthPx - progress * totalDistance
-            val trackHash = ((item.timeMs * 31L) + item.text.hashCode().toLong()) and 0x7FFFFFFFL
-            val trackIndex = (trackHash % trackCount).toInt()
-            val yPx = trackIndex * trackHeightPx
+        // Occupy top ~48% of video area so danmaku never crowds subtitles/controls
+        val laneCount = (((heightPx * 0.48f) - topMarginPx) / laneHeightPx).toInt().coerceIn(4, 10)
+        if (engine.lastLaneCount != laneCount) {
+            engine.lastLaneCount = laneCount
+            if (engine.lastInLane.size < laneCount) {
+                engine.lastInLane = arrayOfNulls(laneCount)
+            }
+        }
+        engine.lastContainerWidthPx = widthPx
 
-            Text(
-                text = item.text,
-                color = Color(item.colorInt),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
-                style = TextStyle(
-                    shadow = Shadow(
-                        color = Color.Black,
-                        offset = Offset(1.5f, 1.5f),
-                        blurRadius = 3f
-                    )
-                ),
-                modifier = Modifier.graphicsLayer {
-                    translationX = xPx
-                    translationY = yPx
+        val nowMs = engine.clockMs
+
+        // 1. Prune exited items
+        var i = engine.activeItems.size - 1
+        while (i >= 0) {
+            val act = engine.activeItems[i]
+            if (nowMs >= act.endTimeMs || nowMs < act.startTimeMs - 1000.0) {
+                if (act.lane < engine.lastInLane.size && engine.lastInLane[act.lane] === act) {
+                    engine.lastInLane[act.lane] = null
                 }
-            )
+                engine.activeItems.removeAt(i)
+            }
+            i--
+        }
+
+        // 2. Spawn newly due items with strict collision-free lane scheduling
+        val maxActive = laneCount * 4
+        val baseDurationMs = 7800.0
+        while (engine.nextIndex < sortedItems.size) {
+            val item = sortedItems[engine.nextIndex]
+            if (item.timeMs > nowMs) break
+            engine.nextIndex++
+
+            // Skip stale items that were missed by > 900ms
+            if (nowMs - item.timeMs > 900.0) continue
+            if (engine.activeItems.size >= maxActive) continue
+
+            val textW = fillPaint.measureText(item.text)
+            val speed = ((widthPx + textW * 0.65f) / baseDurationMs).toFloat().coerceAtLeast(0.08f)
+
+            var chosenLane = -1
+            for (lane in 0 until laneCount) {
+                val prev = engine.lastInLane[lane]
+                if (prev == null || nowMs >= prev.endTimeMs) {
+                    chosenLane = lane
+                    break
+                }
+                // Condition A: prev's right edge must have cleared the entry gap
+                val prevRightX = widthPx - ((nowMs - prev.startTimeMs).toFloat() * prev.speedPxPerMs) + prev.widthPx
+                if (prevRightX > widthPx - minGapPx) continue
+
+                // Condition B: new item must not rear-end prev before prev exits left edge
+                val remainingPrevMs = (prev.endTimeMs - nowMs).coerceAtLeast(0.0)
+                val newLeftAtPrevExit = widthPx - (remainingPrevMs.toFloat() * speed)
+                if (newLeftAtPrevExit < minGapPx) continue
+
+                chosenLane = lane
+                break
+            }
+
+            if (chosenLane >= 0) {
+                val startMs = nowMs
+                val endMs = startMs + ((widthPx + textW) / speed).toDouble()
+                val active = ActiveDanmaku(
+                    text = item.text,
+                    colorInt = item.colorInt,
+                    lane = chosenLane,
+                    startTimeMs = startMs,
+                    widthPx = textW,
+                    speedPxPerMs = speed,
+                    endTimeMs = endMs
+                )
+                engine.activeItems.add(active)
+                engine.lastInLane[chosenLane] = active
+            }
+        }
+
+        // 3. Draw all active items directly onto native Canvas (zero allocation)
+        drawIntoCanvas { canvas ->
+            val native = canvas.nativeCanvas
+            for (idx in 0 until engine.activeItems.size) {
+                val act = engine.activeItems[idx]
+                val elapsedMs = (nowMs - act.startTimeMs).toFloat()
+                val x = widthPx - elapsedMs * act.speedPxPerMs
+                if (x > widthPx || x + act.widthPx < 0f) continue
+                val y = topMarginPx + act.lane * laneHeightPx + textBaselineOffset
+                fillPaint.color = (0xE6000000.toInt()) or (act.colorInt and 0x00FFFFFF)
+                native.drawText(act.text, x, y, strokePaint)
+                native.drawText(act.text, x, y, fillPaint)
+            }
         }
     }
 }
