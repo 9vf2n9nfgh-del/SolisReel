@@ -688,8 +688,10 @@ const https = require('node:https');
 const zlib = require('node:zlib');
 
 function doReq(urlStr, opt, redirectsLeft, cb) {
+  let finished = false;
+  const finish = (r) => { if (!finished) { finished = true; cb(r); } };
   let u;
-  try { u = new URL(String(urlStr || '').trim()); } catch (e) { return cb({ ok: false, error: String(e) }); }
+  try { u = new URL(String(urlStr || '').trim()); } catch (e) { return finish({ ok: false, error: String(e) }); }
   const isHttps = u.protocol === 'https:';
   const lib = isHttps ? https : http;
   const rawHeaders = (opt && opt.headers && typeof opt.headers === 'object') ? opt.headers : {};
@@ -709,34 +711,39 @@ function doReq(urlStr, opt, redirectsLeft, cb) {
       headers['Content-Length'] = String(bodyBuf.length);
     }
   }
-  const req = lib.request(u, { method, headers, timeout, rejectUnauthorized: false }, (res) => {
+  const reqOpts = isHttps
+    ? { method, headers, timeout, rejectUnauthorized: false, secureOptions: 0x84 }
+    : { method, headers, timeout };
+  const req = lib.request(u, reqOpts, (res) => {
     const code = res.statusCode || 0;
     if ([301, 302, 303, 307, 308].includes(code) && res.headers.location && redirectsLeft > 0) {
       res.resume();
       try {
         const nextUrl = new URL(res.headers.location, u).toString();
-        return doReq(nextUrl, opt, redirectsLeft - 1, cb);
+        return doReq(nextUrl, opt, redirectsLeft - 1, finish);
       } catch (e) {
-        return cb({ ok: false, error: String(e) });
+        return finish({ ok: false, error: String(e) });
       }
     }
     const chunks = [];
     res.on('data', (c) => chunks.push(c));
+    res.on('error', (e) => finish({ ok: false, error: String(e) }));
     res.on('end', () => {
       let buf = Buffer.concat(chunks);
       if (!wantHex) {
         const enc = String(res.headers['content-encoding'] || '').toLowerCase();
+        const isGzipMagic = buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
         try {
-          if (enc.includes('gzip')) buf = zlib.gunzipSync(buf);
+          if (enc.includes('gzip') || isGzipMagic) buf = zlib.gunzipSync(buf);
           else if (enc.includes('deflate')) buf = zlib.inflateSync(buf);
           else if (enc.includes('br') && zlib.brotliDecompressSync) buf = zlib.brotliDecompressSync(buf);
         } catch (_) {}
       }
-      cb({ ok: true, status: code, headers: res.headers, bodyBase64: buf.toString('base64') });
+      finish({ ok: true, status: code, headers: res.headers, bodyBase64: buf.toString('base64') });
     });
   });
   req.on('timeout', () => req.destroy(new Error('timeout')));
-  req.on('error', (e) => cb({ ok: false, error: String(e) }));
+  req.on('error', (e) => finish({ ok: false, error: String(e) }));
   if (bodyBuf) {
     req.write(bodyBuf);
   }
