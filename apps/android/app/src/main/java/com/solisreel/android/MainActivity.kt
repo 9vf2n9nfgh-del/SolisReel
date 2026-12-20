@@ -198,6 +198,10 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.focusable
 import com.solisreel.android.tv.TvFocusIndication
 import com.solisreel.android.tv.TvMode
 import com.solisreel.android.tv.TvQrPushDialog
@@ -728,10 +732,35 @@ quickPendingLocal = Pair(displayName, resolvedPath)
         }
     }
 
+    var lastBackPressMs by remember { mutableStateOf(0L) }
+    val hasFullOverlay = activeDetail != null || activePlayer != null || showMusicHub || showMusicPlayer
+
+    BackHandler(enabled = !hasFullOverlay) {
+        when {
+            showHomeSearchOverlay -> showHomeSearchOverlay = false
+            selectedTab != 0 -> selectedTab = 0
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressMs <= 2000L) {
+                    (context as? android.app.Activity)?.finish()
+                } else {
+                    lastBackPressMs = now
+                    Toast.makeText(context, "再按一次返回键退出 SolisReel", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         SolisAmbientBackdrop(theme = activeTheme, customBgPath = customBgPath, bgAlpha = bgScrimAlpha, modifier = Modifier.fillMaxSize())
         StartupUpdateChecker()
         Scaffold(
+            modifier = Modifier.focusProperties {
+                canFocus = !hasFullOverlay
+                if (hasFullOverlay) {
+                    enter = { FocusRequester.Cancel }
+                }
+            },
             containerColor = Color.Transparent,
             topBar = {
                 val isTvTop = remember { TvMode.isTv(context) }
@@ -1669,6 +1698,35 @@ overflow = TextOverflow.Ellipsis
 )
 }
 
+val isTvHomeSearch = remember { TvMode.isTv(context) }
+if (isTvHomeSearch) {
+    Surface(
+        modifier = Modifier
+            .weight(1f)
+            .height(46.dp)
+            .clip(RoundedCornerShape(50))
+            .focusable()
+            .clickable { onNavigateToSearch("") },
+        shape = RoundedCornerShape(50),
+        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.outline),
+        color = Color(0xFF132433).copy(alpha = 0.72f)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(Icons.Filled.Search, contentDescription = "遥控搜索", tint = Color(0xFF6EE7B7), modifier = Modifier.size(20.dp))
+            Text(
+                text = "按确定进入 26 字母遥控搜索...",
+                color = Color(0xFFB4C9D8),
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+} else {
 Surface(
 modifier = Modifier.weight(1f).height(46.dp),
 shape = RoundedCornerShape(50),
@@ -1723,6 +1781,7 @@ onClick = { performInlineSearch(inlineQuery) },
 modifier = Modifier.size(36.dp)
 ) {
 Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.size(20.dp))
+}
 }
 }
 }
@@ -4834,10 +4893,19 @@ fun Media3PlayerOverlay(
     }
 
     val tvPlayerMode = remember { TvMode.isTv(context) }
+    val playerRootFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(tvPlayerMode, session.directUrl) {
+        if (tvPlayerMode) {
+            kotlinx.coroutines.delay(140L)
+            runCatching { playerRootFocusRequester.requestFocus() }
+        }
+    }
     Surface(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .focusRequester(playerRootFocusRequester)
+            .focusable()
             .onPreviewKeyEvent { ev ->
                 if (ev.type == KeyEventType.KeyDown) {
                     when (ev.key) {

@@ -304,7 +304,84 @@ fun SearchScreen(
         results.filter { it.sourceName == selectedSourceFilter }
     }
 
+    val isTvSearch = remember { com.solisreel.android.tv.TvMode.isTv(context) }
+
+    fun openSearchItemDetail(item: SearchVodItem) {
+        scope.launch {
+            isLoadingDetail = true
+            errorMessage = null
+            try {
+                val rawDetail = withContext(Dispatchers.IO) {
+                    SolisNative.call(
+                        "cms_detail",
+                        JSONObject().apply {
+                            put("sourceKey", item.sourceKey)
+                            put("id", item.id)
+                            put("source_id", item.sourceKey)
+                            put("vod_id", item.id)
+                        }
+                    )
+                }
+                val detail = parseSearchDetail(rawDetail?.toString() ?: "", item)
+                if (detail.routes.isEmpty()) {
+                    val err = "暂无可用播放线路"
+                    errorMessage = err
+                    withContext(Dispatchers.IO) {
+                        reportSearchError("cms_detail[${item.sourceKey}/${item.id}]: $err")
+                    }
+                } else {
+                    val constructedDetail = VodDetail(
+                        id = item.id,
+                        title = detail.title.ifBlank { item.title },
+                        poster = detail.poster.ifBlank { item.poster },
+                        description = detail.description,
+                        sourceKey = item.sourceKey,
+                        routes = detail.routes.map { VodRoute(it.name, it.episodes) }
+                    )
+                    if (onOpenDetail != null) {
+                        onOpenDetail(constructedDetail)
+                    } else {
+                        detailData = constructedDetail
+                    }
+                }
+            } catch (e: Throwable) {
+                val msg = e.message ?: e.javaClass.simpleName
+                errorMessage = "获取详情失败: $msg"
+                withContext(Dispatchers.IO) {
+                    reportSearchError("cms_detail[${item.sourceKey}/${item.id}]: $msg")
+                }
+            } finally {
+                isLoadingDetail = false
+            }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
+        if (isTvSearch) {
+            com.solisreel.android.tv.TvSearchScreen(
+                query = query,
+                onQueryChange = { query = it },
+                history = history,
+                onClearHistory = {
+                    history = emptyList()
+                    saveSearchHistory(context, emptyList())
+                },
+                results = results,
+                isSearching = isSearching,
+                searchDoneCount = searchDoneCount,
+                searchTotalCount = searchTotalCount,
+                searchAllGroups = searchAllGroups,
+                onToggleSearchAllGroups = {
+                    searchAllGroups = !searchAllGroups
+                    if (query.isNotBlank()) runSearch(query)
+                },
+                selectedSourceFilter = selectedSourceFilter,
+                onSelectSourceFilter = { selectedSourceFilter = it },
+                errorMessage = errorMessage,
+                onRunSearch = { kw -> runSearch(kw) },
+                onOpenResult = { item -> openSearchItemDetail(item) }
+            )
+        } else {
         LazyVerticalGrid(
             columns = GridCells.Fixed(posterColumns.coerceIn(2, 5)),
             modifier = Modifier.fillMaxSize(),
@@ -622,6 +699,7 @@ if (item.sourceName.isNotBlank()) {
                         }
                     }
                 }
+        }
         }
         
         if (isSearching && results.isEmpty() || isLoadingDetail) {
