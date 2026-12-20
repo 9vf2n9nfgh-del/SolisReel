@@ -2413,17 +2413,17 @@ if (TvMode.isTv(context)) {
                 Text(if (inlineSearchActive && inlineQuery.trim().isNotEmpty()) "未在当前线路找到对应关键词" else "输入关键词搜索或切换点播源浏览")
             }
         } else {
-            val renderPosterCard: @Composable (VodItem, Modifier) -> Unit = { item, cardMod ->
-                    var cardFocusedMod by remember { mutableStateOf(false) }
-                    val cardInteraction = remember { MutableInteractionSource() }
-                    val cardFocusedInt by cardInteraction.collectIsFocusedAsState()
-                    val cardFocused = cardFocusedMod || cardFocusedInt
-                    Surface(
-                        modifier = cardMod
-                            .scale(if (cardFocused) 1.035f else 1f)
-                            .clip(RoundedCornerShape(16.dp))
-                            .onFocusChanged { cardFocusedMod = it.isFocused || it.hasFocus }
-                            .clickable(interactionSource = cardInteraction, indication = null) {
+            val isTvPosterWall = remember { TvMode.isTv(context) }
+            var tvGridHasFocus by remember { mutableStateOf(false) }
+            var tvSelectedIdx by remember(selectedSourceKey, selectedTypeId) { mutableIntStateOf(0) }
+            LaunchedEffect(tvSelectedIdx, tvGridHasFocus, vodItems.size) {
+                if (isTvPosterWall && tvGridHasFocus && vodItems.isNotEmpty()) {
+                    val safeIdx = tvSelectedIdx.coerceIn(0, vodItems.lastIndex)
+                    if (safeIdx != tvSelectedIdx) tvSelectedIdx = safeIdx
+                    runCatching { gridState.animateScrollToItem(safeIdx) }
+                }
+            }
+            val onOpenVodItem: (VodItem) -> Unit = onOpenVodItem@{ item ->
                                         if (item.vodTag.equals("folder", ignoreCase = true)) {
                                             val sid = item.sourceKey.ifBlank { selectedSourceKey }
                                             val sname = sources.firstOrNull { it.key == sid }?.name ?: sid
@@ -2466,11 +2466,11 @@ if (TvMode.isTv(context)) {
                                                 }
                                                 if (selectedTypeId == item.id) loading = false
                                             }
-                                            return@clickable
+                                            return@onOpenVodItem
                                         }
                                         if (item.id.startsWith("msearch:", ignoreCase = true)) {
                                             onNavigateToSearch(item.title)
-                                            return@clickable
+                                            return@onOpenVodItem
                                         }
                                                        val curSrcName = sources.firstOrNull { it.key == item.sourceKey }?.name ?: ""
                                                val isConfigAction = item.id.trim().startsWith("{") ||
@@ -2515,7 +2515,7 @@ if (TvMode.isTv(context)) {
                             }
                         }
                     }
-                    return@clickable
+                    return@onOpenVodItem
                 }
                 detailLoadJob?.cancel()
                 val detailCacheKey = "detail|${item.sourceKey}|${item.id}"
@@ -2528,7 +2528,7 @@ if (TvMode.isTv(context)) {
                         detailData = cachedDetail
                         selectedRouteIndex = 0
                     }
-                    return@clickable
+                    return@onOpenVodItem
                 }
                 if (onOpenDetail != null) {
                     onDetailLoadingChange?.invoke(true)
@@ -2588,7 +2588,21 @@ if (TvMode.isTv(context)) {
                                         loading = false; onDetailLoadingChange?.invoke(false)
                                     }
                                 }
-                            },
+            }
+            val renderPosterCard: @Composable (VodItem, Boolean, Modifier) -> Unit = { item, cardFocused, cardMod ->
+                Surface(
+                    modifier = cardMod
+                        .scale(if (cardFocused) 1.04f else 1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .then(
+                            if (isTvPosterWall) {
+                                Modifier.pointerInput(item.id) {
+                                    detectTapGestures(onTap = { onOpenVodItem(item) })
+                                }
+                            } else {
+                                Modifier.clickable { onOpenVodItem(item) }
+                            }
+                        ),
 shape = RoundedCornerShape(16.dp),
 border = if (cardFocused) BorderStroke(4.dp, Color.White) else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
 color = if (cardFocused) Color(0xFF00E5B0) else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
@@ -2645,47 +2659,72 @@ Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
                         }
                     }
             }
-            if (TvMode.isTv(context)) {
-                val tvGridScroll = rememberScrollState()
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(tvGridScroll)
-                        .padding(vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    val rows = remember(vodItems, posterColumns) { vodItems.chunked(posterColumns) }
-                    rows.forEachIndexed { rIdx, rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            rowItems.forEachIndexed { cIdx, item ->
-                                androidx.compose.runtime.key("${item.sourceKey}_${item.id}_${rIdx}_$cIdx") {
-                                    renderPosterCard(item, Modifier.weight(1f))
+            val tvGridModifier = if (isTvPosterWall) {
+                Modifier
+                    .fillMaxSize()
+                    .onFocusChanged { st ->
+                        val f = st.isFocused || st.hasFocus
+                        tvGridHasFocus = f
+                        if (f && vodItems.isNotEmpty() && tvSelectedIdx !in vodItems.indices) {
+                            tvSelectedIdx = 0
+                        }
+                    }
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown || !tvGridHasFocus || vodItems.isEmpty()) return@onPreviewKeyEvent false
+                        val cur = tvSelectedIdx.coerceIn(0, vodItems.lastIndex)
+                        val row = cur / posterColumns
+                        val col = cur % posterColumns
+                        when (ev.key) {
+                            Key.DirectionRight -> {
+                                if (cur + 1 < vodItems.size && col + 1 < posterColumns) {
+                                    tvSelectedIdx = cur + 1
+                                }
+                                true
+                            }
+                            Key.DirectionLeft -> {
+                                if (col > 0) {
+                                    tvSelectedIdx = cur - 1
+                                    true
+                                } else {
+                                    false
                                 }
                             }
-                            repeat((posterColumns - rowItems.size).coerceAtLeast(0)) {
-                                Spacer(modifier = Modifier.weight(1f))
+                            Key.DirectionDown -> {
+                                val next = (cur + posterColumns).coerceAtMost(vodItems.lastIndex)
+                                if (next != cur) tvSelectedIdx = next
+                                true
                             }
+                            Key.DirectionUp -> {
+                                if (row > 0) {
+                                    tvSelectedIdx = cur - posterColumns
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                                onOpenVodItem(vodItems[cur])
+                                true
+                            }
+                            else -> false
                         }
                     }
-                    if (loadingMore) {
-                        Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                        }
-                    }
-                }
+                    .focusable()
             } else {
+                Modifier.fillMaxSize()
+            }
+            Box(modifier = tvGridModifier) {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(posterColumns),
+                    contentPadding = PaddingValues(6.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
                     state = gridState
                 ) {
-                    itemsIndexed(vodItems, key = { idx, item -> "${item.sourceKey}_${item.id}_$idx" }, contentType = { _, _ -> "vod_card" }) { _, item ->
-                        renderPosterCard(item, Modifier.fillMaxWidth())
+                    itemsIndexed(vodItems, key = { idx, item -> "${item.sourceKey}_${item.id}_$idx" }, contentType = { _, _ -> "vod_card" }) { idx, item ->
+                        val cardFocused = isTvPosterWall && tvGridHasFocus && idx == tvSelectedIdx
+                        renderPosterCard(item, cardFocused, Modifier.fillMaxWidth())
                     }
                     if (loadingMore) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
