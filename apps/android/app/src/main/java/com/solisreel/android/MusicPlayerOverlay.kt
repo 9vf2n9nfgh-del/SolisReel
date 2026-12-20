@@ -210,20 +210,36 @@ fun MusicPlayerScreen(
                         )
                     }
                 }
-                IconButton(onClick = { showFullLyrics = !showFullLyrics }) {
-                    Icon(
-                        imageVector = if (showFullLyrics) Icons.Rounded.Album else Icons.Rounded.Subject,
-                        contentDescription = "切换歌词",
-                        tint = if (showFullLyrics) Color(0xFFF3B848) else Color.White
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (showFullLyrics) Color(0x33F3B848) else Color(0x1EFFFFFF),
+                    modifier = Modifier.clickable { showFullLyrics = !showFullLyrics }
+                ) {
+                    Text(
+                        text = if (showFullLyrics) "封面" else "歌词",
+                        color = if (showFullLyrics) Color(0xFFF5C463) else Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
                 state.session?.let { sess ->
-                    IconButton(onClick = { onSwitchToVideoMode(sess) }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Movie,
-                            contentDescription = "视频模式",
-                            tint = Color(0xBBFFFFFF),
-                            modifier = Modifier.size(21.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0x1EFFFFFF),
+                        modifier = Modifier.clickable { onSwitchToVideoMode(sess) }
+                    ) {
+                        Text(
+                            text = "视频",
+                            color = Color(0xCCFFFFFF),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
                 }
@@ -507,15 +523,23 @@ fun MusicPlayerScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { MusicPlaybackManager.cyclePlayMode() }) {
-                    Icon(
-                        imageVector = when (state.playMode) {
-                            MusicPlayMode.SEQUENCE -> Icons.Rounded.Repeat
-                            MusicPlayMode.REPEAT_ONE -> Icons.Rounded.RepeatOne
-                            MusicPlayMode.SHUFFLE -> Icons.Rounded.Shuffle
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0x1EFFFFFF),
+                    modifier = Modifier.clickable { MusicPlaybackManager.cyclePlayMode() }
+                ) {
+                    Text(
+                        text = when (state.playMode) {
+                            MusicPlayMode.SEQUENCE -> "顺序"
+                            MusicPlayMode.REPEAT_ONE -> "单曲"
+                            MusicPlayMode.SHUFFLE -> "随机"
                         },
-                        contentDescription = "播放模式",
-                        tint = Color(0xCCFFFFFF)
+                        color = Color(0xDDFFFFFF),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                     )
                 }
                 IconButton(onClick = { MusicPlaybackManager.skipPrevious() }) {
@@ -560,11 +584,19 @@ fun MusicPlayerScreen(
                         modifier = Modifier.size(34.dp)
                     )
                 }
-                IconButton(onClick = { showQueueSheet = true }) {
-                    Icon(
-                        imageVector = Icons.Rounded.QueueMusic,
-                        contentDescription = "播放队列",
-                        tint = Color(0xCCFFFFFF)
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0x1EFFFFFF),
+                    modifier = Modifier.clickable { showQueueSheet = true }
+                ) {
+                    Text(
+                        text = "列表",
+                        color = Color(0xDDFFFFFF),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                     )
                 }
             }
