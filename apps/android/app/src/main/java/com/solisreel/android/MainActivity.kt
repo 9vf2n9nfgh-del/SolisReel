@@ -623,7 +623,9 @@ fun SolisMainApp(
     var activeDetail by remember { mutableStateOf<VodDetail?>(null) }; var activeDetailLoadingRoutes by remember { mutableStateOf(false) }
     var activePlayer by remember { mutableStateOf<PlayerSession?>(null) }
     var showMusicPlayer by remember { mutableStateOf(false) }
+    var showMusicHub by remember { mutableStateOf(false) }
     var forceVideoForNextSession by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     LaunchedEffect(activePlayer) {
         val sess = activePlayer
         if (sess != null) {
@@ -639,7 +641,6 @@ fun SolisMainApp(
             }
         }
     }
-    val context = LocalContext.current
     val activeTheme = remember(themeName) { resolveSolisTheme(themeName) }
     var customBgPath by remember { mutableStateOf(SolisBgPrefs.getCustomBgPath(context)) }
     var bgScrimAlpha by remember { mutableStateOf(SolisBgPrefs.getBgScrimAlpha(context)) }
@@ -779,6 +780,22 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                         },
                         actions = {
                             if (selectedTab == 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .clip(CircleShape)
+                                        .background(colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.12f))
+                                        .clickable { showMusicHub = true }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "音乐",
+                                        color = colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
                                 Box(
                                     modifier = Modifier
                                         .padding(end = 12.dp)
@@ -1269,6 +1286,19 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                     }
                 }
             )        }        }
+    if (showMusicHub && !showMusicPlayer) {
+        MusicHubScreen(
+            onBack = { showMusicHub = false },
+            onOpenImport = {
+                showMusicHub = false
+                showQuickSubDialog = true
+            },
+            onStartMusicSession = {
+                showMusicHub = false
+                showMusicPlayer = true
+            }
+        )
+    }
     androidx.compose.animation.AnimatedContent(
         targetState = showMusicPlayer,
         transitionSpec = {
