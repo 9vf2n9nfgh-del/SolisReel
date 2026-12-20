@@ -775,7 +775,14 @@ class MusicPlaybackService : Service() {
             }
         }
         updateSessionAndNotification()
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        MusicPlaybackManager.stopAndDismiss()
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelf()
     }
 
     override fun onDestroy() {
