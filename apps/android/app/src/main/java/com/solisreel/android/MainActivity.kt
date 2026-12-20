@@ -5204,11 +5204,16 @@ fun Media3PlayerOverlay(
                             color = Color.White,
                             style = MaterialTheme.typography.bodyMedium
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Button(onClick = { val cur = engineCurrentPosMs().coerceAtLeast(currentPosMs); if (cur > 0L) pendingRefreshResumeMs = cur; resolving = true; if (useMpv) mpvViewRef?.stop() else { exoPlayer.stop(); exoPlayer.clearMediaItems() }; reloadNonce += 1 }) {
-                                Text("重试")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { val cur = engineCurrentPosMs().coerceAtLeast(currentPosMs); if (cur > 0L) pendingRefreshResumeMs = cur; resolving = true; if (useMpv) mpvViewRef?.stop() else { exoPlayer.stop(); exoPlayer.clearMediaItems() }; reloadNonce += 1 },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text("重试", maxLines = 1, softWrap = false)
                             }
-                            Button(onClick = {
+                            Button(
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                onClick = {
                                 if (targetUrl.isBlank()) {
                                     Toast.makeText(context, "暂无可用播放链接", Toast.LENGTH_SHORT).show()
                                 } else {
@@ -5227,10 +5232,13 @@ fun Media3PlayerOverlay(
                                     }
                                 }
                             }) {
-                                Text("外置播放器")
+                                Text("外置播放器", maxLines = 1, softWrap = false)
                             }
-                            Button(onClick = { onClose() }) {
-                                Text("返回换源")
+                            Button(
+                                onClick = { onClose() },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text("返回换源", maxLines = 1, softWrap = false)
                             }
                         }
                     }
