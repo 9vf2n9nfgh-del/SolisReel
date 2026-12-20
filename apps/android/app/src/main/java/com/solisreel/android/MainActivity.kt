@@ -82,6 +82,9 @@ import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -104,6 +107,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -1921,7 +1925,8 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
 
                                 Spacer(modifier = Modifier.height(8.dp))
 
-                                // 2. 即时搜索框（同时过滤订阅分组与线路名称）
+                                // 2. 即时搜索框（TV 遥控模式隐藏，避免遥控焦点陷入输入框无法退出）
+                                if (!TvMode.isTv(context)) {
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
@@ -1972,6 +1977,7 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
                                             }
                                         }
                                     }
+                                }
                                 }
 
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -2225,6 +2231,8 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
                                     ) {
                                         items(filteredSources, key = { it.key }) { src ->
                                             val isSelected = src.key == selectedSourceKey
+                                            val srcItemInteraction = remember { MutableInteractionSource() }
+                                            val srcItemFocused by srcItemInteraction.collectIsFocusedAsState()
                                             Surface(
                                                 onClick = {
                                                     homeJob?.cancel(); categoryJob?.cancel(); homeRecommendedItems = emptyList(); selectedTypeId = null; currentPage = 1; hasMore = true; scope.launch { gridState.scrollToItem(0) }
@@ -2232,11 +2240,13 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
                                                     PlayerPrefs.setLastSourceKey(context, src.key); if (selectedSourceKey == src.key) loadHome(src.key, forceRefresh = true) else selectedSourceKey = src.key
                                                     showSourcePicker = false
                                                 },
+                                                interactionSource = srcItemInteraction,
                                                 shape = RoundedCornerShape(10.dp),
-                                                color = if (isSelected) {
-                                                    MaterialTheme.colorScheme.primaryContainer
-                                                } else {
-                                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                                border = if (srcItemFocused) BorderStroke(3.dp, Color.White) else null,
+                                                color = when {
+                                                    srcItemFocused -> Color(0xFF00E5B0)
+                                                    isSelected -> MaterialTheme.colorScheme.primaryContainer
+                                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                                                 },
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
@@ -2252,18 +2262,18 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
                                                             text = src.name,
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis,
-                                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                                            color = if (isSelected) {
-                                                                MaterialTheme.colorScheme.onPrimaryContainer
-                                                            } else {
-                                                                MaterialTheme.colorScheme.onSurface
+                                                            fontWeight = if (srcItemFocused || isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                            color = when {
+                                                                srcItemFocused -> Color(0xFF042219)
+                                                                isSelected -> MaterialTheme.colorScheme.onPrimaryContainer
+                                                                else -> MaterialTheme.colorScheme.onSurface
                                                             }
                                                         )
                                                         if (selectedGroup == "全部" && src.group.isNotBlank()) {
                                                             Text(
                                                                 text = src.group,
                                                                 style = MaterialTheme.typography.labelSmall,
-                                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                                                color = if (srcItemFocused) Color(0xFF063325) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                                                                 maxLines = 1,
                                                                 overflow = TextOverflow.Ellipsis
                                                             )
@@ -2297,45 +2307,55 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
           
 if (vodClasses.isNotEmpty()) {
 Spacer(modifier = Modifier.height(6.dp))
-LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-item {
-SolisPillChip(
-text = "推荐",
-selected = selectedTypeId == null,
-onClick = {
-categoryJob?.cancel(); folderStack = emptyList(); selectedTypeId = null; currentPage = 1; hasMore = true; scope.launch { gridState.scrollToItem(0) }
-if (homeRecommendedItems.isNotEmpty()) { vodItems = homeRecommendedItems; loading = false; homeError = null } else { loadHome(selectedSourceKey) }
-},
-)
+val onSelectRec: () -> Unit = {
+    categoryJob?.cancel(); folderStack = emptyList(); selectedTypeId = null; currentPage = 1; hasMore = true; scope.launch { gridState.scrollToItem(0) }
+    if (homeRecommendedItems.isNotEmpty()) { vodItems = homeRecommendedItems; loading = false; homeError = null } else { loadHome(selectedSourceKey) }
 }
-items(vodClasses) { c ->
-SolisPillChip(
-text = c.typeName,
-selected = selectedTypeId == c.typeId,
-onClick = {
-categoryJob?.cancel(); folderStack = emptyList(); selectedTypeId = c.typeId; currentPage = 1; hasMore = true; scope.launch { gridState.scrollToItem(0) }
-val sid = selectedSourceKey
-val sname = sources.firstOrNull { it.key == sid }?.name ?: sid
-val catCacheKey = "cat|$sid|${c.typeId}|1"
-val cachedCat = getCachedCmsJson(catCacheKey)
-val cachedParsed = cachedCat?.let { parseVodItems(it, sid, sname) } ?: emptyList(); if (cachedParsed.isNotEmpty()) {
-    homeError = null
-    vodItems = cachedParsed
-    loading = false
-} else categoryJob = scope.launch {
-    loading = true; homeError = null
-    runCatching {
-        val res = withContext(Dispatchers.IO) {
-            SolisNative.call("cms_category", JSONObject().apply { put("source_id", sid); put("type_id", c.typeId); put("page", 1) })
+val onSelectClass: (VodClass) -> Unit = { c ->
+    categoryJob?.cancel(); folderStack = emptyList(); selectedTypeId = c.typeId; currentPage = 1; hasMore = true; scope.launch { gridState.scrollToItem(0) }
+    val sid = selectedSourceKey
+    val sname = sources.firstOrNull { it.key == sid }?.name ?: sid
+    val catCacheKey = "cat|$sid|${c.typeId}|1"
+    val cachedCat = getCachedCmsJson(catCacheKey)
+    val cachedParsed = cachedCat?.let { parseVodItems(it, sid, sname) } ?: emptyList()
+    if (cachedParsed.isNotEmpty()) {
+        homeError = null
+        vodItems = cachedParsed
+        loading = false
+    } else categoryJob = scope.launch {
+        loading = true; homeError = null
+        runCatching {
+            val res = withContext(Dispatchers.IO) {
+                SolisNative.call("cms_category", JSONObject().apply { put("source_id", sid); put("type_id", c.typeId); put("page", 1) })
+            }
+            val parsed = parseVodItems(res, sid, sname); if (parsed.isNotEmpty()) putCachedCmsJson(catCacheKey, (res as? String) ?: res?.toString() ?: "")
+            if (selectedTypeId == c.typeId && selectedSourceKey == sid) vodItems = parsed
+        }.onFailure { e -> if (e !is kotlinx.coroutines.CancellationException) { if (selectedTypeId == c.typeId && selectedSourceKey == sid) homeError = e.message; SolisNative.call("push_log", JSONObject().apply { put("level", "error"); put("message", "cms_category fail: ${e.message}") }) } }
+        if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
+    }
+}
+if (TvMode.isTv(context)) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SolisPillChip(text = "推荐", selected = selectedTypeId == null, onClick = onSelectRec)
+        vodClasses.forEach { c ->
+            SolisPillChip(text = c.typeName, selected = selectedTypeId == c.typeId, onClick = { onSelectClass(c) })
         }
-        val parsed = parseVodItems(res, sid, sname); if (parsed.isNotEmpty()) putCachedCmsJson(catCacheKey, (res as? String) ?: res?.toString() ?: "")
-        if (selectedTypeId == c.typeId && selectedSourceKey == sid) vodItems = parsed
-}.onFailure { e -> if (e !is kotlinx.coroutines.CancellationException) { if (selectedTypeId == c.typeId && selectedSourceKey == sid) homeError = e.message; SolisNative.call("push_log", JSONObject().apply { put("level", "error"); put("message", "cms_category fail: ${e.message}") }) } }
-if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
-}
-},
-)
-}
+    }
+} else {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            SolisPillChip(text = "推荐", selected = selectedTypeId == null, onClick = onSelectRec)
+        }
+        items(vodClasses) { c ->
+            SolisPillChip(text = c.typeName, selected = selectedTypeId == c.typeId, onClick = { onSelectClass(c) })
+        }
+    }
 }
 } 
 
@@ -2397,12 +2417,14 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
                     state = gridState
             ) {
                 itemsIndexed(vodItems, key = { idx, item -> "${item.sourceKey}_${item.id}_$idx" }, contentType = { _, _ -> "vod_card" }) { _, item ->
-                    var cardFocused by remember { mutableStateOf(false) }
-                    Card(
+                    val cardInteraction = remember { MutableInteractionSource() }
+                    val cardFocused by cardInteraction.collectIsFocusedAsState()
+                    Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onFocusChanged { cardFocused = it.isFocused || it.hasFocus }
-                            .clickable {
+                            .scale(if (cardFocused) 1.035f else 1f),
+                        interactionSource = cardInteraction,
+                        onClick = {
                                         if (item.vodTag.equals("folder", ignoreCase = true)) {
                                             val sid = item.sourceKey.ifBlank { selectedSourceKey }
                                             val sname = sources.firstOrNull { it.key == sid }?.name ?: sid
@@ -2445,11 +2467,11 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
                                                 }
                                                 if (selectedTypeId == item.id) loading = false
                                             }
-                                            return@clickable
+                                            return@Surface
                                         }
                                         if (item.id.startsWith("msearch:", ignoreCase = true)) {
                                             onNavigateToSearch(item.title)
-                                            return@clickable
+                                            return@Surface
                                         }
                                                        val curSrcName = sources.firstOrNull { it.key == item.sourceKey }?.name ?: ""
                                                val isConfigAction = item.id.trim().startsWith("{") ||
@@ -2494,7 +2516,7 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
                             }
                         }
                     }
-                    return@clickable
+                    return@Surface
                 }
                 detailLoadJob?.cancel()
                 val detailCacheKey = "detail|${item.sourceKey}|${item.id}"
@@ -2507,7 +2529,7 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
                         detailData = cachedDetail
                         selectedRouteIndex = 0
                     }
-                    return@clickable
+                    return@Surface
                 }
                 if (onOpenDetail != null) {
                     onDetailLoadingChange?.invoke(true)
@@ -2569,9 +2591,9 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
                                 }
                             },
 shape = RoundedCornerShape(16.dp),
-border = if (cardFocused) BorderStroke(4.dp, Color(0xFF00F5D4)) else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-colors = CardDefaults.cardColors(containerColor = if (cardFocused) Color(0xFF00E5B0) else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+border = if (cardFocused) BorderStroke(4.dp, Color.White) else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+color = if (cardFocused) Color(0xFF00E5B0) else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        shadowElevation = if (cardFocused) 10.dp else 2.dp
                     ) {
                         Column {
                             val posterReq = remember(item.poster) { buildPosterRequest(context, item.poster) }
@@ -2617,7 +2639,8 @@ Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
         text = item.title,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        fontWeight = FontWeight.Bold
+        fontWeight = FontWeight.Bold,
+        color = if (cardFocused) Color(0xFF042219) else MaterialTheme.colorScheme.onSurface
     )
 }
                         }

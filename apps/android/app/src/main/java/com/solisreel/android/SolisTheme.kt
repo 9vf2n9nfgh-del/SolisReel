@@ -15,6 +15,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -308,7 +309,7 @@ fun SolisPillChip(
     val shape = RoundedCornerShape(50)
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    var focused by remember { mutableStateOf(false) }
+    val focused by interactionSource.collectIsFocusedAsState()
     val scale by animateFloatAsState(
         targetValue = when {
             pressed -> 0.95f
@@ -332,44 +333,45 @@ fun SolisPillChip(
         else -> MaterialTheme.colorScheme.outline
     }
     val pillBorderWidth = if (focused) 3.dp else 0.8.dp
-    val baseModifier = modifier
-        .graphicsLayer {
+
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        shape = shape,
+        color = pillBgColor,
+        border = BorderStroke(width = pillBorderWidth, color = pillBorderColor),
+        modifier = modifier.graphicsLayer {
             scaleX = scale
             scaleY = scale
         }
-        .clip(shape)
-        .background(pillBgColor)
-        .border(width = pillBorderWidth, color = pillBorderColor, shape = shape)
-        .onFocusChanged { focused = it.isFocused || it.hasFocus }
-        .clickable(interactionSource = interactionSource, indication = LocalIndication.current, onClick = onClick)
-        .padding(horizontal = 14.dp, vertical = 7.dp)
-
-    Row(
-        modifier = baseModifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
     ) {
-        if (leadingCheck && selected) {
-            Icon(
-                imageVector = Icons.Rounded.Check,
-                contentDescription = null,
-                tint = if (focused) Color(0xFF042219) else Color.White,
-                modifier = Modifier.size(14.dp)
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            if (leadingCheck && selected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = if (focused) Color(0xFF042219) else Color.White,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+            }
+            Text(
+                text = text,
+                color = when {
+                    focused -> Color(0xFF042219)
+                    selected -> Color.White
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
+                fontSize = 13.sp,
+                fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.width(5.dp))
         }
-        Text(
-            text = text,
-            color = when {
-                focused -> Color(0xFF042219)
-                selected -> Color.White
-                else -> MaterialTheme.colorScheme.onSurface
-            },
-            fontSize = 13.sp,
-            fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 
