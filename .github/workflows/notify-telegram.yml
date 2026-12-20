@@ -1,0 +1,351 @@
+name: Notify Telegram Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release 标签（默认 latest）'
+        required: false
+        default: 'latest'
+        type: string
+      changelog:
+        description: '更新日志内容（留空则自动读取 Release 说明）'
+        required: false
+        default: ''
+        type: string
+      platforms:
+        description: '要发送的安装包范围'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - android-only
+          - mobile-only
+          - windows-only
+      include_armv7:
+        description: '是否附带 32位 (armeabi-v7a) 安卓包'
+        required: false
+        default: false
+        type: boolean
+      pin_message:
+        description: '发送后自动置顶消息'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  notify-telegram:
+    name: Send Release to Telegram
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check required Telegram secrets
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
+        run: |
+          if [ -z "$TG_BOT_TOKEN" ] || [ -z "$TG_CHANNEL_ID" ]; then
+            echo "::error::缺少 TG_BOT_TOKEN 或 TG_CHANNEL_ID，请先在仓库 Settings -> Secrets and variables -> Actions 中配置。"
+            exit 1
+          fi
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install requests
+          if [ -n "$TG_API_ID" ] && [ -n "$TG_API_HASH" ]; then
+            pip install telethon cryptg
+          fi
+
+      - name: Fetch release assets and publish to Telegram
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHANNEL_ID: ${{ secrets.TG_CHANNEL_ID }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_CHANGELOG: ${{ inputs.changelog }}
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
+          INPUT_INCLUDE_ARMV7: ${{ inputs.include_armv7 }}
+          INPUT_PIN_MESSAGE: ${{ inputs.pin_message }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          python3 - << 'PYEOF'
+          import asyncio
+          import html
+          import json
+          import os
+          import pathlib
+          import subprocess
+          import sys
+          import requests
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          bot_token = os.environ["TG_BOT_TOKEN"].strip()
+          raw_chat_id = os.environ["TG_CHANNEL_ID"].strip()
+          api_id_str = os.environ.get("TG_API_ID", "").strip()
+          api_hash = os.environ.get("TG_API_HASH", "").strip()
+          use_mtproto = bool(api_id_str and api_hash)
+
+          event_name = os.environ.get("EVENT_NAME", "workflow_dispatch")
+          release_tag = (
+              os.environ.get("EVENT_RELEASE_TAG", "").strip()
+              if event_name == "release"
+              else (os.environ.get("INPUT_RELEASE_TAG", "").strip() or "latest")
+          )
+          custom_changelog = os.environ.get("INPUT_CHANGELOG", "").strip()
+          platforms = os.environ.get("INPUT_PLATFORMS", "all").strip() or "all"
+          include_armv7 = os.environ.get("INPUT_INCLUDE_ARMV7", "false").lower() == "true"
+          pin_message = os.environ.get("INPUT_PIN_MESSAGE", "true").lower() != "false"
+
+          # Parse chat_id as int when numeric (e.g. -1001234567890)
+          try:
+              chat_id = int(raw_chat_id)
+          except ValueError:
+              chat_id = raw_chat_id
+
+          # Query GitHub Release metadata
+          api_url = f"https://api.github.com/repos/{repo}/releases/tags/{release_tag}"
+          headers = {
+              "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+          }
+          resp = requests.get(api_url, headers=headers, timeout=30)
+          if resp.status_code != 200:
+              print(f"Failed to fetch release {release_tag}: {resp.status_code} {resp.text}", file=sys.stderr)
+              sys.exit(1)
+          rel = resp.json()
+          release_url = rel.get("html_url", f"https://github.com/{repo}/releases/tag/{release_tag}")
+          release_name = rel.get("name") or f"SolisReel {release_tag}"
+          release_body = (rel.get("body") or "").strip()
+
+          # Filter & order assets
+          all_assets = rel.get("assets", [])
+          def match_platform(name: str) -> bool:
+              low = name.lower()
+              if not (low.endswith(".apk") or low.endswith(".zip") or low.endswith(".exe")):
+                  return False
+              if not include_armv7 and "armeabi-v7a" in low:
+                  return False
+              if platforms == "android-only":
+                  return low.endswith(".apk")
+              if platforms == "mobile-only":
+                  return "android-" in low and low.endswith(".apk")
+              if platforms == "windows-only":
+                  return "windows" in low
+              return True
+
+          priority_order = [
+              "solisreel-android-arm64-v8a.apk",
+              "solisreel-tv-arm64-v8a.apk",
+              "solisreel-car-arm64-v8a.apk",
+              "solisreel-windows-x64-portable.zip",
+              "solisreel-windows-x64-full.zip",
+              "solisreel-android-armeabi-v7a.apk",
+              "solisreel-tv-armeabi-v7a.apk",
+              "solisreel-car-armeabi-v7a.apk",
+          ]
+          def sort_key(asset):
+              low = asset["name"].lower()
+              idx = priority_order.index(low) if low in priority_order else 99
+              return (idx, low)
+
+          selected_assets = sorted([a for a in all_assets if match_platform(a["name"])], key=sort_key)[:10]
+          print("Selected assets:", [(a["name"], round(a["size"] / 1048576, 1)) for a in selected_assets])
+
+          # Build caption text (HTML)
+          body_text = custom_changelog or release_body or "最新构建已发布，请点击上方安装包直接下载更新。"
+          header_html = f"<b>SolisReel 曜影新版更新</b>（<code>{html.escape(release_tag)}</code>）"
+
+          def format_size(num_bytes: int) -> str:
+              return f"{num_bytes / (1024 * 1024):.1f} MB"
+
+          def build_caption(extra_links_html: str = "", max_len: int = 1024) -> str:
+              escaped_body = html.escape(body_text)
+              footer = f'\n\n🔗 <a href="{html.escape(release_url)}">GitHub Release 页面</a>'
+              parts = [header_html, "", escaped_body]
+              if extra_links_html:
+                  parts.append("")
+                  parts.append(extra_links_html)
+              full = "\n".join(parts) + footer
+              if len(full) <= max_len:
+                  return full
+              # Trim body to fit Telegram 1024-char media caption limit
+              budget = max_len - len(header_html) - len(extra_links_html) - len(footer) - 24
+              trimmed_body = escaped_body[: max(120, budget)].rstrip() + "…"
+              parts = [header_html, "", trimmed_body]
+              if extra_links_html:
+                  parts.append("")
+                  parts.append(extra_links_html)
+              return "\n".join(parts) + footer
+
+          download_dir = pathlib.Path("/tmp/solisreel_release_assets")
+          download_dir.mkdir(parents=True, exist_ok=True)
+
+          def download_asset(asset) -> pathlib.Path:
+              dest = download_dir / asset["name"]
+              print(f"Downloading {asset['name']} ({format_size(asset['size'])})...")
+              with requests.get(asset["browser_download_url"], stream=True, timeout=300) as r:
+                  r.raise_for_status()
+                  with open(dest, "wb") as f:
+                      for chunk in r.iter_content(chunk_size=1024 * 1024):
+                          if chunk:
+                              f.write(chunk)
+              return dest
+
+          if use_mtproto:
+              print("Mode: MTProto (Telethon) — supports up to 2 GB per file")
+              from telethon import TelegramClient
+
+              local_files = [str(download_asset(a)) for a in selected_assets]
+              caption_html = build_caption(max_len=1024)
+
+              async def send_via_telethon():
+                  client = TelegramClient("/tmp/solisreel_bot", int(api_id_str), api_hash)
+                  await client.start(bot_token=bot_token)
+                  try:
+                      if local_files:
+                          sent = await client.send_file(
+                              chat_id,
+                              file=local_files,
+                              caption=caption_html,
+                              parse_mode="html",
+                              force_document=True,
+                          )
+                          target_msg = sent[0] if isinstance(sent, list) else sent
+                      else:
+                          target_msg = await client.send_message(
+                              chat_id,
+                              caption_html,
+                              parse_mode="html",
+                              link_preview=False,
+                          )
+                      if pin_message and target_msg:
+                          try:
+                              await client.pin_message(chat_id, target_msg.id, notify=False)
+                              print("Pinned message:", target_msg.id)
+                          except Exception as e:
+                              print("Pin skipped (check bot pin permission):", e)
+                  finally:
+                      await client.disconnect()
+
+              asyncio.run(send_via_telethon())
+              print("Sent successfully via Telethon!")
+          else:
+              print("Mode: Telegram Bot HTTP API (50 MB per-file limit; larger files linked)")
+              tg_api = f"https://api.telegram.org/bot{bot_token}"
+              MAX_BOT_API_BYTES = 49 * 1024 * 1024
+
+              small_assets = [a for a in selected_assets if a["size"] <= MAX_BOT_API_BYTES]
+              large_assets = [a for a in selected_assets if a["size"] > MAX_BOT_API_BYTES]
+
+              large_links_lines = []
+              if large_assets:
+                  large_links_lines.append("<b>📦 大文件直链下载（超过 50MB）：</b>")
+                  for a in large_assets:
+                      large_links_lines.append(
+                          f'• <a href="{html.escape(a["browser_download_url"])}">{html.escape(a["name"])}</a> ({format_size(a["size"])})'
+                      )
+              extra_links_html = "\n".join(large_links_lines)
+
+              sent_msg_id = None
+              if small_assets:
+                  local_files = [download_asset(a) for a in small_assets]
+                  caption_html = build_caption(extra_links_html=extra_links_html, max_len=1024)
+
+                  if len(local_files) == 1:
+                      with open(local_files[0], "rb") as f:
+                          r = requests.post(
+                              f"{tg_api}/sendDocument",
+                              data={
+                                  "chat_id": str(chat_id),
+                                  "caption": caption_html,
+                                  "parse_mode": "HTML",
+                              },
+                              files={"document": (local_files[0].name, f)},
+                              timeout=300,
+                          )
+                  else:
+                      media = []
+                      files_payload = {}
+                      for idx, fp in enumerate(local_files):
+                          attach_key = f"file{idx}"
+                          item = {"type": "document", "media": f"attach://{attach_key}"}
+                          # Telegram displays a unified caption below document albums when attached to the last item
+                          if idx == len(local_files) - 1:
+                              item["caption"] = caption_html
+                              item["parse_mode"] = "HTML"
+                          media.append(item)
+                          files_payload[attach_key] = (fp.name, open(fp, "rb"))
+                      try:
+                          r = requests.post(
+                              f"{tg_api}/sendMediaGroup",
+                              data={
+                                  "chat_id": str(chat_id),
+                                  "media": json.dumps(media, ensure_ascii=False),
+                              },
+                              files=files_payload,
+                              timeout=600,
+                          )
+                      finally:
+                          for _, fh in files_payload.values():
+                              fh.close()
+
+                  data = r.json()
+                  if not data.get("ok"):
+                      print("Telegram API error:", data, file=sys.stderr)
+                      sys.exit(1)
+                  res = data["result"]
+                  sent_msg_id = res[0]["message_id"] if isinstance(res, list) else res["message_id"]
+              else:
+                  # All files > 50MB or no files selected: send formatted text with direct download links
+                  caption_html = build_caption(extra_links_html=extra_links_html, max_len=4096)
+                  r = requests.post(
+                      f"{tg_api}/sendMessage",
+                      data={
+                          "chat_id": str(chat_id),
+                          "text": caption_html,
+                          "parse_mode": "HTML",
+                          "disable_web_page_preview": "true",
+                      },
+                      timeout=60,
+                  )
+                  data = r.json()
+                  if not data.get("ok"):
+                      print("Telegram API error:", data, file=sys.stderr)
+                      sys.exit(1)
+                  sent_msg_id = data["result"]["message_id"]
+
+              print("Sent message ID:", sent_msg_id)
+              if pin_message and sent_msg_id:
+                  pr = requests.post(
+                      f"{tg_api}/pinChatMessage",
+                      data={
+                          "chat_id": str(chat_id),
+                          "message_id": str(sent_msg_id),
+                          "disable_notification": "true",
+                      },
+                      timeout=30,
+                  )
+                  pdata = pr.json()
+                  if not pdata.get("ok"):
+                      print("Pin skipped (check bot pin permission):", pdata)
+                  else:
+                      print("Pinned message:", sent_msg_id)
+          PYEOF
