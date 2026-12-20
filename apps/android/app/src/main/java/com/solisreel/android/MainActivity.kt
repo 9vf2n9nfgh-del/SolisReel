@@ -622,6 +622,23 @@ fun SolisMainApp(
     var pendingSearchQuery by remember { mutableStateOf<String?>(null) }
     var activeDetail by remember { mutableStateOf<VodDetail?>(null) }; var activeDetailLoadingRoutes by remember { mutableStateOf(false) }
     var activePlayer by remember { mutableStateOf<PlayerSession?>(null) }
+    var showMusicPlayer by remember { mutableStateOf(false) }
+    var forceVideoForNextSession by remember { mutableStateOf(false) }
+    LaunchedEffect(activePlayer) {
+        val sess = activePlayer
+        if (sess != null) {
+            if (!forceVideoForNextSession && isMusicSession(sess)) {
+                MusicPlaybackManager.startSession(context, sess)
+                activePlayer = null
+                showMusicPlayer = true
+            } else {
+                forceVideoForNextSession = false
+                if (MusicPlaybackManager.state.value.isPlaying) {
+                    MusicPlaybackManager.togglePlayPause()
+                }
+            }
+        }
+    }
     val context = LocalContext.current
     val activeTheme = remember(themeName) { resolveSolisTheme(themeName) }
     var customBgPath by remember { mutableStateOf(SolisBgPrefs.getCustomBgPath(context)) }
@@ -1031,6 +1048,12 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                     )
                 }
                 }
+                if (!showMusicPlayer && activePlayer == null) {
+                    MusicMiniPlayerBar(
+                        onExpand = { showMusicPlayer = true },
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
+                }
                 }
             }
         }
@@ -1245,7 +1268,30 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                         )
                     }
                 }
-            )        }        }    }}
+            )        }        }
+    androidx.compose.animation.AnimatedContent(
+        targetState = showMusicPlayer,
+        transitionSpec = {
+            (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(240)) +
+                androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(260)) { it / 4 }) togetherWith
+                (androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(200)) +
+                    androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(220)) { it / 4 })
+        },
+        label = "music_player_overlay_transition"
+    ) { musicOpen ->
+        if (musicOpen) {
+            MusicPlayerScreen(
+                onMinimize = { showMusicPlayer = false },
+                onSwitchToVideoMode = { sess ->
+                    MusicPlaybackManager.stopAndDismiss()
+                    showMusicPlayer = false
+                    forceVideoForNextSession = true
+                    activePlayer = sess
+                }
+            )
+        }
+    }
+    }}
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
