@@ -1003,15 +1003,20 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                     }
                     TvSideRail(
                         isCarMode = TvMode.isCar(context),
-                        currentRoute = tvRoute,
+                        currentRoute = if (showMusicHub) "music" else tvRoute,
                         onSelectRoute = { r ->
-                            selectedTab = when (r) {
-                                "home" -> 0
-                                "search" -> 1
-                                "live" -> 2
-                                "history" -> 3
-                                "library" -> 3
-                                else -> 4
+                            if (r == "music") {
+                                showMusicHub = true
+                            } else {
+                                showMusicHub = false
+                                selectedTab = when (r) {
+                                    "home" -> 0
+                                    "search" -> 1
+                                    "live" -> 2
+                                    "history" -> 3
+                                    "library" -> 3
+                                    else -> 4
+                                }
                             }
                         },
                         onOpenQrPush = { showTvQrPushDialog = true },
