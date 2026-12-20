@@ -7,10 +7,23 @@ import android.content.res.Configuration
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.FocusInteraction
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.invalidateDraw
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -91,16 +104,91 @@ object TvMode {
         get() = BuildConfig.SOLIS_ABI_TAG
 }
 
+object TvFocusIndication : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        TvFocusIndicationNode(interactionSource)
+
+    override fun equals(other: Any?): Boolean = other === this
+    override fun hashCode(): Int = System.identityHashCode(this)
+
+    private class TvFocusIndicationNode(
+        private val interactionSource: InteractionSource
+    ) : androidx.compose.ui.Modifier.Node(), DrawModifierNode {
+        private var isFocused = false
+        private var isPressed = false
+
+        override fun onAttach() {
+            coroutineScope.launch {
+                var focusCount = 0
+                var pressCount = 0
+                interactionSource.interactions.collect { interaction ->
+                    when (interaction) {
+                        is FocusInteraction.Focus -> focusCount++
+                        is FocusInteraction.Unfocus -> focusCount = (focusCount - 1).coerceAtLeast(0)
+                        is PressInteraction.Press -> pressCount++
+                        is PressInteraction.Release, is PressInteraction.Cancel ->
+                            pressCount = (pressCount - 1).coerceAtLeast(0)
+                    }
+                    val nextFocused = focusCount > 0
+                    val nextPressed = pressCount > 0
+                    if (nextFocused != isFocused || nextPressed != isPressed) {
+                        isFocused = nextFocused
+                        isPressed = nextPressed
+                        invalidateDraw()
+                    }
+                }
+            }
+        }
+
+        override fun ContentDrawScope.draw() {
+            drawContent()
+            if (isFocused || isPressed) {
+                val r = 10.dp.toPx().coerceAtMost(minOf(size.width, size.height) * 0.45f)
+                val cr = CornerRadius(r, r)
+                // 1. 明显提亮底色，电视远距离一眼锁定位置
+                drawRoundRect(
+                    color = if (isPressed) Color(0x4DFFFFFF) else Color(0x3300F5D4),
+                    cornerRadius = cr
+                )
+                // 2. 外层青绿光晕描边
+                val outerStroke = 5.dp.toPx()
+                drawRoundRect(
+                    color = Color(0xCC00F5D4),
+                    topLeft = Offset(outerStroke * 0.25f, outerStroke * 0.25f),
+                    size = Size(
+                        (size.width - outerStroke * 0.5f).coerceAtLeast(1f),
+                        (size.height - outerStroke * 0.5f).coerceAtLeast(1f)
+                    ),
+                    cornerRadius = cr,
+                    style = Stroke(width = outerStroke)
+                )
+                // 3. 内层高对比纯白实心焦点框
+                val innerStroke = 2.5.dp.toPx()
+                drawRoundRect(
+                    color = Color.White,
+                    topLeft = Offset(innerStroke * 0.5f, innerStroke * 0.5f),
+                    size = Size(
+                        (size.width - innerStroke).coerceAtLeast(1f),
+                        (size.height - innerStroke).coerceAtLeast(1f)
+                    ),
+                    cornerRadius = cr,
+                    style = Stroke(width = innerStroke)
+                )
+            }
+        }
+    }
+}
+
 fun Modifier.tvFocusableCard(
     cornerRadius: Dp = 12.dp,
     focusedScale: Float = 1.045f,
-    focusedBorderColor: Color = Color(0xFF34D399),
+    focusedBorderColor: Color = Color.White,
     onClick: () -> Unit
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (focused) focusedScale else 1f,
-        animationSpec = tween(durationMillis = 120),
+        animationSpec = tween(durationMillis = 80),
         label = "tvFocusScale"
     )
     val shape = RoundedCornerShape(cornerRadius)
@@ -109,7 +197,9 @@ fun Modifier.tvFocusableCard(
         .onFocusChanged { focused = it.isFocused }
         .then(
             if (focused) {
-                Modifier.border(2.5.dp, focusedBorderColor, shape)
+                Modifier
+                    .border(3.5.dp, Color(0xFF00F5D4), shape)
+                    .border(2.dp, focusedBorderColor, shape)
             } else {
                 Modifier
             }
@@ -209,13 +299,13 @@ fun TvSideRail(
                 val selected = currentRoute == item.route
                 var focused by remember { mutableStateOf(false) }
                 val bg = when {
-                    focused -> Color(0xFF10B981).copy(alpha = 0.28f)
-                    selected -> Color(0xFF10B981).copy(alpha = 0.16f)
+                    focused -> Color(0xFF00E5B0)
+                    selected -> Color(0xFF10B981).copy(alpha = 0.22f)
                     else -> Color.Transparent
                 }
                 val borderStroke = when {
-                    focused -> BorderStroke(2.dp, Color(0xFF34D399))
-                    selected -> BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f))
+                    focused -> BorderStroke(3.dp, Color.White)
+                    selected -> BorderStroke(1.5.dp, Color(0xFF34D399).copy(alpha = 0.65f))
                     else -> null
                 }
                 Surface(
@@ -225,6 +315,7 @@ fun TvSideRail(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(if (isCarMode) 52.dp else 44.dp)
+                        .scale(if (focused) 1.04f else 1f)
                         .clip(RoundedCornerShape(12.dp))
                         .onFocusChanged { focused = it.isFocused }
                         .onKeyEvent { ev ->
@@ -246,14 +337,22 @@ fun TvSideRail(
                         Icon(
                             imageVector = item.icon,
                             contentDescription = item.label,
-                            tint = if (selected || focused) Color(0xFF6EE7B7) else Color(0xFFB4C9D8),
+                            tint = when {
+                                focused -> Color(0xFF042219)
+                                selected -> Color(0xFF6EE7B7)
+                                else -> Color(0xFFB4C9D8)
+                            },
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
                             text = item.label,
-                            color = if (selected || focused) Color.White else Color(0xFFC9DAE6),
+                            color = when {
+                                focused -> Color(0xFF042219)
+                                selected -> Color.White
+                                else -> Color(0xFFC9DAE6)
+                            },
                             fontSize = 14.sp,
-                            fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal
+                            fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Normal
                         )
                     }
                 }
@@ -264,11 +363,12 @@ fun TvSideRail(
         var qrFocused by remember { mutableStateOf(false) }
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = if (qrFocused) Color(0xFF10B981).copy(alpha = 0.28f) else Color.White.copy(alpha = 0.06f),
-            border = if (qrFocused) BorderStroke(2.dp, Color(0xFF34D399)) else BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+            color = if (qrFocused) Color(0xFF00E5B0) else Color.White.copy(alpha = 0.08f),
+            border = if (qrFocused) BorderStroke(3.dp, Color.White) else BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(42.dp)
+                .scale(if (qrFocused) 1.04f else 1f)
                 .clip(RoundedCornerShape(12.dp))
                 .onFocusChanged { qrFocused = it.isFocused }
                 .onKeyEvent { ev ->
@@ -290,15 +390,15 @@ fun TvSideRail(
                 Icon(
                     imageVector = Icons.Default.QrCode2,
                     contentDescription = "扫码推源",
-                    tint = Color(0xFF6EE7B7),
+                    tint = if (qrFocused) Color(0xFF042219) else Color(0xFF6EE7B7),
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = "扫码推源",
-                    color = Color(0xFFE6F4FA),
+                    color = if (qrFocused) Color(0xFF042219) else Color(0xFFE6F4FA),
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = if (qrFocused) FontWeight.Bold else FontWeight.Medium
                 )
             }
         }

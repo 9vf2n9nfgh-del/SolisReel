@@ -198,9 +198,12 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import com.solisreel.android.tv.TvFocusIndication
 import com.solisreel.android.tv.TvMode
 import com.solisreel.android.tv.TvQrPushDialog
 import com.solisreel.android.tv.TvSideRail
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -563,6 +566,11 @@ val defaultCols = if (TvMode.isCarFlavor) 5 else 3
             }
 
             SolisTheme(themeName = themeName, fontScale = fontScale) {
+                val isTvRoot = remember { TvMode.isTv(this@MainActivity) }
+                val tvEffectiveIndication = if (isTvRoot) TvFocusIndication else LocalIndication.current
+                androidx.compose.runtime.CompositionLocalProvider(
+                    LocalIndication provides tvEffectiveIndication
+                ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
@@ -604,6 +612,7 @@ onPosterColumnsChange = { val v = it.coerceIn(2, 6); posterColumns = v; getShare
                             )
                         }
                     }
+                }
                 }
             }
         }
@@ -975,12 +984,17 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                                 })
                             }
                             val obj = res as? JSONObject ?: JSONObject()
-                            val count = obj.optInt("imported_count", obj.optInt("sources_count", 0))
+                            val vodCount = obj.optInt(
+                                "vodCount",
+                                obj.optInt("vod_count", obj.optInt("source_count", obj.optInt("imported_count", 0)))
+                            )
+                            val liveCount = obj.optInt("liveCount", obj.optInt("live_count", 0))
+                            val summaryMsg = "导入成功：点播 $vodCount / 直播 $liveCount"
                             android.os.Handler(android.os.Looper.getMainLooper()).post {
                                 homeRefreshTick++
-                                Toast.makeText(context, "扫码推源成功，已导入 $count 个线路", Toast.LENGTH_LONG).show()
+                                Toast.makeText(context, "扫码推源成功，$summaryMsg", Toast.LENGTH_LONG).show()
                             }
-                            true to "导入成功（共 $count 个线路）"
+                            true to summaryMsg
                         } catch (t: Throwable) {
                             false to (t.message ?: "订阅解析失败")
                         }
@@ -1031,20 +1045,25 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                 androidx.compose.animation.AnimatedContent(
                     targetState = selectedTab,
                     transitionSpec = {
-                        val dur = 260
-                        when ((targetState + initialState + (System.currentTimeMillis() / 100L).toInt()).let { kotlin.math.abs(it) % 4 }) {
-                            0 -> (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
-                                androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(dur)) { it / 12 })
-                                .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
-                            1 -> (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
-                                androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(dur)) { it / 10 })
-                                .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
-                            2 -> (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
-                                androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(dur), initialScale = 0.96f))
-                                .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
-                            else -> (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
-                                androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(dur)) { -it / 10 })
-                                .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
+                        if (isTvLayout) {
+                            androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(70))
+                                .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(50)))
+                        } else {
+                            val dur = 260
+                            when ((targetState + initialState + (System.currentTimeMillis() / 100L).toInt()).let { kotlin.math.abs(it) % 4 }) {
+                                0 -> (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
+                                    androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(dur)) { it / 12 })
+                                    .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
+                                1 -> (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
+                                    androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(dur)) { it / 10 })
+                                    .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
+                                2 -> (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
+                                    androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(dur), initialScale = 0.96f))
+                                    .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
+                                else -> (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
+                                    androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(dur)) { -it / 10 })
+                                    .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
+                            }
                         }
                     },
                     label = "tab_random_fx"
@@ -3850,20 +3869,40 @@ Toast.makeText(context, "\u5df2\u5bfc\u51fa\u5230 $savedPath", Toast.LENGTH_SHOR
                         Text(text = qrStatusText, style = MaterialTheme.typography.bodySmall)
                     } else {
                         val qrData = session.qrData.trim()
-                        if (qrData.startsWith("http", ignoreCase = true)) {
-                            AsyncImage(model = qrData, contentDescription = "UC TV 二维码", modifier = Modifier.size(220.dp))
-                        } else {
-                            val qrBitmap = remember(qrData) {
-                                runCatching {
-                                    val base64Part = qrData.substringAfter("base64,", qrData)
-                                    val bytes = Base64.decode(base64Part, Base64.DEFAULT)
-                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                }.getOrNull()
-                            }
-                            if (qrBitmap != null) {
-                                Image(bitmap = qrBitmap.asImageBitmap(), contentDescription = "UC TV 二维码", modifier = Modifier.size(220.dp))
-                            } else {
-                                Text(text = "二维码解析失败", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                        val isTvQr = remember { TvMode.isTv(context) }
+                        val qrSizeDp = if (isTvQr) 280.dp else 220.dp
+                        Surface(
+                            color = Color.White,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.padding(4.dp)
+                        ) {
+                            Box(modifier = Modifier.padding(14.dp), contentAlignment = Alignment.Center) {
+                                if (qrData.startsWith("http", ignoreCase = true)) {
+                                    AsyncImage(
+                                        model = qrData,
+                                        contentDescription = "UC TV 二维码",
+                                        filterQuality = FilterQuality.None,
+                                        modifier = Modifier.size(qrSizeDp)
+                                    )
+                                } else {
+                                    val qrBitmap = remember(qrData) {
+                                        runCatching {
+                                            val base64Part = qrData.substringAfter("base64,", qrData)
+                                            val bytes = Base64.decode(base64Part, Base64.DEFAULT)
+                                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                        }.getOrNull()
+                                    }
+                                    if (qrBitmap != null) {
+                                        Image(
+                                            bitmap = qrBitmap.asImageBitmap(),
+                                            contentDescription = "UC TV 二维码",
+                                            filterQuality = FilterQuality.None,
+                                            modifier = Modifier.size(qrSizeDp)
+                                        )
+                                    } else {
+                                        Text(text = "二维码解析失败", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
                             }
                         }
                         Text(text = qrStatusText, style = MaterialTheme.typography.bodySmall)
@@ -4043,15 +4082,19 @@ showDriveWebDialog = false
                         Button(
                             onClick = {
                                 isDesktopMode = !isDesktopMode
+                                val tvWebScale = if (TvMode.isTv(context)) 100 else 35
                                 webViewRef?.let { wv ->
                                     wv.settings.userAgentString = if (isDesktopMode) desktopUa else defaultMobileUa
-                                    wv.setInitialScale(if (isDesktopMode) 35 else 0); wv.reload()
+                                    wv.setInitialScale(if (isDesktopMode) tvWebScale else 0); wv.reload()
                                 }
                             }
                         ) {
                             Text(if (isDesktopMode) "切手机版" else "切桌面扫码版")
                         }
                     }
+                    val isTvDriveWeb = remember { TvMode.isTv(context) }
+                    val desktopScalePct = if (isTvDriveWeb) 100 else 35
+                    val desktopViewportScale = if (isTvDriveWeb) "1.0" else "0.35"
                     AndroidView(
                         factory = { ctx ->
                             WebView(ctx).apply {
@@ -4059,13 +4102,13 @@ showDriveWebDialog = false
                                 settings.domStorageEnabled = true
                                 defaultMobileUa = settings.userAgentString.orEmpty().replace("; wv", "").replace(";wv", "").ifBlank { "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36" }
                                 settings.userAgentString = if (isDesktopMode) desktopUa else defaultMobileUa
-                                settings.useWideViewPort = true
-                                settings.loadWithOverviewMode = true
+                                settings.useWideViewPort = !isTvDriveWeb
+                                settings.loadWithOverviewMode = !isTvDriveWeb
                                 settings.setSupportZoom(true)
                                 settings.builtInZoomControls = true
                                 settings.displayZoomControls = false
                                 settings.databaseEnabled = true
-                                settings.javaScriptCanOpenWindowsAutomatically = true; settings.setSupportMultipleWindows(false); setInitialScale(if (isDesktopMode) 35 else 0)
+                                settings.javaScriptCanOpenWindowsAutomatically = true; settings.setSupportMultipleWindows(false); setInitialScale(if (isDesktopMode) desktopScalePct else 0)
                                 settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                                 CookieManager.getInstance().setAcceptCookie(true)
                                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true) 
@@ -4074,7 +4117,7 @@ showDriveWebDialog = false
                                 webViewClient = object : WebViewClient() { 
                                     override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?): Boolean = !request?.url?.scheme.isNullOrBlank() && !request?.url?.scheme.equals("http", ignoreCase = true) && !request?.url?.scheme.equals("https", ignoreCase = true)
                                     @Deprecated("Deprecated in Java") override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean = !url.isNullOrBlank() && !url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)
-                                    private fun injectDesktopViewport(view: WebView?) { if (isDesktopMode) { view?.evaluateJavascript("(function(){try{Object.defineProperty(navigator,'maxTouchPoints',{get:function(){return 0;},configurable:true});}catch(e){}var m=document.querySelector('meta[name=\"viewport\"]');if(!m){m=document.createElement('meta');m.name='viewport';(document.head||document.documentElement).appendChild(m);}m.setAttribute('content','width=1280, initial-scale=0.35');})();", null) } }; override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) { super.onPageStarted(view, url, favicon); injectDesktopViewport(view) }; override fun onPageFinished(view: WebView?, url: String?) { injectDesktopViewport(view);
+                                    private fun injectDesktopViewport(view: WebView?) { if (isDesktopMode) { view?.evaluateJavascript("(function(){try{Object.defineProperty(navigator,'maxTouchPoints',{get:function(){return 0;},configurable:true});}catch(e){}var m=document.querySelector('meta[name=\"viewport\"]');if(!m){m=document.createElement('meta');m.name='viewport';(document.head||document.documentElement).appendChild(m);}m.setAttribute('content','width=1280, initial-scale=${desktopViewportScale}');})();", null) } }; override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) { super.onPageStarted(view, url, favicon); injectDesktopViewport(view) }; override fun onPageFinished(view: WebView?, url: String?) { injectDesktopViewport(view);
                                         if (!url.isNullOrBlank()) {
                                             currentUrl = url
                                             urlInput = url
@@ -4085,7 +4128,7 @@ showDriveWebDialog = false
                                 webViewRef = this
                             }
                         },
-                        update = { wv -> wv.settings.setSupportMultipleWindows(false); wv.setInitialScale(if (isDesktopMode) 35 else 0) }, modifier = Modifier
+                        update = { wv -> wv.settings.setSupportMultipleWindows(false); wv.setInitialScale(if (isDesktopMode) desktopScalePct else 0) }, modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
                     )
@@ -5389,8 +5432,8 @@ fun Media3PlayerOverlay(
                 }
             }
 playerAutoAuthProvider?.let { authProv ->
-    if (authProv == "uc") { var qrSession by remember(authProv) { mutableStateOf<UcTvQrSession?>(null) }; var statusText by remember(authProv) { mutableStateOf("正在生成 UC TV 登录二维码...") }; LaunchedEffect(authProv) { val createRes = withContext(Dispatchers.IO) { UcTvOAuth.create() }; val s = createRes.getOrNull(); if (s == null) { statusText = "二维码生成失败：${createRes.exceptionOrNull()?.message ?: "网络异常"}"; return@LaunchedEffect }; qrSession = s; statusText = "请使用手机 UC 浏览器扫码登录"; while (playerAutoAuthProvider == "uc") { delay(2000L); val pollRes = withContext(Dispatchers.IO) { UcTvOAuth.poll(s) }; when (pollRes) { is UcTvPollResult.Pending -> {}; is UcTvPollResult.Expired -> { statusText = "二维码已过期，请关闭重试"; break }; is UcTvPollResult.Error -> { statusText = "轮询失败：${pollRes.message}"; break }; is UcTvPollResult.Authorized -> { statusText = "授权成功，正在保存凭证..."; val exRes = withContext(Dispatchers.IO) { UcTvOAuth.exchange(s, pollRes.code) }; val fullJson = exRes.getOrNull(); if (!fullJson.isNullOrBlank()) { withContext(Dispatchers.IO) { SolisNative.call("save_drive_cookie", JSONObject().apply { put("provider", "uc_tv"); put("cookie", fullJson) }); SolisNative.call("save_drive_cookie", JSONObject().apply { put("provider", "uc_tv_device_id"); put("cookie", s.deviceId) }); val updated = AndroidSpiderBridge.readDriveCookiesFromDisk(context).toMutableMap(); updated["uc_tv"] = fullJson; updated["uc_tv_device_id"] = s.deviceId; AndroidSpiderBridge.writeDriveCookiesToDisk(context, updated) }; Toast.makeText(context, "UC 授权成功，自动续播中", Toast.LENGTH_SHORT).show(); playerAutoAuthProvider = null; playErrorMsg = null; reloadNonce += 1 } else { statusText = "换取令牌失败：${exRes.exceptionOrNull()?.message ?: "未知错误"}" }; break } } } }; Dialog(onDismissRequest = { playerAutoAuthProvider = null }) { Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) { Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) { Text("UC 网盘扫码登录", style = MaterialTheme.typography.titleMedium); val qrRaw = qrSession?.qrData?.trim().orEmpty(); if (qrRaw.startsWith("http", ignoreCase = true)) { AsyncImage(model = qrRaw, contentDescription = null, modifier = Modifier.size(200.dp)) } else if (qrRaw.isNotEmpty()) { val bmp = remember(qrRaw) { runCatching { val b64 = qrRaw.substringAfter("base64,", qrRaw); val bytes = Base64.decode(b64, Base64.DEFAULT); BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }; if (bmp != null) Image(bitmap = bmp, contentDescription = null, modifier = Modifier.size(200.dp)) else CircularProgressIndicator() } else { CircularProgressIndicator() }; Text(statusText, style = MaterialTheme.typography.bodySmall); TextButton(onClick = { playerAutoAuthProvider = null }) { Text("取消") } } } } }
-    else { val loginUrl = when (authProv) { "baidu" -> "https" + "://" + "pan." + "baidu" + ".com"; "pan115" -> "https" + "://" + "115" + ".com"; "aliyun" -> "https" + "://" + "www." + "alipan" + ".com/sign/in"; else -> "https" + "://" + "pan." + "quark" + ".cn" }; val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"; LaunchedEffect(authProv) { val cm = CookieManager.getInstance(); cm.setAcceptCookie(true); while (playerAutoAuthProvider == authProv) { delay(1500L); val cookieStr = cm.getCookie(loginUrl).orEmpty(); val ok = when (authProv) { "quark" -> cookieStr.contains("__pus=") && cookieStr.contains("__puus="); "baidu" -> cookieStr.contains("BDUSS=") && cookieStr.contains("STOKEN="); "pan115" -> cookieStr.contains("UID=") && cookieStr.contains("CID=") && cookieStr.contains("SEID="); "aliyun" -> cookieStr.contains("refresh_token") || cookieStr.contains("token=") || cookieStr.contains("SESSIONID="); else -> cookieStr.isNotBlank() }; if (ok) { withContext(Dispatchers.IO) { SolisNative.call("save_drive_cookie", JSONObject().apply { put("provider", authProv); put("cookie", cookieStr) }); val updated = AndroidSpiderBridge.readDriveCookiesFromDisk(context).toMutableMap(); updated[authProv] = cookieStr; AndroidSpiderBridge.writeDriveCookiesToDisk(context, updated) }; Toast.makeText(context, "登录成功，自动续播中", Toast.LENGTH_SHORT).show(); playerAutoAuthProvider = null; playErrorMsg = null; reloadNonce += 1; break } } }; Dialog(onDismissRequest = { playerAutoAuthProvider = null }) { Surface(modifier = Modifier.fillMaxWidth(0.92f).fillMaxHeight(0.85f), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) { Column(modifier = Modifier.fillMaxSize()) { Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Text("${authProv.uppercase()} 扫码登录", style = MaterialTheme.typography.titleMedium); TextButton(onClick = { playerAutoAuthProvider = null }) { Text("关闭") } }; AndroidView(modifier = Modifier.weight(1f).fillMaxWidth(), factory = { ctx -> WebView(ctx).apply { settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.useWideViewPort = true; settings.loadWithOverviewMode = true; settings.userAgentString = desktopUa; CookieManager.getInstance().setAcceptThirdPartyCookies(this, true); webViewClient = WebViewClient(); loadUrl(loginUrl) } }) } } } }
+    if (authProv == "uc") { var qrSession by remember(authProv) { mutableStateOf<UcTvQrSession?>(null) }; var statusText by remember(authProv) { mutableStateOf("正在生成 UC TV 登录二维码...") }; LaunchedEffect(authProv) { val createRes = withContext(Dispatchers.IO) { UcTvOAuth.create() }; val s = createRes.getOrNull(); if (s == null) { statusText = "二维码生成失败：${createRes.exceptionOrNull()?.message ?: "网络异常"}"; return@LaunchedEffect }; qrSession = s; statusText = "请使用手机 UC 浏览器扫码登录"; while (playerAutoAuthProvider == "uc") { delay(2000L); val pollRes = withContext(Dispatchers.IO) { UcTvOAuth.poll(s) }; when (pollRes) { is UcTvPollResult.Pending -> {}; is UcTvPollResult.Expired -> { statusText = "二维码已过期，请关闭重试"; break }; is UcTvPollResult.Error -> { statusText = "轮询失败：${pollRes.message}"; break }; is UcTvPollResult.Authorized -> { statusText = "授权成功，正在保存凭证..."; val exRes = withContext(Dispatchers.IO) { UcTvOAuth.exchange(s, pollRes.code) }; val fullJson = exRes.getOrNull(); if (!fullJson.isNullOrBlank()) { withContext(Dispatchers.IO) { SolisNative.call("save_drive_cookie", JSONObject().apply { put("provider", "uc_tv"); put("cookie", fullJson) }); SolisNative.call("save_drive_cookie", JSONObject().apply { put("provider", "uc_tv_device_id"); put("cookie", s.deviceId) }); val updated = AndroidSpiderBridge.readDriveCookiesFromDisk(context).toMutableMap(); updated["uc_tv"] = fullJson; updated["uc_tv_device_id"] = s.deviceId; AndroidSpiderBridge.writeDriveCookiesToDisk(context, updated) }; Toast.makeText(context, "UC 授权成功，自动续播中", Toast.LENGTH_SHORT).show(); playerAutoAuthProvider = null; playErrorMsg = null; reloadNonce += 1 } else { statusText = "换取令牌失败：${exRes.exceptionOrNull()?.message ?: "未知错误"}" }; break } } } }; val qrSizeDp = if (TvMode.isTv(context)) 280.dp else 220.dp; Dialog(onDismissRequest = { playerAutoAuthProvider = null }) { Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) { Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) { Text("UC 网盘扫码登录", style = MaterialTheme.typography.titleMedium); val qrRaw = qrSession?.qrData?.trim().orEmpty(); Surface(color = Color.White, shape = RoundedCornerShape(14.dp)) { Box(modifier = Modifier.padding(14.dp), contentAlignment = Alignment.Center) { if (qrRaw.startsWith("http", ignoreCase = true)) { AsyncImage(model = qrRaw, contentDescription = null, filterQuality = FilterQuality.None, modifier = Modifier.size(qrSizeDp)) } else if (qrRaw.isNotEmpty()) { val bmp = remember(qrRaw) { runCatching { val b64 = qrRaw.substringAfter("base64,", qrRaw); val bytes = Base64.decode(b64, Base64.DEFAULT); BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }; if (bmp != null) Image(bitmap = bmp, contentDescription = null, filterQuality = FilterQuality.None, modifier = Modifier.size(qrSizeDp)) else CircularProgressIndicator() } else { CircularProgressIndicator() } } }; Text(statusText, style = MaterialTheme.typography.bodySmall); TextButton(onClick = { playerAutoAuthProvider = null }) { Text("取消") } } } } }
+    else { val loginUrl = when (authProv) { "baidu" -> "https" + "://" + "pan." + "baidu" + ".com"; "pan115" -> "https" + "://" + "115" + ".com"; "aliyun" -> "https" + "://" + "www." + "alipan" + ".com/sign/in"; else -> "https" + "://" + "pan." + "quark" + ".cn" }; val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"; val isTvAuthWeb = TvMode.isTv(context); LaunchedEffect(authProv) { val cm = CookieManager.getInstance(); cm.setAcceptCookie(true); while (playerAutoAuthProvider == authProv) { delay(1500L); val cookieStr = cm.getCookie(loginUrl).orEmpty(); val ok = when (authProv) { "quark" -> cookieStr.contains("__pus=") && cookieStr.contains("__puus="); "baidu" -> cookieStr.contains("BDUSS=") && cookieStr.contains("STOKEN="); "pan115" -> cookieStr.contains("UID=") && cookieStr.contains("CID=") && cookieStr.contains("SEID="); "aliyun" -> cookieStr.contains("refresh_token") || cookieStr.contains("token=") || cookieStr.contains("SESSIONID="); else -> cookieStr.isNotBlank() }; if (ok) { withContext(Dispatchers.IO) { SolisNative.call("save_drive_cookie", JSONObject().apply { put("provider", authProv); put("cookie", cookieStr) }); val updated = AndroidSpiderBridge.readDriveCookiesFromDisk(context).toMutableMap(); updated[authProv] = cookieStr; AndroidSpiderBridge.writeDriveCookiesToDisk(context, updated) }; Toast.makeText(context, "登录成功，自动续播中", Toast.LENGTH_SHORT).show(); playerAutoAuthProvider = null; playErrorMsg = null; reloadNonce += 1; break } } }; Dialog(onDismissRequest = { playerAutoAuthProvider = null }) { Surface(modifier = Modifier.fillMaxWidth(if (isTvAuthWeb) 0.94f else 0.92f).fillMaxHeight(if (isTvAuthWeb) 0.92f else 0.85f), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) { Column(modifier = Modifier.fillMaxSize()) { Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Text("${authProv.uppercase()} 扫码登录", style = MaterialTheme.typography.titleMedium); TextButton(onClick = { playerAutoAuthProvider = null }) { Text("关闭") } }; AndroidView(modifier = Modifier.weight(1f).fillMaxWidth(), factory = { ctx -> WebView(ctx).apply { settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.useWideViewPort = !isTvAuthWeb; settings.loadWithOverviewMode = !isTvAuthWeb; if (isTvAuthWeb) setInitialScale(110); settings.userAgentString = desktopUa; CookieManager.getInstance().setAcceptThirdPartyCookies(this, true); webViewClient = WebViewClient(); loadUrl(loginUrl) } }) } } } }
 }
 if (showDownloaderPickerDialog) {
     val dlUrl = downloadDirectUrl.orEmpty().ifBlank { resolvedUrl.orEmpty() }.ifBlank { session.directUrl }.trim()
