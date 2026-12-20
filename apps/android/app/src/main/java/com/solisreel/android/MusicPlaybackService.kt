@@ -74,8 +74,22 @@ data class MusicPlaybackState(
     val playMode: MusicPlayMode = MusicPlayMode.SEQUENCE,
     val lyrics: List<LyricLine> = emptyList(),
     val lyricsLoading: Boolean = false,
-    val errorMsg: String? = null
+    val errorMsg: String? = null,
+    val autoSwitchToVideoSession: PlayerSession? = null
 )
+
+fun isLikelyAudioUrl(url: String): Boolean {
+    val clean = url.trim().lowercase().substringBefore('?').substringBefore('#')
+    if (clean.startsWith("lxplay://")) return true
+    val audioExts = listOf(".mp3", ".flac", ".wav", ".aac", ".m4a", ".ogg", ".opus", ".ape")
+    return audioExts.any { clean.endsWith(it) }
+}
+
+fun isLikelyVideoUrl(url: String): Boolean {
+    val clean = url.trim().lowercase().substringBefore('?').substringBefore('#')
+    val videoExts = listOf(".mp4", ".m3u8", ".mkv", ".flv", ".ts", ".webm", ".mov", ".avi", ".m4v")
+    return videoExts.any { clean.endsWith(it) }
+}
 
 fun isMusicSession(session: PlayerSession): Boolean {
     if (session.isLive) return false
@@ -340,6 +354,8 @@ object MusicPlaybackManager {
     private var tickerJob: Job? = null
     private var coverBitmap: Bitmap? = null
     private var coverBitmapUrl: String = ""
+    @Volatile
+    private var forceAudioMode: Boolean = false
 
     internal var onServiceUpdate: (() -> Unit)? = null
 
@@ -409,19 +425,25 @@ object MusicPlaybackManager {
         }
     }
 
-    fun startSession(context: Context, session: PlayerSession) {
+    fun startSession(context: Context, session: PlayerSession, forceAudio: Boolean = false) {
         appContext = context.applicationContext
+        forceAudioMode = forceAudio
         val idx = session.currentIndex.coerceIn(0, (session.episodes.size - 1).coerceAtLeast(0))
         _state.update {
             it.copy(
                 active = true,
                 session = session.copy(currentIndex = idx),
                 currentIndex = idx,
-                errorMsg = null
+                errorMsg = null,
+                autoSwitchToVideoSession = null
             )
         }
         startForegroundService(context.applicationContext)
         playIndex(idx)
+    }
+
+    fun clearAutoSwitchToVideo() {
+        _state.update { it.copy(autoSwitchToVideoSession = null) }
     }
 
     fun playIndex(index: Int) {
@@ -497,6 +519,29 @@ object MusicPlaybackManager {
                 if (!playUrl.startsWith("http://", ignoreCase = true) && !playUrl.startsWith("https://", ignoreCase = true)) {
                     _state.update { it.copy(isResolving = false, errorMsg = "未能解析到有效的音频播放地址") }
                     onServiceUpdate?.invoke()
+                    return@launch
+                }
+
+                // Auto-switch to video mode if resolved stream is actually video (unless user manually forced audio)
+                if (!forceAudioMode && isLikelyVideoUrl(playUrl)) {
+                    val videoSession = session.copy(
+                        currentIndex = safeIdx,
+                        directUrl = playUrl,
+                        headers = headers
+                    )
+                    exoPlayer?.stop()
+                    exoPlayer?.clearMediaItems()
+                    _state.update {
+                        it.copy(
+                            active = false,
+                            isPlaying = false,
+                            isResolving = false,
+                            autoSwitchToVideoSession = videoSession
+                        )
+                    }
+                    appContext?.let { c ->
+                        runCatching { c.stopService(Intent(c, MusicPlaybackService::class.java)) }
+                    }
                     return@launch
                 }
 
