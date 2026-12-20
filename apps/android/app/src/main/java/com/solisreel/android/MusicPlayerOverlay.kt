@@ -75,6 +75,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import android.content.Context
+import androidx.compose.foundation.Canvas
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+
 import com.solisreel.android.core.SolisNative
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -116,14 +131,217 @@ private fun activeLyricIndex(lyrics: List<LyricLine>, posMs: Long): Int {
     return ans
 }
 
+
+enum class MusicVisualizerStyle(val label: String) {
+    BARS("律动"),
+    RING("环波"),
+    WAVE("波浪"),
+    PARTICLES("星尘"),
+    OFF("关");
+
+    fun next(): MusicVisualizerStyle {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
+    }
+}
+
+private fun loadVisualizerStyle(context: Context): MusicVisualizerStyle {
+    val saved = context.getSharedPreferences("solis_music_prefs", Context.MODE_PRIVATE)
+        .getString("visualizer_style", MusicVisualizerStyle.BARS.name)
+    return runCatching { MusicVisualizerStyle.valueOf(saved ?: "") }.getOrDefault(MusicVisualizerStyle.BARS)
+}
+
+private fun saveVisualizerStyle(context: Context, style: MusicVisualizerStyle) {
+    context.getSharedPreferences("solis_music_prefs", Context.MODE_PRIVATE)
+        .edit()
+        .putString("visualizer_style", style.name)
+        .apply()
+}
+
+@Composable
+private fun rememberVisualizerPhase(isPlaying: Boolean): Pair<Float, Float> {
+    var phase by remember { mutableFloatStateOf(0f) }
+    var energy by remember { mutableFloatStateOf(0f) }
+    var lastNanos by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(isPlaying) {
+        lastNanos = 0L
+        while (true) {
+            withFrameNanos { now ->
+                val dt = if (lastNanos == 0L) 0.016f else ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                lastNanos = now
+                val targetEnergy = if (isPlaying) 1f else 0f
+                energy += (targetEnergy - energy) * (dt * 6f).coerceAtMost(1f)
+                if (energy > 0.005f) {
+                    phase += dt * (2.6f + 0.4f * energy)
+                }
+            }
+            if (!isPlaying && energy < 0.005f) {
+                energy = 0f
+                break
+            }
+        }
+    }
+    return phase to energy
+}
+
+private fun bandValue(index: Int, total: Int, phase: Float, seed: Int): Float {
+    val norm = index.toFloat() / total.coerceAtLeast(1).toFloat()
+    val s = (seed % 97) * 0.13f
+    val bass = 0.55f + 0.45f * sin(phase * 1.9f + norm * 3.1f + s)
+    val mid = 0.5f + 0.5f * sin(phase * 3.4f - norm * 7.8f + s * 1.7f)
+    val treble = 0.5f + 0.5f * cos(phase * 5.2f + norm * 14.5f - s * 0.9f)
+    val envelope = 0.45f + 0.55f * sin(norm * PI.toFloat()).coerceAtLeast(0.15f)
+    return ((bass * 0.48f + mid * 0.34f + treble * 0.18f) * envelope).coerceIn(0.08f, 1f)
+}
+
+@Composable
+private fun MusicSpectrumOverlay(
+    style: MusicVisualizerStyle,
+    isPlaying: Boolean,
+    seed: Int,
+    modifier: Modifier = Modifier
+) {
+    if (style == MusicVisualizerStyle.OFF || style == MusicVisualizerStyle.RING) return
+    val (phase, energy) = rememberVisualizerPhase(isPlaying)
+    val peakLevels = remember { FloatArray(32) { 0f } }
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+
+        when (style) {
+            MusicVisualizerStyle.BARS -> {
+                val count = 32
+                val gap = 4.dp.toPx()
+                val barW = ((w - gap * (count - 1)) / count).coerceAtLeast(3f)
+                for (i in 0 until count) {
+                    val v = bandValue(i, count, phase, seed) * energy
+                    val curH = (h * 0.10f + h * 0.82f * v).coerceAtMost(h)
+                    val prevPeak = peakLevels[i]
+                    val nextPeak = if (curH >= prevPeak) curH else (prevPeak - h * 0.018f).coerceAtLeast(curH)
+                    peakLevels[i] = nextPeak
+
+                    val x = i * (barW + gap)
+                    val topY = h - curH
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color(0xFFFFDE7D), Color(0xFFF3B848), Color(0x55F3B848)),
+                            startY = topY,
+                            endY = h
+                        ),
+                        topLeft = Offset(x, topY),
+                        size = Size(barW, curH),
+                        cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                    )
+                    if (energy > 0.02f) {
+                        val capY = (h - nextPeak - 4.dp.toPx()).coerceAtLeast(0f)
+                        drawRoundRect(
+                            color = Color(0xEEFFF2C2),
+                            topLeft = Offset(x, capY),
+                            size = Size(barW, 2.5.dp.toPx()),
+                            cornerRadius = CornerRadius(2f, 2f)
+                        )
+                    }
+                }
+            }
+
+            MusicVisualizerStyle.WAVE -> {
+                val layers = listOf(
+                    Triple(Color(0xAAF5C463), 1.0f, 0f),
+                    Triple(Color(0x66FF9E44), 1.45f, 1.8f),
+                    Triple(Color(0x44FFE699), 0.72f, 3.5f)
+                )
+                val centerY = h * 0.56f
+                for ((color, freqScale, phaseOff) in layers) {
+                    val path = Path()
+                    val steps = 48
+                    for (i in 0..steps) {
+                        val t = i.toFloat() / steps
+                        val x = t * w
+                        val edgeFade = sin(t * PI.toFloat())
+                        val amp = h * 0.38f * energy * edgeFade
+                        val y = centerY +
+                            sin(t * 9.5f * freqScale + phase * 1.6f + phaseOff) * amp * 0.65f +
+                            cos(t * 17f * freqScale - phase * 2.3f + phaseOff) * amp * 0.35f
+                        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    }
+                    drawPath(
+                        path = path,
+                        color = color,
+                        style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
+            }
+
+            MusicVisualizerStyle.PARTICLES -> {
+                val count = 28
+                for (i in 0 until count) {
+                    val frac = (i + 0.5f) / count
+                    val drift = (phase * (0.28f + (i % 5) * 0.07f) + i * 0.37f) % 1f
+                    val y = h * (1f - drift)
+                    val sway = sin(phase * 1.4f + i * 1.3f) * 14.dp.toPx() * energy
+                    val x = (frac * w + sway).coerceIn(4f, w - 4f)
+                    val pulse = bandValue(i, count, phase, seed) * energy
+                    val radius = (2.2.dp.toPx() + 3.8.dp.toPx() * pulse) * (1f - drift * 0.55f)
+                    val alpha = ((1f - drift) * (0.25f + 0.75f * energy)).coerceIn(0f, 1f)
+                    drawCircle(
+                        color = if (i % 3 == 0) Color(0xFFFFE7A3).copy(alpha = alpha) else Color(0xFFF3B848).copy(alpha = alpha),
+                        radius = radius,
+                        center = Offset(x, y)
+                    )
+                }
+            }
+
+            else -> {}
+        }
+    }
+}
+
+@Composable
+private fun MusicRingSpectrumCanvas(
+    isPlaying: Boolean,
+    seed: Int,
+    modifier: Modifier = Modifier
+) {
+    val (phase, energy) = rememberVisualizerPhase(isPlaying)
+    Canvas(modifier = modifier) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val baseRadius = size.minDimension * 0.40f
+        val maxBarLen = size.minDimension * 0.10f
+        val count = 64
+        for (i in 0 until count) {
+            val angle = (i.toFloat() / count) * (2.0 * PI) - PI / 2.0
+            val v = bandValue(i, count, phase, seed) * energy
+            val len = 3.dp.toPx() + maxBarLen * v
+            val cosA = cos(angle).toFloat()
+            val sinA = sin(angle).toFloat()
+            val start = Offset(cx + cosA * baseRadius, cy + sinA * baseRadius)
+            val end = Offset(cx + cosA * (baseRadius + len), cy + sinA * (baseRadius + len))
+            drawLine(
+                color = if (i % 2 == 0) Color(0xFFF5C463).copy(alpha = 0.45f + 0.55f * v)
+                else Color(0xFFFF9E44).copy(alpha = 0.35f + 0.55f * v),
+                start = start,
+                end = end,
+                strokeWidth = 2.6.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MusicPlayerScreen(
     onMinimize: () -> Unit,
     onSwitchToVideoMode: (PlayerSession) -> Unit
 ) {
+    val context = LocalContext.current
     val state by MusicPlaybackManager.state.collectAsState()
     var showFullLyrics by remember { mutableStateOf(false) }
+    var vizStyle by remember { mutableStateOf(loadVisualizerStyle(context)) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showQualitySheet by remember { mutableStateOf(false) }
     var draggingSlider by remember { mutableStateOf(false) }
@@ -279,6 +497,23 @@ fun MusicPlayerScreen(
                         )
                     }
                 }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (vizStyle != MusicVisualizerStyle.OFF) Color(0x28F3B848) else Color(0x1EFFFFFF),
+                    modifier = Modifier.clickable {
+                        val next = vizStyle.next()
+                        vizStyle = next
+                        saveVisualizerStyle(context, next)
+                    }
+                ) {
+                    Text(
+                        text = "频谱·${vizStyle.label}",
+                        color = if (vizStyle != MusicVisualizerStyle.OFF) Color(0xFFF5C463) else Color(0xAAFFFFFF),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
             }
 
             // Main center stage: Cover + mini lyrics OR Full-screen synced lyrics
@@ -301,14 +536,26 @@ fun MusicPlayerScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(24.dp),
-                                color = Color(0x22FFFFFF),
-                                shadowElevation = 18.dp,
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .fillMaxWidth(0.74f)
+                                    .fillMaxWidth(if (vizStyle == MusicVisualizerStyle.RING) 0.84f else 0.72f)
                                     .aspectRatio(1f)
                             ) {
+                                if (vizStyle == MusicVisualizerStyle.RING) {
+                                    MusicRingSpectrumCanvas(
+                                        isPlaying = state.isPlaying,
+                                        seed = state.trackTitle.hashCode(),
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                                Surface(
+                                    shape = if (vizStyle == MusicVisualizerStyle.RING) CircleShape else RoundedCornerShape(24.dp),
+                                    color = Color(0x22FFFFFF),
+                                    shadowElevation = 18.dp,
+                                    modifier = Modifier
+                                        .fillMaxSize(if (vizStyle == MusicVisualizerStyle.RING) 0.74f else 1f)
+                                ) {
                                 if (state.coverUrl.isNotBlank()) {
                                     AsyncImage(
                                         model = state.coverUrl,
@@ -331,7 +578,21 @@ fun MusicPlayerScreen(
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(22.dp))
+                            }
+                            if (vizStyle != MusicVisualizerStyle.OFF && vizStyle != MusicVisualizerStyle.RING) {
+                                Spacer(modifier = Modifier.height(14.dp))
+                                MusicSpectrumOverlay(
+                                    style = vizStyle,
+                                    isPlaying = state.isPlaying,
+                                    seed = state.trackTitle.hashCode(),
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.88f)
+                                        .height(52.dp)
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                            } else {
+                                Spacer(modifier = Modifier.height(18.dp))
+                            }
 
                             // Mini 2-line synced lyric preview
                             val curLine = state.lyrics.getOrNull(activeIdx)
