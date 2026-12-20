@@ -17,6 +17,12 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,13 +37,6 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.foundation.focusable
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
 import java.io.File
@@ -309,13 +308,11 @@ fun SolisPillChip(
     val shape = RoundedCornerShape(50)
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    var focusedByModifier by remember { mutableStateOf(false) }
-    val focusedByInteraction by interactionSource.collectIsFocusedAsState()
-    val focused = focusedByModifier || focusedByInteraction
+    val focused by interactionSource.collectIsFocusedAsState()
     val scale by animateFloatAsState(
         targetValue = when {
             pressed -> 0.95f
-            focused -> 1.06f
+            focused -> 1.07f
             else -> 1f
         },
         animationSpec = spring(
@@ -324,58 +321,169 @@ fun SolisPillChip(
         ),
         label = "solis_pill_scale"
     )
-    val pillBgColor = when {
-        focused -> Color(0xFF00E5B0)
-        selected -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
-    }
-    val pillBorderColor = when {
-        focused -> Color.White
-        selected -> Color.Transparent
-        else -> MaterialTheme.colorScheme.outline
-    }
-    val pillBorderWidth = if (focused) 3.dp else 0.8.dp
+    val baseModifier = modifier
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clip(shape)
+        .then(
+            when {
+                selected && focused -> Modifier
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(MaterialTheme.colorScheme.primary, accentEnd)
+                        )
+                    )
+                    .border(width = 2.5.dp, color = Color.White, shape = shape)
+                selected -> Modifier.background(
+                    Brush.horizontalGradient(
+                        listOf(MaterialTheme.colorScheme.primary, accentEnd)
+                    )
+                )
+                focused -> Modifier
+                    .background(Color(0xFF10B981).copy(alpha = 0.34f))
+                    .border(width = 2.5.dp, color = Color(0xFF34D399), shape = shape)
+                else -> Modifier
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
+                    .border(
+                        width = 0.8.dp,
+                        color = MaterialTheme.colorScheme.outline,
+                        shape = shape
+                    )
+            }
+        )
+        .onKeyEvent { ev ->
+            if (ev.type == KeyEventType.KeyUp &&
+                (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
+            ) {
+                onClick()
+                true
+            } else {
+                false
+            }
+        }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = LocalIndication.current,
+            role = Role.Button,
+            onClick = onClick
+        )
+        .padding(horizontal = 14.dp, vertical = 7.dp)
 
-    Surface(
-        shape = shape,
-        color = pillBgColor,
-        border = BorderStroke(width = pillBorderWidth, color = pillBorderColor),
+    Row(
+        modifier = baseModifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        if (leadingCheck && selected) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+        }
+        Text(
+            text = text,
+            color = if (selected || focused) Color.White else MaterialTheme.colorScheme.onSurface,
+            fontSize = 13.sp,
+            fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+fun SolisTvActionButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    isPrimary: Boolean = false,
+    isDestructive: Boolean = false,
+    isPositive: Boolean = false,
+    height: androidx.compose.ui.unit.Dp = 36.dp
+) {
+    val shape = RoundedCornerShape(10.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(
+        targetValue = when {
+            pressed -> 0.95f
+            focused -> 1.08f
+            else -> 1f
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "solis_tv_action_scale"
+    )
+    val bgColor = when {
+        focused && isDestructive -> Color(0xFFEF4444)
+        focused -> Color(0xFF10B981)
+        isDestructive -> Color(0xFFEF4444).copy(alpha = 0.16f)
+        isPositive -> Color(0xFF10B981).copy(alpha = 0.20f)
+        isPrimary -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+    }
+    val borderColor = when {
+        focused && isDestructive -> Color(0xFFFFE4E6)
+        focused -> Color.White
+        isDestructive -> Color(0xFFF87171).copy(alpha = 0.75f)
+        isPositive -> Color(0xFF34D399).copy(alpha = 0.75f)
+        isPrimary -> MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)
+    }
+    val contentColor = when {
+        focused -> Color.White
+        isDestructive -> Color(0xFFFCA5A5)
+        isPositive -> Color(0xFF6EE7B7)
+        isPrimary -> Color.White
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+
+    Row(
         modifier = modifier
+            .height(height)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
             .clip(shape)
-            .onFocusChanged { focusedByModifier = it.isFocused || it.hasFocus }
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            if (leadingCheck && selected) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = null,
-                    tint = if (focused) Color(0xFF042219) else Color.White,
-                    modifier = Modifier.size(14.dp)
-                )
-                Spacer(modifier = Modifier.width(5.dp))
+            .background(bgColor)
+            .border(if (focused) 2.5.dp else 1.dp, borderColor, shape)
+            .onKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyUp &&
+                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
+                ) {
+                    onClick()
+                    true
+                } else {
+                    false
+                }
             }
-            Text(
-                text = text,
-                color = when {
-                    focused -> Color(0xFF042219)
-                    selected -> Color.White
-                    else -> MaterialTheme.colorScheme.onSurface
-                },
-                fontSize = 13.sp,
-                fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick
             )
-        }
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = text,
+            color = contentColor,
+            fontSize = 13.sp,
+            fontWeight = if (focused || isPrimary) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -581,8 +689,7 @@ fun SolisAmbientBackdrop(
                     .background(theme.scheme.background.copy(alpha = bgAlpha.coerceIn(0.42f, 0.94f)))
             )
         } else {
-            val isTvLowPower = remember { com.solisreel.android.tv.TvMode.isTv(ctx) }
-            val motionOn = SolisMotionPrefs.enabled && !isTvLowPower
+            val motionOn = SolisMotionPrefs.enabled
             val phase16: Float
             val phase22: Float
             if (motionOn) {
