@@ -963,14 +963,29 @@ async function fetchMiguRankTracks(columnId = '27553319', limit = 100) {
   }).filter((x) => x.id && x.name);
 }
 
-async function fetchKugouRankTracks(rankId = '8888', limit = 60) {
-  const url = `http://mobilecdnbj.kugou.com/api/v3/rank/song?version=9108&ranktype=1&plat=0&pagesize=${limit}&area_code=1&page=1&rankid=${rankId}&with_res_tag=0`;
-  const resp = await fetch(url, {
-    headers: { 'User-Agent': 'Mozilla/5.0' },
-    signal: AbortSignal.timeout(10000),
-  });
-  const json = await resp.json();
-  const list = json?.data?.info || [];
+async function fetchKugouRankTracks(rankId = '8888', limit = 500) {
+  const maxPages = Math.min(5, Math.max(1, Math.ceil(limit / 100)));
+  const pageSize = Math.min(100, limit);
+  const pageResults = await Promise.all(
+    Array.from({ length: maxPages }, (_, idx) => {
+      const url = `http://mobilecdnbj.kugou.com/api/v3/rank/song?version=9108&ranktype=1&plat=0&pagesize=${pageSize}&area_code=1&page=${idx + 1}&rankid=${rankId}&with_res_tag=0`;
+      return fetch(url, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.timeout(10000),
+      }).then((r) => r.json()).then((j) => j?.data?.info || []).catch(() => []);
+    })
+  );
+  const seen = new Set();
+  const list = [];
+  for (const arr of pageResults) {
+    for (const item of arr) {
+      const h = String(item?.hash || '').trim();
+      if (h && !seen.has(h)) {
+        seen.add(h);
+        list.push(item);
+      }
+    }
+  }
   return list.slice(0, limit).map((item) => {
     const hash = String(item.hash || '').trim();
     const h320 = String(item['320hash'] || hash).trim();
@@ -1027,14 +1042,29 @@ async function searchKugouTracks(keyword, limit = 15) {
   }).filter((x) => x.hash && x.name);
 }
 
-async function fetchKuwoRankTracks(bangId = '93', limit = 60) {
-  const url = `http://kbangserver.kuwo.cn/ksong.s?from=pc&fmt=json&pn=0&rn=${limit}&type=bang&data=content&id=${bangId}&show_copyright_off=0&pcmp4=1&isbang=1`;
-  const resp = await fetch(url, {
-    headers: { 'User-Agent': 'Mozilla/5.0' },
-    signal: AbortSignal.timeout(10000),
-  });
-  const json = await resp.json();
-  const list = json?.musiclist || [];
+async function fetchKuwoRankTracks(bangId = '93', limit = 500) {
+  const maxPages = Math.min(5, Math.max(1, Math.ceil(limit / 100)));
+  const pageSize = Math.min(100, limit);
+  const pageResults = await Promise.all(
+    Array.from({ length: maxPages }, (_, idx) => {
+      const url = `http://kbangserver.kuwo.cn/ksong.s?from=pc&fmt=json&pn=${idx}&rn=${pageSize}&type=bang&data=content&id=${bangId}&show_copyright_off=0&pcmp4=1&isbang=1`;
+      return fetch(url, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.timeout(10000),
+      }).then((r) => r.json()).then((j) => j?.musiclist || []).catch(() => []);
+    })
+  );
+  const seen = new Set();
+  const list = [];
+  for (const arr of pageResults) {
+    for (const item of arr) {
+      const id = String(item?.id || '').trim();
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        list.push(item);
+      }
+    }
+  }
   return list.slice(0, limit).map((item) => {
     const id = String(item.id || '').trim();
     const secs = Number(item.duration || 0);
@@ -1418,7 +1448,119 @@ async function tryLoadLxMusicSpider(localPath, code) {
     };
   };
 
-  // 顶部红色区域：干净的平台大分类（酷狗音乐、酷我音乐、企鹅音乐、网易音乐、咪咕音乐）
+  const FALLBACK_HOT_SINGERS = [
+    { id: '6452', name: '周杰伦', pic: '' },
+    { id: '2116', name: '陈奕迅', pic: '' },
+    { id: '3684', name: '林俊杰', pic: '' },
+    { id: '7763', name: '邓紫棋', pic: '' },
+    { id: '5781', name: '薛之谦', pic: '' },
+    { id: '12138269', name: '毛不易', pic: '' },
+    { id: '6460', name: '张杰', pic: '' },
+    { id: '1030001', name: '周深', pic: '' },
+    { id: '5346', name: '王力宏', pic: '' },
+    { id: '5771', name: '许嵩', pic: '' },
+    { id: '4292', name: '李荣浩', pic: '' },
+    { id: '9621', name: '王菲', pic: '' },
+    { id: '10559', name: '张惠妹', pic: '' },
+    { id: '8325', name: '梁静茹', pic: '' },
+    { id: '13193', name: '五月天', pic: '' },
+    { id: '11127', name: 'Beyond', pic: '' },
+    { id: '5073', name: '陶喆', pic: '' },
+    { id: '6457', name: '张学友', pic: '' },
+    { id: '3691', name: '刘德华', pic: '' },
+    { id: '5347', name: '汪苏泷', pic: '' },
+  ];
+
+  const singerMetaMap = new Map();
+  const singerCache = { at: 0, list: [] };
+  const rememberSinger = (sg) => {
+    const vid = `lxsinger_${sg.id}`;
+    singerMetaMap.set(vid, sg);
+    return {
+      vod_id: vid,
+      vod_name: sg.name,
+      vod_pic: sg.pic || '',
+      vod_remarks: sg.remarks || '热门歌手',
+    };
+  };
+
+  const fetchHotSingers = async () => {
+    if (singerCache.list.length > 0 && Date.now() - singerCache.at < 30 * 60 * 1000) {
+      return singerCache.list;
+    }
+    try {
+      const resp = await fetch('https://music.163.com/api/artist/top?offset=0&limit=60', {
+        headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://music.163.com/' },
+        signal: AbortSignal.timeout(10000),
+      });
+      const json = await resp.json();
+      const arr = (json?.artists || []).map((a) => ({
+        id: String(a.id || '').trim(),
+        name: String(a.name || '').trim(),
+        pic: String(a.img1v1Url || a.picUrl || '').replace(/^http:\/\//i, 'https://'),
+        remarks: a.musicSize ? `${a.musicSize}首单曲` : '热门歌手',
+      })).filter((a) => a.id && a.name);
+      if (arr.length > 0) {
+        singerCache.at = Date.now();
+        singerCache.list = arr;
+        return arr;
+      }
+    } catch (_) {}
+    return FALLBACK_HOT_SINGERS;
+  };
+
+  const fetchSingerTracks = async (artistId, artistName) => {
+    const key = `singer:${artistId || artistName}`;
+    const cached = playlistCache.get(key);
+    if (cached && Date.now() - cached.at < 10 * 60 * 1000) {
+      return cached.tracks;
+    }
+    let tracks = [];
+    if (artistId && /^\d+$/.test(String(artistId)) && hasPlatform('wy')) {
+      try {
+        const resp = await fetch(`https://music.163.com/api/v1/artist/top/song?id=${artistId}`, {
+          headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://music.163.com/' },
+          signal: AbortSignal.timeout(10000),
+        });
+        const json = await resp.json();
+        tracks = (json?.songs || []).slice(0, 100).map((item) => {
+          const secs = Math.floor(Number(item.dt || item.duration || 0) / 1000);
+          const interval = secs > 0 ? `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}` : '';
+          const ar = (item.ar || item.artists || []).map((x) => x.name).filter(Boolean).join('/');
+          const al = item.al || item.album || {};
+          return {
+            platform: 'wy',
+            id: String(item.id || '').trim(),
+            name: String(item.name || '').trim(),
+            singer: ar || artistName || '',
+            albumName: String(al.name || '').trim(),
+            pic: String(al.picUrl || '').replace(/^http:\/\//i, 'https://'),
+            interval,
+          };
+        }).filter((x) => x.id && x.name);
+      } catch (_) {}
+    }
+    if (tracks.length === 0 && artistName) {
+      const tasks = [];
+      if (hasPlatform('kg')) tasks.push(searchKugouTracks(artistName, 50).catch(() => []));
+      if (hasPlatform('kw')) tasks.push(searchKuwoTracks(artistName, 50).catch(() => []));
+      if (hasPlatform('tx')) tasks.push(searchQQTracks(artistName, 50).catch(() => []));
+      if (hasPlatform('wy')) tasks.push(searchNeteaseTracks(artistName, 50).then((a) => a.map((t) => ({ ...t, platform: 'wy' }))).catch(() => []));
+      const settled = await Promise.all(tasks);
+      for (const arr of settled) {
+        if (arr.length > 0) {
+          tracks = arr;
+          break;
+        }
+      }
+    }
+    if (tracks.length > 0) {
+      playlistCache.set(key, { at: Date.now(), tracks });
+    }
+    return tracks;
+  };
+
+  // 顶部红色区域：干净的平台大分类（酷狗音乐、酷我音乐、企鹅音乐、网易音乐、咪咕音乐）+ 热门歌手
   const PLATFORM_CATEGORIES = [
     { plat: 'kg', type_id: 'plat:kg', type_name: '酷狗音乐' },
     { plat: 'kw', type_id: 'plat:kw', type_name: '酷我音乐' },
@@ -1426,9 +1568,12 @@ async function tryLoadLxMusicSpider(localPath, code) {
     { plat: 'wy', type_id: 'plat:wy', type_name: '网易音乐' },
     { plat: 'mg', type_id: 'plat:mg', type_name: '咪咕音乐' },
   ];
-  const CATEGORIES = PLATFORM_CATEGORIES
-    .filter((c) => hasPlatform(c.plat))
-    .map(({ type_id, type_name }) => ({ type_id, type_name }));
+  const CATEGORIES = [
+    ...PLATFORM_CATEGORIES
+      .filter((c) => hasPlatform(c.plat))
+      .map(({ type_id, type_name }) => ({ type_id, type_name })),
+    { type_id: 'singers:hot', type_name: '热门歌手' },
+  ];
 
   const loadPlatformBoards = async (plat) => {
     const cached = boardListCache.get(plat);
@@ -1455,11 +1600,11 @@ async function tryLoadLxMusicSpider(localPath, code) {
       return cached.tracks;
     }
     let tracks = [];
-    if (plat === 'kg') tracks = await fetchKugouRankTracks(boardId, 100);
-    else if (plat === 'kw') tracks = await fetchKuwoRankTracks(boardId, 100);
-    else if (plat === 'tx') tracks = await fetchQQRankTracks(boardId, 100);
-    else if (plat === 'mg') tracks = await fetchMiguRankTracks(boardId, 100);
-    else tracks = (await fetchNeteasePlaylistTracks(boardId, 100)).map((t) => ({ ...t, platform: 'wy' }));
+    if (plat === 'kg') tracks = await fetchKugouRankTracks(boardId, 500);
+    else if (plat === 'kw') tracks = await fetchKuwoRankTracks(boardId, 500);
+    else if (plat === 'tx') tracks = await fetchQQRankTracks(boardId, 500);
+    else if (plat === 'mg') tracks = await fetchMiguRankTracks(boardId, 500);
+    else tracks = (await fetchNeteasePlaylistTracks(boardId, 500)).map((t) => ({ ...t, platform: 'wy' }));
     if (tracks.length > 0) {
       playlistCache.set(key, { at: Date.now(), tracks });
     }
@@ -1467,11 +1612,11 @@ async function tryLoadLxMusicSpider(localPath, code) {
   };
 
   const QUALITY_LABELS = {
-    master: '母带无损',
-    hires: 'Hi-Res无损',
-    flac: 'FLAC无损',
-    '320k': '320K极高',
-    '128k': '128K标准',
+    master: '母带无损音质',
+    hires: 'Hi-Res无损音质',
+    flac: 'FLAC无损音质',
+    '320k': '320K高品音质',
+    '128k': '128K标准音质',
   };
 
   const getAvailableQualities = (plat) => {
@@ -1535,6 +1680,17 @@ async function tryLoadLxMusicSpider(localPath, code) {
       const page = Math.max(1, Number(pg || 1));
       const pageSize = 36;
       const rawTid = String(tid || 'plat:kg');
+      if (rawTid === 'singers:hot') {
+        const singers = await fetchHotSingers();
+        const slice = singers.slice((page - 1) * pageSize, page * pageSize);
+        return {
+          page,
+          pagecount: Math.max(1, Math.ceil(singers.length / pageSize)),
+          limit: pageSize,
+          total: singers.length,
+          list: slice.map((sg) => rememberSinger(sg)),
+        };
+      }
       const plat = rawTid.startsWith('plat:') ? rawTid.slice(5) : rawTid;
       let boards = [];
       try {
@@ -1574,7 +1730,30 @@ async function tryLoadLxMusicSpider(localPath, code) {
     async detailContent(idsArg) {
       const rawId = Array.isArray(idsArg) ? String(idsArg[0] || '') : String(idsArg || '');
 
-      // 情况 1：点击了榜单卡片（lxboard_<plat>_<boardId>）-> 拉取整张榜单全部歌曲（最多 100 首）
+      // 情况 0：点击了热门歌手卡片（lxsinger_<id>）-> 拉取该歌手热门单曲
+      const sm = rawId.match(/^lxsinger_(.+)$/);
+      if (sm) {
+        const artistId = sm[1];
+        const sMeta = singerMetaMap.get(rawId) || { id: artistId, name: '热门歌手', pic: '' };
+        const tracks = await fetchSingerTracks(artistId, sMeta.name);
+        const queue = tracks.slice(0, 100);
+        const defaultPlat = queue[0]?.platform || (hasPlatform('wy') ? 'wy' : 'kg');
+        const { playFrom, playUrl } = buildQueuePlayFields(queue, defaultPlat);
+        const coverPic = sMeta.pic || queue.find((x) => x.pic)?.pic || '';
+        return {
+          list: [{
+            vod_id: rawId,
+            vod_name: `歌手 · ${sMeta.name}`,
+            vod_pic: coverPic,
+            vod_remarks: `热门单曲 共${queue.length}首`,
+            vod_content: `${meta.name} ${meta.version} · 歌手「${sMeta.name}」热门单曲共 ${queue.length} 首（不同线路对应不同音质档位）。`,
+            vod_play_from: playFrom,
+            vod_play_url: playUrl,
+          }],
+        };
+      }
+
+      // 情况 1：点击了榜单卡片（lxboard_<plat>_<boardId>）-> 拉取整张榜单全部歌曲（最多 500 首）
       const bm = rawId.match(/^lxboard_([a-z]+)_(.+)$/);
       if (bm) {
         const plat = bm[1];
@@ -1588,7 +1767,7 @@ async function tryLoadLxMusicSpider(localPath, code) {
           intro: '',
         };
         const tracks = await loadBoardTracks(plat, boardId);
-        const queue = tracks.slice(0, 100);
+        const queue = tracks.slice(0, 500);
         const { playFrom, playUrl, platLabel } = buildQueuePlayFields(queue, plat);
         const coverPic = bMeta.pic || queue.find((x) => x.pic)?.pic || '';
         return {
