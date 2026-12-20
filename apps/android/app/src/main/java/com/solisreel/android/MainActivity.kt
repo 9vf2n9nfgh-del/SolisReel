@@ -655,19 +655,30 @@ fun SolisMainApp(
     var showMusicHub by remember { mutableStateOf(false) }
     var forceVideoForNextSession by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val musicAutoVideoState by MusicPlaybackManager.state.collectAsState()
+    LaunchedEffect(musicAutoVideoState.autoSwitchToVideoSession) {
+        val videoSess = musicAutoVideoState.autoSwitchToVideoSession
+        if (videoSess != null) {
+            MusicPlaybackManager.clearAutoSwitchToVideo()
+            showMusicPlayer = false
+            forceVideoForNextSession = true
+            activePlayer = videoSess
+        }
+    }
     LaunchedEffect(activePlayer) {
         val sess = activePlayer
         if (sess != null) {
             if (!forceVideoForNextSession && isMusicSession(sess)) {
-                MusicPlaybackManager.startSession(context, sess)
+                MusicPlaybackManager.startSession(context, sess, forceAudio = false)
                 activePlayer = null
                 showMusicPlayer = true
             } else {
-                forceVideoForNextSession = false
                 if (MusicPlaybackManager.state.value.isPlaying) {
                     MusicPlaybackManager.togglePlayPause()
                 }
             }
+        } else {
+            forceVideoForNextSession = false
         }
     }
     val activeTheme = remember(themeName) { resolveSolisTheme(themeName) }
@@ -1316,6 +1327,13 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                             directUrl = ep.url
                         )
                     }
+                },
+                allowAutoMusicSwitch = !forceVideoForNextSession,
+                onSwitchToMusicMode = { musicSess, manual ->
+                    activePlayer = null
+                    forceVideoForNextSession = false
+                    MusicPlaybackManager.startSession(context, musicSess, forceAudio = manual)
+                    showMusicPlayer = true
                 }
             )        }        }
     if (showMusicHub && !showMusicPlayer) {
@@ -4184,7 +4202,9 @@ fun Media3PlayerOverlay(
     session: PlayerSession,
     onClose: () -> Unit,
     onSwitchEpisode: (Int) -> Unit,
-    onSwitchRoute: (VodRoute, Int) -> Unit = { _, _ -> }
+    onSwitchRoute: (VodRoute, Int) -> Unit = { _, _ -> },
+    allowAutoMusicSwitch: Boolean = true,
+    onSwitchToMusicMode: ((PlayerSession, Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -4222,6 +4242,12 @@ fun Media3PlayerOverlay(
     var videoWidth by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableIntStateOf(0) }
     var videoHeight by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableIntStateOf(0) }
     var resolvedUrl by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(resolvedUrl, allowAutoMusicSwitch) {
+        val u = resolvedUrl?.trim().orEmpty()
+        if (allowAutoMusicSwitch && !session.isLive && u.isNotBlank() && isLikelyAudioUrl(u) && onSwitchToMusicMode != null) {
+            onSwitchToMusicMode(session.copy(directUrl = u), false)
+        }
+    }
     var resolvedHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var resolving by remember(session.currentIndex, session.directUrl, reloadNonce) { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
@@ -5451,6 +5477,28 @@ if (showDownloaderPickerDialog) {
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (!session.isLive && onSwitchToMusicMode != null) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0x33F3B848),
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .clickable {
+                                    val target = resolvedUrl?.takeIf { it.isNotBlank() } ?: session.directUrl
+                                    onSwitchToMusicMode(session.copy(directUrl = target), true)
+                                }
+                        ) {
+                            Text(
+                                text = "音乐",
+                                color = Color(0xFFF5C463),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
                     }
