@@ -214,8 +214,8 @@ val displayCast: List<CastAvatar> = remember(scrapedMeta, castMembers) {
             onToggleFavorite = {
                 isFavorite = PlayerPrefs.toggleFavorite(
                     context,
-                    LocalFavoriteItem(
-                        vodId = detail.id,
+                    FavoriteVod(
+                        id = detail.id,
                         sourceKey = detail.sourceKey,
                         title = detail.title,
                         poster = detail.poster,

@@ -143,27 +143,27 @@ object TvFocusIndication : IndicationNodeFactory {
         override fun ContentDrawScope.draw() {
             drawContent()
             if (isFocused || isPressed) {
-                val r = 10.dp.toPx().coerceAtMost(minOf(size.width, size.height) * 0.45f)
+                val r = 10.dp.toPx().coerceAtMost(minOf(size.width, size.height) * 0.48f)
                 val cr = CornerRadius(r, r)
-                // 1. 明显提亮底色，电视远距离一眼锁定位置
+                // 1. 高辨识度提亮罩层，确保深浅底色/图标上都能远距离一眼锁定
                 drawRoundRect(
-                    color = if (isPressed) Color(0x4DFFFFFF) else Color(0x3300F5D4),
+                    color = if (isPressed) Color(0x66FFFFFF) else Color(0x4D00F5D4),
                     cornerRadius = cr
                 )
-                // 2. 外层青绿光晕描边
-                val outerStroke = 5.dp.toPx()
+                // 2. 外层荧光青宽发光框
+                val outerStroke = 5.5.dp.toPx()
                 drawRoundRect(
-                    color = Color(0xCC00F5D4),
-                    topLeft = Offset(outerStroke * 0.25f, outerStroke * 0.25f),
+                    color = Color(0xEE00F5D4),
+                    topLeft = Offset(outerStroke * 0.35f, outerStroke * 0.35f),
                     size = Size(
-                        (size.width - outerStroke * 0.5f).coerceAtLeast(1f),
-                        (size.height - outerStroke * 0.5f).coerceAtLeast(1f)
+                        (size.width - outerStroke * 0.7f).coerceAtLeast(1f),
+                        (size.height - outerStroke * 0.7f).coerceAtLeast(1f)
                     ),
                     cornerRadius = cr,
                     style = Stroke(width = outerStroke)
                 )
-                // 3. 内层高对比纯白实心焦点框
-                val innerStroke = 2.5.dp.toPx()
+                // 3. 中层纯白超高对比实心粗框
+                val innerStroke = 3.dp.toPx()
                 drawRoundRect(
                     color = Color.White,
                     topLeft = Offset(innerStroke * 0.5f, innerStroke * 0.5f),

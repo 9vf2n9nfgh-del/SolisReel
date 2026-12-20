@@ -201,6 +201,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.foundation.focusable
 import com.solisreel.android.tv.TvFocusIndication
 import com.solisreel.android.tv.TvMode
@@ -757,9 +759,6 @@ quickPendingLocal = Pair(displayName, resolvedPath)
         Scaffold(
             modifier = Modifier.focusProperties {
                 canFocus = !hasFullOverlay
-                if (hasFullOverlay) {
-                    enter = { FocusRequester.Cancel }
-                }
             },
             containerColor = Color.Transparent,
             topBar = {
@@ -3289,21 +3288,72 @@ Toast.makeText(context, "本地导入失败: ${it.message}", Toast.LENGTH_SHORT)
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
        Text("所有数据都只保存在这台设备上", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val isTvSettings = remember { TvMode.isTv(context) }
+        val firstSettingsTabFocus = remember { FocusRequester() }
+        LaunchedEffect(isTvSettings) {
+            if (isTvSettings) {
+                kotlinx.coroutines.delay(100L)
+                runCatching { firstSettingsTabFocus.requestFocus() }
+            }
+        }
         val tabTitles = listOf("外观与播放", "订阅与源", "网盘账户", "数据与日志", "关于")
         FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             tabTitles.indices.forEach { idx ->
-                FilterChip(
-                    selected = settingsTab == idx,
-                    onClick = { settingsTab = idx },
-                    label = { Text(tabTitles[idx]) },
-                    shape = RoundedCornerShape(50)
-                )
+                if (isTvSettings) {
+                    var tabFocused by remember { mutableStateOf(false) }
+                    val tabSelected = settingsTab == idx
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = when {
+                            tabFocused -> Color(0xFF00E5B0)
+                            tabSelected -> Color(0xFF10B981).copy(alpha = 0.30f)
+                            else -> Color(0xFF152635)
+                        },
+                        border = when {
+                            tabFocused -> BorderStroke(3.dp, Color.White)
+                            tabSelected -> BorderStroke(1.5.dp, Color(0xFF34D399))
+                            else -> BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                        },
+                        modifier = Modifier
+                            .then(if (idx == 0) Modifier.focusRequester(firstSettingsTabFocus) else Modifier)
+                            .clip(RoundedCornerShape(50))
+                            .onFocusChanged { tabFocused = it.isFocused }
+                            .onKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyUp &&
+                                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
+                                ) {
+                                    settingsTab = idx
+                                    true
+                                } else false
+                            }
+                            .focusable()
+                            .clickable { settingsTab = idx }
+                    ) {
+                        Text(
+                            text = tabTitles[idx],
+                            color = if (tabFocused) Color(0xFF042219) else Color.White,
+                            fontWeight = if (tabFocused || tabSelected) FontWeight.Bold else FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                        )
+                    }
+                } else {
+                    FilterChip(
+                        selected = settingsTab == idx,
+                        onClick = { settingsTab = idx },
+                        label = { Text(tabTitles[idx]) },
+                        shape = RoundedCornerShape(50)
+                    )
+                }
             }
         }
         HorizontalDivider()
         androidx.compose.animation.AnimatedContent(
             targetState = settingsTab,
             transitionSpec = {
+                if (isTvSettings) {
+                    androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(60))
+                        .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(40)))
+                } else {
                 val dur = 220
                 if (targetState > initialState) {
                     (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
@@ -3319,6 +3369,7 @@ Toast.makeText(context, "本地导入失败: ${it.message}", Toast.LENGTH_SHORT)
                             androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)) +
                                 androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(160)) { it / 12 }
                         )
+                }
                 }
             },
             label = "settings_subtab_fx"

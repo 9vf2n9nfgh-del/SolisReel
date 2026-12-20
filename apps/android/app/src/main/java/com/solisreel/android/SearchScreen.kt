@@ -83,7 +83,7 @@ private const val PREFS_NAME = "solis_prefs"
 private const val KEY_SEARCH_HISTORY = "search_history"
 private const val MAX_SEARCH_HISTORY = 30
 
-private data class SearchVodItem(
+data class SearchVodItem(
     val id: String,
     val title: String,
     val poster: String,
