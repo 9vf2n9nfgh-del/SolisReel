@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
@@ -147,6 +148,7 @@ fun TvSideRail(
             TvNavItem("home", "首页", Icons.Default.Home),
             TvNavItem("search", "搜索", Icons.Default.Search),
             TvNavItem("live", "直播", Icons.Default.LiveTv),
+            TvNavItem("music", "音乐", Icons.Default.MusicNote),
             TvNavItem("history", "历史", Icons.Default.History),
             TvNavItem("library", "片库", Icons.Default.Bookmark),
             TvNavItem("settings", "设置", Icons.Default.Settings)
