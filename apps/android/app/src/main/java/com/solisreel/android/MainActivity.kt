@@ -2417,12 +2417,11 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
                 itemsIndexed(vodItems, key = { idx, item -> "${item.sourceKey}_${item.id}_$idx" }, contentType = { _, _ -> "vod_card" }) { _, item ->
                     var cardFocused by remember { mutableStateOf(false) }
                     Card(
-                        border = if (cardFocused) BorderStroke(3.5.dp, Color.White) else null,
                         modifier = Modifier
                             .fillMaxWidth()
                             .then(
                                 if (cardFocused) {
-                                    Modifier.border(5.dp, Color(0xFF00F5D4), RoundedCornerShape(12.dp))
+                                    Modifier.border(5.dp, Color(0xFF00F5D4), RoundedCornerShape(16.dp))
                                 } else Modifier
                             )
                             .onFocusChanged { cardFocused = it.isFocused }
@@ -2594,7 +2593,7 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
                                 }
                             },
 shape = RoundedCornerShape(16.dp),
-border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+border = if (cardFocused) BorderStroke(3.5.dp, Color.White) else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)),
                         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                     ) {
