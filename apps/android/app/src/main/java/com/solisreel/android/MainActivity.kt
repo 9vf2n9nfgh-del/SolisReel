@@ -82,9 +82,6 @@ import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -107,7 +104,6 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -200,20 +196,12 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.foundation.focusable
-import com.solisreel.android.tv.TvFocusIndication
 import com.solisreel.android.tv.TvMode
 import com.solisreel.android.tv.TvQrPushDialog
 import com.solisreel.android.tv.TvSideRail
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.ui.graphics.FilterQuality
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -576,11 +564,6 @@ val defaultCols = if (TvMode.isCarFlavor) 5 else 3
             }
 
             SolisTheme(themeName = themeName, fontScale = fontScale) {
-                val isTvRoot = remember { TvMode.isTv(this@MainActivity) }
-                val tvEffectiveIndication = if (isTvRoot) TvFocusIndication else LocalIndication.current
-                androidx.compose.runtime.CompositionLocalProvider(
-                    LocalIndication provides tvEffectiveIndication
-                ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
@@ -622,7 +605,6 @@ onPosterColumnsChange = { val v = it.coerceIn(2, 6); posterColumns = v; getShare
                             )
                         }
                     }
-                }
                 }
             }
         }
@@ -738,32 +720,10 @@ quickPendingLocal = Pair(displayName, resolvedPath)
         }
     }
 
-    var lastBackPressMs by remember { mutableStateOf(0L) }
-    val hasFullOverlay = activeDetail != null || activePlayer != null || showMusicHub || showMusicPlayer
-
-    BackHandler(enabled = !hasFullOverlay) {
-        when {
-            showHomeSearchOverlay -> showHomeSearchOverlay = false
-            selectedTab != 0 -> selectedTab = 0
-            else -> {
-                val now = System.currentTimeMillis()
-                if (now - lastBackPressMs <= 2000L) {
-                    (context as? android.app.Activity)?.finish()
-                } else {
-                    lastBackPressMs = now
-                    Toast.makeText(context, "再按一次返回键退出 SolisReel", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-    }
-
     Box(modifier = Modifier.fillMaxSize()) {
         SolisAmbientBackdrop(theme = activeTheme, customBgPath = customBgPath, bgAlpha = bgScrimAlpha, modifier = Modifier.fillMaxSize())
         StartupUpdateChecker()
         Scaffold(
-            modifier = Modifier.focusProperties {
-                canFocus = !hasFullOverlay
-            },
             containerColor = Color.Transparent,
             topBar = {
                 val isTvTop = remember { TvMode.isTv(context) }
@@ -1016,17 +976,12 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                                 })
                             }
                             val obj = res as? JSONObject ?: JSONObject()
-                            val vodCount = obj.optInt(
-                                "vodCount",
-                                obj.optInt("vod_count", obj.optInt("source_count", obj.optInt("imported_count", 0)))
-                            )
-                            val liveCount = obj.optInt("liveCount", obj.optInt("live_count", 0))
-                            val summaryMsg = "导入成功：点播 $vodCount / 直播 $liveCount"
+                            val count = obj.optInt("imported_count", obj.optInt("sources_count", 0))
                             android.os.Handler(android.os.Looper.getMainLooper()).post {
                                 homeRefreshTick++
-                                Toast.makeText(context, "扫码推源成功，$summaryMsg", Toast.LENGTH_LONG).show()
+                                Toast.makeText(context, "扫码推源成功，已导入 $count 个线路", Toast.LENGTH_LONG).show()
                             }
-                            true to summaryMsg
+                            true to "导入成功（共 $count 个线路）"
                         } catch (t: Throwable) {
                             false to (t.message ?: "订阅解析失败")
                         }
@@ -1077,25 +1032,20 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                 androidx.compose.animation.AnimatedContent(
                     targetState = selectedTab,
                     transitionSpec = {
-                        if (isTvLayout) {
-                            androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(70))
-                                .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(50)))
-                        } else {
-                            val dur = 260
-                            when ((targetState + initialState + (System.currentTimeMillis() / 100L).toInt()).let { kotlin.math.abs(it) % 4 }) {
-                                0 -> (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
-                                    androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(dur)) { it / 12 })
-                                    .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
-                                1 -> (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
-                                    androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(dur)) { it / 10 })
-                                    .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
-                                2 -> (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
-                                    androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(dur), initialScale = 0.96f))
-                                    .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
-                                else -> (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
-                                    androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(dur)) { -it / 10 })
-                                    .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
-                            }
+                        val dur = 260
+                        when ((targetState + initialState + (System.currentTimeMillis() / 100L).toInt()).let { kotlin.math.abs(it) % 4 }) {
+                            0 -> (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
+                                androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(dur)) { it / 12 })
+                                .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
+                            1 -> (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
+                                androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(dur)) { it / 10 })
+                                .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
+                            2 -> (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
+                                androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(dur), initialScale = 0.96f))
+                                .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
+                            else -> (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
+                                androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(dur)) { -it / 10 })
+                                .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
                         }
                     },
                     label = "tab_random_fx"
@@ -1690,66 +1640,6 @@ modifier = Modifier.fillMaxWidth(),
 horizontalArrangement = Arrangement.spacedBy(8.dp),
 verticalAlignment = Alignment.CenterVertically
 ) {
-val isTvHomeSearch = remember { TvMode.isTv(context) }
-if (isTvHomeSearch) {
-    var srcBtnFocused by remember { mutableStateOf(false) }
-    Surface(
-        modifier = Modifier
-            .weight(1f)
-            .height(46.dp)
-            .clip(RoundedCornerShape(50))
-            .onFocusChanged { srcBtnFocused = it.isFocused || it.hasFocus }
-            .clickable { showSourcePicker = true },
-        shape = RoundedCornerShape(50),
-        border = if (srcBtnFocused) BorderStroke(3.dp, Color.White) else BorderStroke(1.2.dp, MaterialTheme.colorScheme.outline),
-        color = if (srcBtnFocused) Color(0xFF00E5B0) else Color(0xFF132433).copy(alpha = 0.78f)
-    ) {
-        Box(modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
-            Text(
-                text = "${currentSource.name.takeIf { it.isNotBlank() } ?: "线路"} ▼",
-                color = if (srcBtnFocused) Color(0xFF042219) else Color.White,
-                fontWeight = if (srcBtnFocused) FontWeight.Bold else FontWeight.SemiBold,
-                softWrap = false,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-    var searchBtnFocused by remember { mutableStateOf(false) }
-    Surface(
-        modifier = Modifier
-            .weight(1f)
-            .height(46.dp)
-            .clip(RoundedCornerShape(50))
-            .onFocusChanged { searchBtnFocused = it.isFocused || it.hasFocus }
-            .clickable { onNavigateToSearch("") },
-        shape = RoundedCornerShape(50),
-        border = if (searchBtnFocused) BorderStroke(3.dp, Color.White) else BorderStroke(1.2.dp, MaterialTheme.colorScheme.outline),
-        color = if (searchBtnFocused) Color(0xFF00E5B0) else Color(0xFF132433).copy(alpha = 0.72f)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                Icons.Filled.Search,
-                contentDescription = "遥控搜索",
-                tint = if (searchBtnFocused) Color(0xFF042219) else Color(0xFF6EE7B7),
-                modifier = Modifier.size(20.dp)
-            )
-            Text(
-                text = "按确定进入 26 字母遥控搜索...",
-                color = if (searchBtnFocused) Color(0xFF042219) else Color(0xFFB4C9D8),
-                fontWeight = if (searchBtnFocused) FontWeight.Bold else FontWeight.Normal,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-} else {
 OutlinedButton(
 onClick = { showSourcePicker = true },
 modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
@@ -1760,6 +1650,7 @@ maxLines = 1,
 overflow = TextOverflow.Ellipsis
 )
 }
+
 Surface(
 modifier = Modifier.weight(1f).height(46.dp),
 shape = RoundedCornerShape(50),
@@ -1814,7 +1705,6 @@ onClick = { performInlineSearch(inlineQuery) },
 modifier = Modifier.size(36.dp)
 ) {
 Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.size(20.dp))
-}
 }
 }
 }
@@ -1925,8 +1815,7 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
 
                                 Spacer(modifier = Modifier.height(8.dp))
 
-                                // 2. 即时搜索框（TV 遥控模式隐藏，避免遥控焦点陷入输入框无法退出）
-                                if (!TvMode.isTv(context)) {
+                                // 2. 即时搜索框（同时过滤订阅分组与线路名称）
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
@@ -1977,7 +1866,6 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
                                             }
                                         }
                                     }
-                                }
                                 }
 
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -2231,28 +2119,20 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
                                     ) {
                                         items(filteredSources, key = { it.key }) { src ->
                                             val isSelected = src.key == selectedSourceKey
-                                            var srcItemFocusedMod by remember { mutableStateOf(false) }
-                                            val srcItemInteraction = remember { MutableInteractionSource() }
-                                            val srcItemFocusedInt by srcItemInteraction.collectIsFocusedAsState()
-                                            val srcItemFocused = srcItemFocusedMod || srcItemFocusedInt
                                             Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                border = if (srcItemFocused) BorderStroke(3.dp, Color.White) else null,
-                                                color = when {
-                                                    srcItemFocused -> Color(0xFF00E5B0)
-                                                    isSelected -> MaterialTheme.colorScheme.primaryContainer
-                                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                                onClick = {
+                                                    homeJob?.cancel(); categoryJob?.cancel(); homeRecommendedItems = emptyList(); selectedTypeId = null; currentPage = 1; hasMore = true; scope.launch { gridState.scrollToItem(0) }
+                                                    HomeSessionCache.sourceKey = ""; HomeSessionCache.classes = emptyList(); HomeSessionCache.recommendedItems = emptyList(); HomeSessionCache.currentItems = emptyList(); HomeSessionCache.selectedTypeId = null; vodClasses = emptyList(); vodItems = emptyList(); invalidateCmsCacheForSource(src.key)
+                                                    PlayerPrefs.setLastSourceKey(context, src.key); if (selectedSourceKey == src.key) loadHome(src.key, forceRefresh = true) else selectedSourceKey = src.key
+                                                    showSourcePicker = false
                                                 },
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .onFocusChanged { srcItemFocusedMod = it.isFocused || it.hasFocus }
-                                                    .clickable(interactionSource = srcItemInteraction, indication = null) {
-                                                        homeJob?.cancel(); categoryJob?.cancel(); homeRecommendedItems = emptyList(); selectedTypeId = null; currentPage = 1; hasMore = true; scope.launch { gridState.scrollToItem(0) }
-                                                        HomeSessionCache.sourceKey = ""; HomeSessionCache.classes = emptyList(); HomeSessionCache.recommendedItems = emptyList(); HomeSessionCache.currentItems = emptyList(); HomeSessionCache.selectedTypeId = null; vodClasses = emptyList(); vodItems = emptyList(); invalidateCmsCacheForSource(src.key)
-                                                        PlayerPrefs.setLastSourceKey(context, src.key); if (selectedSourceKey == src.key) loadHome(src.key, forceRefresh = true) else selectedSourceKey = src.key
-                                                        showSourcePicker = false
-                                                    }
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (isSelected) {
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                                },
+                                                modifier = Modifier.fillMaxWidth()
                                             ) {
                                                 Row(
                                                     modifier = Modifier
@@ -2266,18 +2146,18 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
                                                             text = src.name,
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis,
-                                                            fontWeight = if (srcItemFocused || isSelected) FontWeight.Bold else FontWeight.Normal,
-                                                            color = when {
-                                                                srcItemFocused -> Color(0xFF042219)
-                                                                isSelected -> MaterialTheme.colorScheme.onPrimaryContainer
-                                                                else -> MaterialTheme.colorScheme.onSurface
+                                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                            color = if (isSelected) {
+                                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                                            } else {
+                                                                MaterialTheme.colorScheme.onSurface
                                                             }
                                                         )
                                                         if (selectedGroup == "全部" && src.group.isNotBlank()) {
                                                             Text(
                                                                 text = src.group,
                                                                 style = MaterialTheme.typography.labelSmall,
-                                                                color = if (srcItemFocused) Color(0xFF063325) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                                                                 maxLines = 1,
                                                                 overflow = TextOverflow.Ellipsis
                                                             )
@@ -2311,55 +2191,49 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
           
 if (vodClasses.isNotEmpty()) {
 Spacer(modifier = Modifier.height(6.dp))
-val onSelectRec: () -> Unit = {
-    categoryJob?.cancel(); folderStack = emptyList(); selectedTypeId = null; currentPage = 1; hasMore = true; scope.launch { gridState.scrollToItem(0) }
-    if (homeRecommendedItems.isNotEmpty()) { vodItems = homeRecommendedItems; loading = false; homeError = null } else { loadHome(selectedSourceKey) }
+LazyRow(
+    modifier = Modifier.fillMaxWidth(),
+    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+    horizontalArrangement = Arrangement.spacedBy(8.dp)
+) {
+item {
+SolisPillChip(
+text = "推荐",
+selected = selectedTypeId == null,
+onClick = {
+categoryJob?.cancel(); folderStack = emptyList(); selectedTypeId = null; currentPage = 1; hasMore = true; scope.launch { gridState.scrollToItem(0) }
+if (homeRecommendedItems.isNotEmpty()) { vodItems = homeRecommendedItems; loading = false; homeError = null } else { loadHome(selectedSourceKey) }
+},
+)
 }
-val onSelectClass: (VodClass) -> Unit = { c ->
-    categoryJob?.cancel(); folderStack = emptyList(); selectedTypeId = c.typeId; currentPage = 1; hasMore = true; scope.launch { gridState.scrollToItem(0) }
-    val sid = selectedSourceKey
-    val sname = sources.firstOrNull { it.key == sid }?.name ?: sid
-    val catCacheKey = "cat|$sid|${c.typeId}|1"
-    val cachedCat = getCachedCmsJson(catCacheKey)
-    val cachedParsed = cachedCat?.let { parseVodItems(it, sid, sname) } ?: emptyList()
-    if (cachedParsed.isNotEmpty()) {
-        homeError = null
-        vodItems = cachedParsed
-        loading = false
-    } else categoryJob = scope.launch {
-        loading = true; homeError = null
-        runCatching {
-            val res = withContext(Dispatchers.IO) {
-                SolisNative.call("cms_category", JSONObject().apply { put("source_id", sid); put("type_id", c.typeId); put("page", 1) })
-            }
-            val parsed = parseVodItems(res, sid, sname); if (parsed.isNotEmpty()) putCachedCmsJson(catCacheKey, (res as? String) ?: res?.toString() ?: "")
-            if (selectedTypeId == c.typeId && selectedSourceKey == sid) vodItems = parsed
-        }.onFailure { e -> if (e !is kotlinx.coroutines.CancellationException) { if (selectedTypeId == c.typeId && selectedSourceKey == sid) homeError = e.message; SolisNative.call("push_log", JSONObject().apply { put("level", "error"); put("message", "cms_category fail: ${e.message}") }) } }
-        if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
-    }
+items(vodClasses) { c ->
+SolisPillChip(
+text = c.typeName,
+selected = selectedTypeId == c.typeId,
+onClick = {
+categoryJob?.cancel(); folderStack = emptyList(); selectedTypeId = c.typeId; currentPage = 1; hasMore = true; scope.launch { gridState.scrollToItem(0) }
+val sid = selectedSourceKey
+val sname = sources.firstOrNull { it.key == sid }?.name ?: sid
+val catCacheKey = "cat|$sid|${c.typeId}|1"
+val cachedCat = getCachedCmsJson(catCacheKey)
+val cachedParsed = cachedCat?.let { parseVodItems(it, sid, sname) } ?: emptyList(); if (cachedParsed.isNotEmpty()) {
+    homeError = null
+    vodItems = cachedParsed
+    loading = false
+} else categoryJob = scope.launch {
+    loading = true; homeError = null
+    runCatching {
+        val res = withContext(Dispatchers.IO) {
+            SolisNative.call("cms_category", JSONObject().apply { put("source_id", sid); put("type_id", c.typeId); put("page", 1) })
+        }
+        val parsed = parseVodItems(res, sid, sname); if (parsed.isNotEmpty()) putCachedCmsJson(catCacheKey, (res as? String) ?: res?.toString() ?: "")
+        if (selectedTypeId == c.typeId && selectedSourceKey == sid) vodItems = parsed
+}.onFailure { e -> if (e !is kotlinx.coroutines.CancellationException) { if (selectedTypeId == c.typeId && selectedSourceKey == sid) homeError = e.message; SolisNative.call("push_log", JSONObject().apply { put("level", "error"); put("message", "cms_category fail: ${e.message}") }) } }
+if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
 }
-if (TvMode.isTv(context)) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        SolisPillChip(text = "推荐", selected = selectedTypeId == null, onClick = onSelectRec)
-        vodClasses.forEach { c ->
-            SolisPillChip(text = c.typeName, selected = selectedTypeId == c.typeId, onClick = { onSelectClass(c) })
-        }
-    }
-} else {
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        item {
-            SolisPillChip(text = "推荐", selected = selectedTypeId == null, onClick = onSelectRec)
-        }
-        items(vodClasses) { c ->
-            SolisPillChip(text = c.typeName, selected = selectedTypeId == c.typeId, onClick = { onSelectClass(c) })
-        }
-    }
+},
+)
+}
 }
 } 
 
@@ -2413,17 +2287,18 @@ if (TvMode.isTv(context)) {
                 Text(if (inlineSearchActive && inlineQuery.trim().isNotEmpty()) "未在当前线路找到对应关键词" else "输入关键词搜索或切换点播源浏览")
             }
         } else {
-            val isTvPosterWall = remember { TvMode.isTv(context) }
-            var tvGridHasFocus by remember { mutableStateOf(false) }
-            var tvSelectedIdx by remember(selectedSourceKey, selectedTypeId) { mutableIntStateOf(0) }
-            LaunchedEffect(tvSelectedIdx, tvGridHasFocus, vodItems.size) {
-                if (isTvPosterWall && tvGridHasFocus && vodItems.isNotEmpty()) {
-                    val safeIdx = tvSelectedIdx.coerceIn(0, vodItems.lastIndex)
-                    if (safeIdx != tvSelectedIdx) tvSelectedIdx = safeIdx
-                    runCatching { gridState.animateScrollToItem(safeIdx) }
-                }
-            }
-            val onOpenVodItem: (VodItem) -> Unit = onOpenVodItem@{ item ->
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(posterColumns),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize(),
+                    state = gridState
+            ) {
+                itemsIndexed(vodItems, key = { idx, item -> "${item.sourceKey}_${item.id}_$idx" }, contentType = { _, _ -> "vod_card" }) { _, item ->
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
                                         if (item.vodTag.equals("folder", ignoreCase = true)) {
                                             val sid = item.sourceKey.ifBlank { selectedSourceKey }
                                             val sname = sources.firstOrNull { it.key == sid }?.name ?: sid
@@ -2466,11 +2341,11 @@ if (TvMode.isTv(context)) {
                                                 }
                                                 if (selectedTypeId == item.id) loading = false
                                             }
-                                            return@onOpenVodItem
+                                            return@clickable
                                         }
                                         if (item.id.startsWith("msearch:", ignoreCase = true)) {
                                             onNavigateToSearch(item.title)
-                                            return@onOpenVodItem
+                                            return@clickable
                                         }
                                                        val curSrcName = sources.firstOrNull { it.key == item.sourceKey }?.name ?: ""
                                                val isConfigAction = item.id.trim().startsWith("{") ||
@@ -2515,7 +2390,7 @@ if (TvMode.isTv(context)) {
                             }
                         }
                     }
-                    return@onOpenVodItem
+                    return@clickable
                 }
                 detailLoadJob?.cancel()
                 val detailCacheKey = "detail|${item.sourceKey}|${item.id}"
@@ -2528,7 +2403,7 @@ if (TvMode.isTv(context)) {
                         detailData = cachedDetail
                         selectedRouteIndex = 0
                     }
-                    return@onOpenVodItem
+                    return@clickable
                 }
                 if (onOpenDetail != null) {
                     onDetailLoadingChange?.invoke(true)
@@ -2588,25 +2463,11 @@ if (TvMode.isTv(context)) {
                                         loading = false; onDetailLoadingChange?.invoke(false)
                                     }
                                 }
-            }
-            val renderPosterCard: @Composable (VodItem, Boolean, Modifier) -> Unit = { item, cardFocused, cardMod ->
-                Surface(
-                    modifier = cardMod
-                        .scale(if (cardFocused) 1.04f else 1f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .then(
-                            if (isTvPosterWall) {
-                                Modifier.pointerInput(item.id) {
-                                    detectTapGestures(onTap = { onOpenVodItem(item) })
-                                }
-                            } else {
-                                Modifier.clickable { onOpenVodItem(item) }
-                            }
-                        ),
+                            },
 shape = RoundedCornerShape(16.dp),
-border = if (cardFocused) BorderStroke(4.dp, Color.White) else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-color = if (cardFocused) Color(0xFF00E5B0) else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                        shadowElevation = if (cardFocused) 10.dp else 2.dp
+border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                     ) {
                         Column {
                             val posterReq = remember(item.poster) { buildPosterRequest(context, item.poster) }
@@ -2652,80 +2513,12 @@ Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
         text = item.title,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        fontWeight = FontWeight.Bold,
-        color = if (cardFocused) Color(0xFF042219) else MaterialTheme.colorScheme.onSurface
+        fontWeight = FontWeight.Bold
     )
 }
                         }
                     }
-            }
-            val tvGridModifier = if (isTvPosterWall) {
-                Modifier
-                    .fillMaxSize()
-                    .onFocusChanged { st ->
-                        val f = st.isFocused || st.hasFocus
-                        tvGridHasFocus = f
-                        if (f && vodItems.isNotEmpty() && tvSelectedIdx !in vodItems.indices) {
-                            tvSelectedIdx = 0
-                        }
-                    }
-                    .onPreviewKeyEvent { ev ->
-                        if (ev.type != KeyEventType.KeyDown || !tvGridHasFocus || vodItems.isEmpty()) return@onPreviewKeyEvent false
-                        val cur = tvSelectedIdx.coerceIn(0, vodItems.lastIndex)
-                        val row = cur / posterColumns
-                        val col = cur % posterColumns
-                        when (ev.key) {
-                            Key.DirectionRight -> {
-                                if (cur + 1 < vodItems.size && col + 1 < posterColumns) {
-                                    tvSelectedIdx = cur + 1
-                                }
-                                true
-                            }
-                            Key.DirectionLeft -> {
-                                if (col > 0) {
-                                    tvSelectedIdx = cur - 1
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-                            Key.DirectionDown -> {
-                                val next = (cur + posterColumns).coerceAtMost(vodItems.lastIndex)
-                                if (next != cur) tvSelectedIdx = next
-                                true
-                            }
-                            Key.DirectionUp -> {
-                                if (row > 0) {
-                                    tvSelectedIdx = cur - posterColumns
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-                            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                                onOpenVodItem(vodItems[cur])
-                                true
-                            }
-                            else -> false
-                        }
-                    }
-                    .focusable()
-            } else {
-                Modifier.fillMaxSize()
-            }
-            Box(modifier = tvGridModifier) {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(posterColumns),
-                    contentPadding = PaddingValues(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxSize(),
-                    state = gridState
-                ) {
-                    itemsIndexed(vodItems, key = { idx, item -> "${item.sourceKey}_${item.id}_$idx" }, contentType = { _, _ -> "vod_card" }) { idx, item ->
-                        val cardFocused = isTvPosterWall && tvGridHasFocus && idx == tvSelectedIdx
-                        renderPosterCard(item, cardFocused, Modifier.fillMaxWidth())
-                    }
+                }
                     if (loadingMore) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
@@ -2733,8 +2526,7 @@ Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
                             }
                         }
                     }
-                }
-            }
+   }
         }
     }
 
@@ -3424,63 +3216,20 @@ Toast.makeText(context, "本地导入失败: ${it.message}", Toast.LENGTH_SHORT)
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
        Text("所有数据都只保存在这台设备上", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        val isTvSettings = remember { TvMode.isTv(context) }
-        val firstSettingsTabFocus = remember { FocusRequester() }
-        LaunchedEffect(isTvSettings) {
-            if (isTvSettings) {
-                kotlinx.coroutines.delay(100L)
-                runCatching { firstSettingsTabFocus.requestFocus() }
-            }
-        }
         val tabTitles = listOf("外观与播放", "订阅与源", "网盘账户", "数据与日志", "关于")
         FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             tabTitles.indices.forEach { idx ->
-                if (isTvSettings) {
-                    var tabFocused by remember { mutableStateOf(false) }
-                    val tabSelected = settingsTab == idx
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = when {
-                            tabFocused -> Color(0xFF00E5B0)
-                            tabSelected -> Color(0xFF10B981).copy(alpha = 0.30f)
-                            else -> Color(0xFF152635)
-                        },
-                        border = when {
-                            tabFocused -> BorderStroke(3.dp, Color.White)
-                            tabSelected -> BorderStroke(1.5.dp, Color(0xFF34D399))
-                            else -> BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
-                        },
-                        modifier = Modifier
-                            .then(if (idx == 0) Modifier.focusRequester(firstSettingsTabFocus) else Modifier)
-                            .clip(RoundedCornerShape(50))
-                            .onFocusChanged { tabFocused = it.isFocused || it.hasFocus }
-                            .clickable { settingsTab = idx }
-                    ) {
-                        Text(
-                            text = tabTitles[idx],
-                            color = if (tabFocused) Color(0xFF042219) else Color.White,
-                            fontWeight = if (tabFocused || tabSelected) FontWeight.Bold else FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
-                        )
-                    }
-                } else {
-                    FilterChip(
-                        selected = settingsTab == idx,
-                        onClick = { settingsTab = idx },
-                        label = { Text(tabTitles[idx]) },
-                        shape = RoundedCornerShape(50)
-                    )
-                }
+                SolisPillChip(
+                    text = tabTitles[idx],
+                    selected = settingsTab == idx,
+                    onClick = { settingsTab = idx }
+                )
             }
         }
         HorizontalDivider()
         androidx.compose.animation.AnimatedContent(
             targetState = settingsTab,
             transitionSpec = {
-                if (isTvSettings) {
-                    androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(60))
-                        .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(40)))
-                } else {
                 val dur = 220
                 if (targetState > initialState) {
                     (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
@@ -3496,7 +3245,6 @@ Toast.makeText(context, "本地导入失败: ${it.message}", Toast.LENGTH_SHORT)
                             androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)) +
                                 androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(160)) { it / 12 }
                         )
-                }
                 }
             },
             label = "settings_subtab_fx"
@@ -3561,7 +3309,6 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
         }
                 HorizontalDivider()
         MobilePlayerSettingsCard()
-        if (!isTvSettings) {
                 HorizontalDivider()
         Text("第三方下载软件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text("配置后，在播放界面点击「下载」将直接调用手机上的下载软件（如 ADM / 1DM / 迅雷 / Aria2 等）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3671,17 +3418,9 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
                 confirmButton = { TextButton(onClick = { showInstalledDlDialog = false }) { Text("关闭") } }
             )
         }
-        }
                     }
             1 -> {
         Text("订阅与源", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        if (isTvSettings) {
-            Text(
-                text = "电视端请使用左下角「扫码推源」添加订阅，下方可直接管理或删除已导入的源。",
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFF6EE7B7)
-            )
-        } else {
         OutlinedTextField(
             value = subscriptionName,
             onValueChange = { subscriptionName = it },
@@ -3733,7 +3472,6 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
         ) {
             Text("从本地文件导入")
         }
-        }
 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 SubscriptionManagerSection(
 refreshKey = managerRefreshKey,
@@ -3759,7 +3497,14 @@ onSourcesUpdated()
                 var selectedDriveAction by remember { mutableStateOf<Pair<String, String>?>(null) }
                         driveAccounts.forEach { (key, label) ->
                     val configured = !driveCookiesMap[key].isNullOrBlank()
-                    Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                    var rowHasFocus by remember { mutableStateOf(false) }
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        border = if (rowHasFocus) BorderStroke(1.5.dp, Color(0xFF34D399)) else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { rowHasFocus = it.hasFocus }
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -3771,53 +3516,82 @@ onSourcesUpdated()
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(8.dp)
+                                        .size(10.dp)
                                         .background(if (configured) Color(0xFF4CAF50) else Color(0xFFF44336), CircleShape)
                                 )
-                                Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (rowHasFocus) FontWeight.Bold else FontWeight.Medium
+                                )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { if (key == "uc") { val ucTvRaw = driveCookiesMap["uc_tv"].orEmpty(); val tvAuthorized = ucTvRaw.isNotBlank() && ucTvRaw.contains("refresh_token") && !driveCookiesMap["uc_tv_device_id"].isNullOrBlank(); OutlinedButton(onClick = { if (tvAuthorized) { scope.launch { withContext(Dispatchers.IO) { SolisNative.call("save_drive_cookie", JSONObject().apply { put("provider", "uc_tv"); put("cookie", "") }); SolisNative.call("save_drive_cookie", JSONObject().apply { put("provider", "uc_tv_device_id"); put("cookie", "") }) }; val updatedMap = driveCookiesMap - "uc_tv" - "uc_tv_device_id"; driveCookiesMap = updatedMap; AndroidSpiderBridge.writeDriveCookiesToDisk(context, updatedMap); Toast.makeText(context, "已清除 UC TV 授权，可重新授权或使用源内扫码", Toast.LENGTH_SHORT).show() } } else { showUcTvQrDialog = true } }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), modifier = Modifier.height(32.dp)) { Text(if (tvAuthorized) "TV 已授权" else "TV 授权", style = MaterialTheme.typography.labelMedium) } }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (key == "uc") {
+                                    val ucTvRaw = driveCookiesMap["uc_tv"].orEmpty()
+                                    val tvAuthorized = ucTvRaw.isNotBlank() && ucTvRaw.contains("refresh_token") && !driveCookiesMap["uc_tv_device_id"].isNullOrBlank()
+                                    SolisTvActionButton(
+                                        text = if (tvAuthorized) "TV 已授权" else "TV 授权",
+                                        isPositive = tvAuthorized,
+                                        onClick = {
+                                            if (tvAuthorized) {
+                                                scope.launch {
+                                                    withContext(Dispatchers.IO) {
+                                                        SolisNative.call("save_drive_cookie", JSONObject().apply { put("provider", "uc_tv"); put("cookie", "") })
+                                                        SolisNative.call("save_drive_cookie", JSONObject().apply { put("provider", "uc_tv_device_id"); put("cookie", "") })
+                                                    }
+                                                    val updatedMap = driveCookiesMap - "uc_tv" - "uc_tv_device_id"
+                                                    driveCookiesMap = updatedMap
+                                                    AndroidSpiderBridge.writeDriveCookiesToDisk(context, updatedMap)
+                                                    Toast.makeText(context, "已清除 UC TV 授权，可重新授权或使用源内扫码", Toast.LENGTH_SHORT).show()
+                                                }
+                                            } else {
+                                                showUcTvQrDialog = true
+                                            }
+                                        }
+                                    )
+                                }
                                 if (configured) {
-                                    OutlinedButton(
+                                    SolisTvActionButton(
+                                        text = "退出",
+                                        isDestructive = true,
                                         onClick = {
                                             scope.launch {
                                                 val keysToClear = if (key == "uc") listOf("uc", "uc_tv", "uc_tv_device_id") else listOf(key)
-                                                    withContext(Dispatchers.IO) {
-                                                        keysToClear.forEach { targetKey ->
-                                                            SolisNative.call("save_drive_cookie", JSONObject().apply {
-                                                                put("provider", targetKey)
-                                                                put("cookie", "")
-                                                            })
-                                                        }
+                                                withContext(Dispatchers.IO) {
+                                                    keysToClear.forEach { targetKey ->
+                                                        SolisNative.call("save_drive_cookie", JSONObject().apply {
+                                                            put("provider", targetKey)
+                                                            put("cookie", "")
+                                                        })
                                                     }
-                                                    val updatedMap = driveCookiesMap - keysToClear
+                                                }
+                                                val updatedMap = driveCookiesMap - keysToClear
                                                 driveCookiesMap = updatedMap
                                                 runCatching { CookieManager.getInstance().removeAllCookies(null); CookieManager.getInstance().flush() }
                                                 AndroidSpiderBridge.writeDriveCookiesToDisk(context, updatedMap)
                                             }
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.height(32.dp)
-                                    ) { Text("退出", style = MaterialTheme.typography.labelMedium) }
+                                        }
+                                    )
                                 } else {
-                                    Button(
-                                        onClick = { selectedDriveAction = key to label 
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.height(32.dp)
-                                    ) { Text("登录", style = MaterialTheme.typography.labelMedium) }
+                                    SolisTvActionButton(
+                                        text = "登录",
+                                        isPrimary = true,
+                                        onClick = { selectedDriveAction = key to label }
+                                    )
                                 }
-                                OutlinedButton(
+                                SolisTvActionButton(
+                                    text = "手动 Cookie",
                                     onClick = {
                                         manualDriveKey = key
                                         manualDriveName = label
                                         driveType = key
                                         driveCookie = driveCookiesMap[key].orEmpty()
                                         showManualDriveDialog = true
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(32.dp)
-                                ) { Text("手动 Cookie", style = MaterialTheme.typography.labelMedium) }
+                                    }
+                                )
                             }
                         }
                     }
@@ -3828,17 +3602,39 @@ onSourcesUpdated()
                                 onDismissRequest = { selectedDriveAction = null },
                                 title = { Text(label) },
                                 text = {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Button(onClick = { val pkg = when (key) { "quark" -> "com.quark.browser"; "uc" -> "com.UCMobile"; "baidu" -> "com.baidu.netdisk"; "pan115" -> "com.ylmf.androidclient"; "bilibili" -> "tv.danmaku.bili"; "xunlei" -> "com.xunlei.downloadprovider"; "guangya" -> "com.mfcloudcalculate.networkdisk"; "aliyun" -> "com.alicloud.databox"; else -> null }; val launchIntent = pkg?.let { context.packageManager.getLaunchIntentForPackage(it) }; if (launchIntent != null) { selectedDriveAction = null; context.startActivity(launchIntent) } else { Toast.makeText(context, "未检测到已安装的 ${label} App", Toast.LENGTH_SHORT).show() } }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) { Text("APP 跳转登录") }
-                                        Button(
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        SolisTvActionButton(
+                                            text = "APP 跳转登录",
+                                            isPrimary = true,
+                                            height = 42.dp,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = {
+                                                val pkg = when (key) { "quark" -> "com.quark.browser"; "uc" -> "com.UCMobile"; "baidu" -> "com.baidu.netdisk"; "pan115" -> "com.ylmf.androidclient"; "bilibili" -> "tv.danmaku.bili"; "xunlei" -> "com.xunlei.downloadprovider"; "guangya" -> "com.mfcloudcalculate.networkdisk"; "aliyun" -> "com.alicloud.databox"; else -> null }
+                                                val launchIntent = pkg?.let { context.packageManager.getLaunchIntentForPackage(it) }
+                                                if (launchIntent != null) {
+                                                    selectedDriveAction = null
+                                                    context.startActivity(launchIntent)
+                                                } else {
+                                                    Toast.makeText(context, "未检测到已安装的 ${label} App", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        )
+                                        SolisTvActionButton(
+                                            text = "扫码登录",
+                                            isPrimary = true,
+                                            height = 42.dp,
+                                            modifier = Modifier.fillMaxWidth(),
                                             onClick = {
                                                 driveType = key
                                                 driveCookie = driveCookiesMap[key].orEmpty()
                                                 selectedDriveAction = null
                                                 showDriveWebDialog = true
-                                            },
-                                            modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)
-                                        ) { Text("扫码登录") }
-                                        OutlinedButton(
+                                            }
+                                        )
+                                        SolisTvActionButton(
+                                            text = "手动输入 Cookie",
+                                            height = 42.dp,
+                                            modifier = Modifier.fillMaxWidth(),
                                             onClick = {
                                                 manualDriveKey = key
                                                 manualDriveName = label
@@ -3846,34 +3642,39 @@ onSourcesUpdated()
                                                 driveCookie = driveCookiesMap[key].orEmpty()
                                                 selectedDriveAction = null
                                                 showManualDriveDialog = true
-                                            },
-                                            modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)
-                                        ) { Text("手动输入 Cookie") }
+                                            }
+                                        )
                                         if (configured) {
-                                            TextButton(
+                                            SolisTvActionButton(
+                                                text = "清除凭证",
+                                                isDestructive = true,
+                                                height = 42.dp,
+                                                modifier = Modifier.fillMaxWidth(),
                                                 onClick = {
                                                     scope.launch {
                                                         val keysToClear = if (key == "uc") listOf("uc", "uc_tv", "uc_tv_device_id") else listOf(key)
-                                                    withContext(Dispatchers.IO) {
-                                                        keysToClear.forEach { targetKey ->
-                                                            SolisNative.call("save_drive_cookie", JSONObject().apply {
-                                                                put("provider", targetKey)
-                                                                put("cookie", "")
-                                                            })
+                                                        withContext(Dispatchers.IO) {
+                                                            keysToClear.forEach { targetKey ->
+                                                                SolisNative.call("save_drive_cookie", JSONObject().apply {
+                                                                    put("provider", targetKey)
+                                                                    put("cookie", "")
+                                                                })
+                                                            }
                                                         }
-                                                    }
-                                                    val updatedMap = driveCookiesMap - keysToClear; driveCookiesMap = updatedMap; AndroidSpiderBridge.writeDriveCookiesToDisk(context, updatedMap)
+                                                        val updatedMap = driveCookiesMap - keysToClear; driveCookiesMap = updatedMap; AndroidSpiderBridge.writeDriveCookiesToDisk(context, updatedMap)
                                                         selectedDriveAction = null
                                                         Toast.makeText(context, "已清除 $label 凭证", Toast.LENGTH_SHORT).show()
                                                     }
-                                                },
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) { Text("清除凭证", color = MaterialTheme.colorScheme.error) }
+                                                }
+                                            )
                                         }
                                     }
                                 },
                                 confirmButton = {
-                                    TextButton(onClick = { selectedDriveAction = null }) { Text("关闭") }
+                                    SolisTvActionButton(
+                                        text = "关闭",
+                                        onClick = { selectedDriveAction = null }
+                                    )
                                 }
                             )
                         }
@@ -4116,40 +3917,20 @@ Toast.makeText(context, "\u5df2\u5bfc\u51fa\u5230 $savedPath", Toast.LENGTH_SHOR
                         Text(text = qrStatusText, style = MaterialTheme.typography.bodySmall)
                     } else {
                         val qrData = session.qrData.trim()
-                        val isTvQr = remember { TvMode.isTv(context) }
-                        val qrSizeDp = if (isTvQr) 280.dp else 220.dp
-                        Surface(
-                            color = Color.White,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.padding(4.dp)
-                        ) {
-                            Box(modifier = Modifier.padding(14.dp), contentAlignment = Alignment.Center) {
-                                if (qrData.startsWith("http", ignoreCase = true)) {
-                                    AsyncImage(
-                                        model = qrData,
-                                        contentDescription = "UC TV 二维码",
-                                        filterQuality = FilterQuality.None,
-                                        modifier = Modifier.size(qrSizeDp)
-                                    )
-                                } else {
-                                    val qrBitmap = remember(qrData) {
-                                        runCatching {
-                                            val base64Part = qrData.substringAfter("base64,", qrData)
-                                            val bytes = Base64.decode(base64Part, Base64.DEFAULT)
-                                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                        }.getOrNull()
-                                    }
-                                    if (qrBitmap != null) {
-                                        Image(
-                                            bitmap = qrBitmap.asImageBitmap(),
-                                            contentDescription = "UC TV 二维码",
-                                            filterQuality = FilterQuality.None,
-                                            modifier = Modifier.size(qrSizeDp)
-                                        )
-                                    } else {
-                                        Text(text = "二维码解析失败", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                                    }
-                                }
+                        if (qrData.startsWith("http", ignoreCase = true)) {
+                            AsyncImage(model = qrData, contentDescription = "UC TV 二维码", modifier = Modifier.size(220.dp))
+                        } else {
+                            val qrBitmap = remember(qrData) {
+                                runCatching {
+                                    val base64Part = qrData.substringAfter("base64,", qrData)
+                                    val bytes = Base64.decode(base64Part, Base64.DEFAULT)
+                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                }.getOrNull()
+                            }
+                            if (qrBitmap != null) {
+                                Image(bitmap = qrBitmap.asImageBitmap(), contentDescription = "UC TV 二维码", modifier = Modifier.size(220.dp))
+                            } else {
+                                Text(text = "二维码解析失败", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                             }
                         }
                         Text(text = qrStatusText, style = MaterialTheme.typography.bodySmall)
@@ -4329,19 +4110,15 @@ showDriveWebDialog = false
                         Button(
                             onClick = {
                                 isDesktopMode = !isDesktopMode
-                                val tvWebScale = if (TvMode.isTv(context)) 100 else 35
                                 webViewRef?.let { wv ->
                                     wv.settings.userAgentString = if (isDesktopMode) desktopUa else defaultMobileUa
-                                    wv.setInitialScale(if (isDesktopMode) tvWebScale else 0); wv.reload()
+                                    wv.setInitialScale(if (isDesktopMode) 35 else 0); wv.reload()
                                 }
                             }
                         ) {
                             Text(if (isDesktopMode) "切手机版" else "切桌面扫码版")
                         }
                     }
-                    val isTvDriveWeb = remember { TvMode.isTv(context) }
-                    val desktopScalePct = if (isTvDriveWeb) 100 else 35
-                    val desktopViewportScale = if (isTvDriveWeb) "1.0" else "0.35"
                     AndroidView(
                         factory = { ctx ->
                             WebView(ctx).apply {
@@ -4349,13 +4126,13 @@ showDriveWebDialog = false
                                 settings.domStorageEnabled = true
                                 defaultMobileUa = settings.userAgentString.orEmpty().replace("; wv", "").replace(";wv", "").ifBlank { "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36" }
                                 settings.userAgentString = if (isDesktopMode) desktopUa else defaultMobileUa
-                                settings.useWideViewPort = !isTvDriveWeb
-                                settings.loadWithOverviewMode = !isTvDriveWeb
+                                settings.useWideViewPort = true
+                                settings.loadWithOverviewMode = true
                                 settings.setSupportZoom(true)
                                 settings.builtInZoomControls = true
                                 settings.displayZoomControls = false
                                 settings.databaseEnabled = true
-                                settings.javaScriptCanOpenWindowsAutomatically = true; settings.setSupportMultipleWindows(false); setInitialScale(if (isDesktopMode) desktopScalePct else 0)
+                                settings.javaScriptCanOpenWindowsAutomatically = true; settings.setSupportMultipleWindows(false); setInitialScale(if (isDesktopMode) 35 else 0)
                                 settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                                 CookieManager.getInstance().setAcceptCookie(true)
                                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true) 
@@ -4364,7 +4141,7 @@ showDriveWebDialog = false
                                 webViewClient = object : WebViewClient() { 
                                     override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?): Boolean = !request?.url?.scheme.isNullOrBlank() && !request?.url?.scheme.equals("http", ignoreCase = true) && !request?.url?.scheme.equals("https", ignoreCase = true)
                                     @Deprecated("Deprecated in Java") override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean = !url.isNullOrBlank() && !url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)
-                                    private fun injectDesktopViewport(view: WebView?) { if (isDesktopMode) { view?.evaluateJavascript("(function(){try{Object.defineProperty(navigator,'maxTouchPoints',{get:function(){return 0;},configurable:true});}catch(e){}var m=document.querySelector('meta[name=\"viewport\"]');if(!m){m=document.createElement('meta');m.name='viewport';(document.head||document.documentElement).appendChild(m);}m.setAttribute('content','width=1280, initial-scale=${desktopViewportScale}');})();", null) } }; override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) { super.onPageStarted(view, url, favicon); injectDesktopViewport(view) }; override fun onPageFinished(view: WebView?, url: String?) { injectDesktopViewport(view);
+                                    private fun injectDesktopViewport(view: WebView?) { if (isDesktopMode) { view?.evaluateJavascript("(function(){try{Object.defineProperty(navigator,'maxTouchPoints',{get:function(){return 0;},configurable:true});}catch(e){}var m=document.querySelector('meta[name=\"viewport\"]');if(!m){m=document.createElement('meta');m.name='viewport';(document.head||document.documentElement).appendChild(m);}m.setAttribute('content','width=1280, initial-scale=0.35');})();", null) } }; override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) { super.onPageStarted(view, url, favicon); injectDesktopViewport(view) }; override fun onPageFinished(view: WebView?, url: String?) { injectDesktopViewport(view);
                                         if (!url.isNullOrBlank()) {
                                             currentUrl = url
                                             urlInput = url
@@ -4375,7 +4152,7 @@ showDriveWebDialog = false
                                 webViewRef = this
                             }
                         },
-                        update = { wv -> wv.settings.setSupportMultipleWindows(false); wv.setInitialScale(if (isDesktopMode) desktopScalePct else 0) }, modifier = Modifier
+                        update = { wv -> wv.settings.setSupportMultipleWindows(false); wv.setInitialScale(if (isDesktopMode) 35 else 0) }, modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
                     )
@@ -5081,19 +4858,10 @@ fun Media3PlayerOverlay(
     }
 
     val tvPlayerMode = remember { TvMode.isTv(context) }
-    val playerRootFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(tvPlayerMode, session.directUrl) {
-        if (tvPlayerMode) {
-            kotlinx.coroutines.delay(140L)
-            runCatching { playerRootFocusRequester.requestFocus() }
-        }
-    }
     Surface(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .focusRequester(playerRootFocusRequester)
-            .focusable()
             .onPreviewKeyEvent { ev ->
                 if (ev.type == KeyEventType.KeyDown) {
                     when (ev.key) {
@@ -5688,8 +5456,8 @@ fun Media3PlayerOverlay(
                 }
             }
 playerAutoAuthProvider?.let { authProv ->
-    if (authProv == "uc") { var qrSession by remember(authProv) { mutableStateOf<UcTvQrSession?>(null) }; var statusText by remember(authProv) { mutableStateOf("正在生成 UC TV 登录二维码...") }; LaunchedEffect(authProv) { val createRes = withContext(Dispatchers.IO) { UcTvOAuth.create() }; val s = createRes.getOrNull(); if (s == null) { statusText = "二维码生成失败：${createRes.exceptionOrNull()?.message ?: "网络异常"}"; return@LaunchedEffect }; qrSession = s; statusText = "请使用手机 UC 浏览器扫码登录"; while (playerAutoAuthProvider == "uc") { delay(2000L); val pollRes = withContext(Dispatchers.IO) { UcTvOAuth.poll(s) }; when (pollRes) { is UcTvPollResult.Pending -> {}; is UcTvPollResult.Expired -> { statusText = "二维码已过期，请关闭重试"; break }; is UcTvPollResult.Error -> { statusText = "轮询失败：${pollRes.message}"; break }; is UcTvPollResult.Authorized -> { statusText = "授权成功，正在保存凭证..."; val exRes = withContext(Dispatchers.IO) { UcTvOAuth.exchange(s, pollRes.code) }; val fullJson = exRes.getOrNull(); if (!fullJson.isNullOrBlank()) { withContext(Dispatchers.IO) { SolisNative.call("save_drive_cookie", JSONObject().apply { put("provider", "uc_tv"); put("cookie", fullJson) }); SolisNative.call("save_drive_cookie", JSONObject().apply { put("provider", "uc_tv_device_id"); put("cookie", s.deviceId) }); val updated = AndroidSpiderBridge.readDriveCookiesFromDisk(context).toMutableMap(); updated["uc_tv"] = fullJson; updated["uc_tv_device_id"] = s.deviceId; AndroidSpiderBridge.writeDriveCookiesToDisk(context, updated) }; Toast.makeText(context, "UC 授权成功，自动续播中", Toast.LENGTH_SHORT).show(); playerAutoAuthProvider = null; playErrorMsg = null; reloadNonce += 1 } else { statusText = "换取令牌失败：${exRes.exceptionOrNull()?.message ?: "未知错误"}" }; break } } } }; val qrSizeDp = if (TvMode.isTv(context)) 280.dp else 220.dp; Dialog(onDismissRequest = { playerAutoAuthProvider = null }) { Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) { Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) { Text("UC 网盘扫码登录", style = MaterialTheme.typography.titleMedium); val qrRaw = qrSession?.qrData?.trim().orEmpty(); Surface(color = Color.White, shape = RoundedCornerShape(14.dp)) { Box(modifier = Modifier.padding(14.dp), contentAlignment = Alignment.Center) { if (qrRaw.startsWith("http", ignoreCase = true)) { AsyncImage(model = qrRaw, contentDescription = null, filterQuality = FilterQuality.None, modifier = Modifier.size(qrSizeDp)) } else if (qrRaw.isNotEmpty()) { val bmp = remember(qrRaw) { runCatching { val b64 = qrRaw.substringAfter("base64,", qrRaw); val bytes = Base64.decode(b64, Base64.DEFAULT); BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }; if (bmp != null) Image(bitmap = bmp, contentDescription = null, filterQuality = FilterQuality.None, modifier = Modifier.size(qrSizeDp)) else CircularProgressIndicator() } else { CircularProgressIndicator() } } }; Text(statusText, style = MaterialTheme.typography.bodySmall); TextButton(onClick = { playerAutoAuthProvider = null }) { Text("取消") } } } } }
-    else { val loginUrl = when (authProv) { "baidu" -> "https" + "://" + "pan." + "baidu" + ".com"; "pan115" -> "https" + "://" + "115" + ".com"; "aliyun" -> "https" + "://" + "www." + "alipan" + ".com/sign/in"; else -> "https" + "://" + "pan." + "quark" + ".cn" }; val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"; val isTvAuthWeb = TvMode.isTv(context); LaunchedEffect(authProv) { val cm = CookieManager.getInstance(); cm.setAcceptCookie(true); while (playerAutoAuthProvider == authProv) { delay(1500L); val cookieStr = cm.getCookie(loginUrl).orEmpty(); val ok = when (authProv) { "quark" -> cookieStr.contains("__pus=") && cookieStr.contains("__puus="); "baidu" -> cookieStr.contains("BDUSS=") && cookieStr.contains("STOKEN="); "pan115" -> cookieStr.contains("UID=") && cookieStr.contains("CID=") && cookieStr.contains("SEID="); "aliyun" -> cookieStr.contains("refresh_token") || cookieStr.contains("token=") || cookieStr.contains("SESSIONID="); else -> cookieStr.isNotBlank() }; if (ok) { withContext(Dispatchers.IO) { SolisNative.call("save_drive_cookie", JSONObject().apply { put("provider", authProv); put("cookie", cookieStr) }); val updated = AndroidSpiderBridge.readDriveCookiesFromDisk(context).toMutableMap(); updated[authProv] = cookieStr; AndroidSpiderBridge.writeDriveCookiesToDisk(context, updated) }; Toast.makeText(context, "登录成功，自动续播中", Toast.LENGTH_SHORT).show(); playerAutoAuthProvider = null; playErrorMsg = null; reloadNonce += 1; break } } }; Dialog(onDismissRequest = { playerAutoAuthProvider = null }) { Surface(modifier = Modifier.fillMaxWidth(if (isTvAuthWeb) 0.94f else 0.92f).fillMaxHeight(if (isTvAuthWeb) 0.92f else 0.85f), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) { Column(modifier = Modifier.fillMaxSize()) { Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Text("${authProv.uppercase()} 扫码登录", style = MaterialTheme.typography.titleMedium); TextButton(onClick = { playerAutoAuthProvider = null }) { Text("关闭") } }; AndroidView(modifier = Modifier.weight(1f).fillMaxWidth(), factory = { ctx -> WebView(ctx).apply { settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.useWideViewPort = !isTvAuthWeb; settings.loadWithOverviewMode = !isTvAuthWeb; if (isTvAuthWeb) setInitialScale(110); settings.userAgentString = desktopUa; CookieManager.getInstance().setAcceptThirdPartyCookies(this, true); webViewClient = WebViewClient(); loadUrl(loginUrl) } }) } } } }
+    if (authProv == "uc") { var qrSession by remember(authProv) { mutableStateOf<UcTvQrSession?>(null) }; var statusText by remember(authProv) { mutableStateOf("正在生成 UC TV 登录二维码...") }; LaunchedEffect(authProv) { val createRes = withContext(Dispatchers.IO) { UcTvOAuth.create() }; val s = createRes.getOrNull(); if (s == null) { statusText = "二维码生成失败：${createRes.exceptionOrNull()?.message ?: "网络异常"}"; return@LaunchedEffect }; qrSession = s; statusText = "请使用手机 UC 浏览器扫码登录"; while (playerAutoAuthProvider == "uc") { delay(2000L); val pollRes = withContext(Dispatchers.IO) { UcTvOAuth.poll(s) }; when (pollRes) { is UcTvPollResult.Pending -> {}; is UcTvPollResult.Expired -> { statusText = "二维码已过期，请关闭重试"; break }; is UcTvPollResult.Error -> { statusText = "轮询失败：${pollRes.message}"; break }; is UcTvPollResult.Authorized -> { statusText = "授权成功，正在保存凭证..."; val exRes = withContext(Dispatchers.IO) { UcTvOAuth.exchange(s, pollRes.code) }; val fullJson = exRes.getOrNull(); if (!fullJson.isNullOrBlank()) { withContext(Dispatchers.IO) { SolisNative.call("save_drive_cookie", JSONObject().apply { put("provider", "uc_tv"); put("cookie", fullJson) }); SolisNative.call("save_drive_cookie", JSONObject().apply { put("provider", "uc_tv_device_id"); put("cookie", s.deviceId) }); val updated = AndroidSpiderBridge.readDriveCookiesFromDisk(context).toMutableMap(); updated["uc_tv"] = fullJson; updated["uc_tv_device_id"] = s.deviceId; AndroidSpiderBridge.writeDriveCookiesToDisk(context, updated) }; Toast.makeText(context, "UC 授权成功，自动续播中", Toast.LENGTH_SHORT).show(); playerAutoAuthProvider = null; playErrorMsg = null; reloadNonce += 1 } else { statusText = "换取令牌失败：${exRes.exceptionOrNull()?.message ?: "未知错误"}" }; break } } } }; Dialog(onDismissRequest = { playerAutoAuthProvider = null }) { Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) { Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) { Text("UC 网盘扫码登录", style = MaterialTheme.typography.titleMedium); val qrRaw = qrSession?.qrData?.trim().orEmpty(); if (qrRaw.startsWith("http", ignoreCase = true)) { AsyncImage(model = qrRaw, contentDescription = null, modifier = Modifier.size(200.dp)) } else if (qrRaw.isNotEmpty()) { val bmp = remember(qrRaw) { runCatching { val b64 = qrRaw.substringAfter("base64,", qrRaw); val bytes = Base64.decode(b64, Base64.DEFAULT); BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }; if (bmp != null) Image(bitmap = bmp, contentDescription = null, modifier = Modifier.size(200.dp)) else CircularProgressIndicator() } else { CircularProgressIndicator() }; Text(statusText, style = MaterialTheme.typography.bodySmall); TextButton(onClick = { playerAutoAuthProvider = null }) { Text("取消") } } } } }
+    else { val loginUrl = when (authProv) { "baidu" -> "https" + "://" + "pan." + "baidu" + ".com"; "pan115" -> "https" + "://" + "115" + ".com"; "aliyun" -> "https" + "://" + "www." + "alipan" + ".com/sign/in"; else -> "https" + "://" + "pan." + "quark" + ".cn" }; val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"; LaunchedEffect(authProv) { val cm = CookieManager.getInstance(); cm.setAcceptCookie(true); while (playerAutoAuthProvider == authProv) { delay(1500L); val cookieStr = cm.getCookie(loginUrl).orEmpty(); val ok = when (authProv) { "quark" -> cookieStr.contains("__pus=") && cookieStr.contains("__puus="); "baidu" -> cookieStr.contains("BDUSS=") && cookieStr.contains("STOKEN="); "pan115" -> cookieStr.contains("UID=") && cookieStr.contains("CID=") && cookieStr.contains("SEID="); "aliyun" -> cookieStr.contains("refresh_token") || cookieStr.contains("token=") || cookieStr.contains("SESSIONID="); else -> cookieStr.isNotBlank() }; if (ok) { withContext(Dispatchers.IO) { SolisNative.call("save_drive_cookie", JSONObject().apply { put("provider", authProv); put("cookie", cookieStr) }); val updated = AndroidSpiderBridge.readDriveCookiesFromDisk(context).toMutableMap(); updated[authProv] = cookieStr; AndroidSpiderBridge.writeDriveCookiesToDisk(context, updated) }; Toast.makeText(context, "登录成功，自动续播中", Toast.LENGTH_SHORT).show(); playerAutoAuthProvider = null; playErrorMsg = null; reloadNonce += 1; break } } }; Dialog(onDismissRequest = { playerAutoAuthProvider = null }) { Surface(modifier = Modifier.fillMaxWidth(0.92f).fillMaxHeight(0.85f), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) { Column(modifier = Modifier.fillMaxSize()) { Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Text("${authProv.uppercase()} 扫码登录", style = MaterialTheme.typography.titleMedium); TextButton(onClick = { playerAutoAuthProvider = null }) { Text("关闭") } }; AndroidView(modifier = Modifier.weight(1f).fillMaxWidth(), factory = { ctx -> WebView(ctx).apply { settings.javaScriptEnabled = true; settings.domStorageEnabled = true; settings.useWideViewPort = true; settings.loadWithOverviewMode = true; settings.userAgentString = desktopUa; CookieManager.getInstance().setAcceptThirdPartyCookies(this, true); webViewClient = WebViewClient(); loadUrl(loginUrl) } }) } } } }
 }
 if (showDownloaderPickerDialog) {
     val dlUrl = downloadDirectUrl.orEmpty().ifBlank { resolvedUrl.orEmpty() }.ifBlank { session.directUrl }.trim()
