@@ -1694,16 +1694,7 @@ if (isTvHomeSearch) {
             .weight(1f)
             .height(46.dp)
             .clip(RoundedCornerShape(50))
-            .onFocusChanged { srcBtnFocused = it.isFocused }
-            .onKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyUp &&
-                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                ) {
-                    showSourcePicker = true
-                    true
-                } else false
-            }
-            .focusable()
+            .onFocusChanged { srcBtnFocused = it.isFocused || it.hasFocus }
             .clickable { showSourcePicker = true },
         shape = RoundedCornerShape(50),
         border = if (srcBtnFocused) BorderStroke(3.dp, Color.White) else BorderStroke(1.2.dp, MaterialTheme.colorScheme.outline),
@@ -1727,16 +1718,7 @@ if (isTvHomeSearch) {
             .weight(1f)
             .height(46.dp)
             .clip(RoundedCornerShape(50))
-            .onFocusChanged { searchBtnFocused = it.isFocused }
-            .onKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyUp &&
-                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                ) {
-                    onNavigateToSearch("")
-                    true
-                } else false
-            }
-            .focusable()
+            .onFocusChanged { searchBtnFocused = it.isFocused || it.hasFocus }
             .clickable { onNavigateToSearch("") },
         shape = RoundedCornerShape(50),
         border = if (searchBtnFocused) BorderStroke(3.dp, Color.White) else BorderStroke(1.2.dp, MaterialTheme.colorScheme.outline),
@@ -2424,8 +2406,7 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
                                     Modifier.border(5.dp, Color(0xFF00F5D4), RoundedCornerShape(16.dp))
                                 } else Modifier
                             )
-                            .onFocusChanged { cardFocused = it.isFocused }
-                            .focusable()
+                            .onFocusChanged { cardFocused = it.isFocused || it.hasFocus }
                             .clickable {
                                         if (item.vodTag.equals("folder", ignoreCase = true)) {
                                             val sid = item.sourceKey.ifBlank { selectedSourceKey }
@@ -3373,16 +3354,7 @@ Toast.makeText(context, "本地导入失败: ${it.message}", Toast.LENGTH_SHORT)
                         modifier = Modifier
                             .then(if (idx == 0) Modifier.focusRequester(firstSettingsTabFocus) else Modifier)
                             .clip(RoundedCornerShape(50))
-                            .onFocusChanged { tabFocused = it.isFocused }
-                            .onKeyEvent { ev ->
-                                if (ev.type == KeyEventType.KeyUp &&
-                                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                                ) {
-                                    settingsTab = idx
-                                    true
-                                } else false
-                            }
-                            .focusable()
+                            .onFocusChanged { tabFocused = it.isFocused || it.hasFocus }
                             .clickable { settingsTab = idx }
                     ) {
                         Text(

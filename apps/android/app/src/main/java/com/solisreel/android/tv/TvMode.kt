@@ -317,16 +317,7 @@ fun TvSideRail(
                         .height(if (isCarMode) 52.dp else 44.dp)
                         .scale(if (focused) 1.04f else 1f)
                         .clip(RoundedCornerShape(12.dp))
-                        .onFocusChanged { focused = it.isFocused }
-                        .onKeyEvent { ev ->
-                            if (ev.type == KeyEventType.KeyUp &&
-                                (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                            ) {
-                                onSelectRoute(item.route)
-                                true
-                            } else false
-                        }
-                        .focusable()
+                        .onFocusChanged { focused = it.isFocused || it.hasFocus }
                         .clickable { onSelectRoute(item.route) }
                 ) {
                     Row(
@@ -370,16 +361,7 @@ fun TvSideRail(
                 .height(42.dp)
                 .scale(if (qrFocused) 1.04f else 1f)
                 .clip(RoundedCornerShape(12.dp))
-                .onFocusChanged { qrFocused = it.isFocused }
-                .onKeyEvent { ev ->
-                    if (ev.type == KeyEventType.KeyUp &&
-                        (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                    ) {
-                        onOpenQrPush()
-                        true
-                    } else false
-                }
-                .focusable()
+                .onFocusChanged { qrFocused = it.isFocused || it.hasFocus }
                 .clickable(onClick = onOpenQrPush)
         ) {
             Row(

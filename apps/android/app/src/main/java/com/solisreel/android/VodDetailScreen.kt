@@ -988,16 +988,7 @@ private fun TvDetailActionButton(
         border = border,
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .onFocusChanged { focused = it.isFocused }
-            .onKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyUp &&
-                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                ) {
-                    onClick()
-                    true
-                } else false
-            }
-            .focusable()
+            .onFocusChanged { focused = it.isFocused || it.hasFocus }
             .clickable(onClick = onClick)
     ) {
         Box(
@@ -1040,16 +1031,7 @@ private fun TvDetailChipButton(
         border = border,
         modifier = modifier
             .clip(RoundedCornerShape(9.dp))
-            .onFocusChanged { focused = it.isFocused }
-            .onKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyUp &&
-                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                ) {
-                    onClick()
-                    true
-                } else false
-            }
-            .focusable()
+            .onFocusChanged { focused = it.isFocused || it.hasFocus }
             .clickable(onClick = onClick)
     ) {
         Box(

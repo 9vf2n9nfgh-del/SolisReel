@@ -455,16 +455,7 @@ private fun TvKeyButton(
         border = border,
         modifier = modifier
             .clip(RoundedCornerShape(9.dp))
-            .onFocusChanged { focused = it.isFocused }
-            .onKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyUp &&
-                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                ) {
-                    onClick()
-                    true
-                } else false
-            }
-            .focusable()
+            .onFocusChanged { focused = it.isFocused || it.hasFocus }
             .clickable(onClick = onClick)
     ) {
         Box(
@@ -502,16 +493,7 @@ private fun TvSuggestionRow(
             .fillMaxWidth()
             .height(40.dp)
             .clip(RoundedCornerShape(9.dp))
-            .onFocusChanged { focused = it.isFocused }
-            .onKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyUp &&
-                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                ) {
-                    onClick()
-                    true
-                } else false
-            }
-            .focusable()
+            .onFocusChanged { focused = it.isFocused || it.hasFocus }
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -546,16 +528,7 @@ private fun TvSearchPosterCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .onFocusChanged { focused = it.isFocused }
-            .onKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyUp &&
-                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                ) {
-                    onClick()
-                    true
-                } else false
-            }
-            .focusable()
+            .onFocusChanged { focused = it.isFocused || it.hasFocus }
             .clickable(onClick = onClick)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {

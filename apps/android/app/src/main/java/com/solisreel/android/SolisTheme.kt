@@ -327,7 +327,7 @@ fun SolisPillChip(
             scaleY = scale
         }
         .clip(shape)
-        .onFocusChanged { focused = it.isFocused }
+        .onFocusChanged { focused = it.isFocused || it.hasFocus }
         .then(
             if (focused) {
                 Modifier
@@ -349,15 +349,6 @@ fun SolisPillChip(
                     )
             }
         )
-        .onKeyEvent { ev ->
-            if (ev.type == KeyEventType.KeyUp &&
-                (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-            ) {
-                onClick()
-                true
-            } else false
-        }
-        .focusable()
         .clickable(interactionSource = interactionSource, indication = LocalIndication.current, onClick = onClick)
         .padding(horizontal = 14.dp, vertical = 7.dp)
 
