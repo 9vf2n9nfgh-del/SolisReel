@@ -190,53 +190,138 @@ private fun parseLrcText(rawLrc: String, rawTrans: String = ""): List<LyricLine>
     return result.sortedBy { it.timeMs }
 }
 
-private fun fetchLyricsSync(meta: ParsedLxMeta): List<LyricLine> {
-    // 1. Direct NetEase lyric API if this is a NetEase track with numeric songId
-    if (meta.platform.equals("wy", ignoreCase = true) && meta.songId.all { it.isDigit() } && meta.songId.isNotBlank()) {
+private data class MusicVisualsData(
+    val coverUrl: String = "",
+    val album: String = "",
+    val lyrics: List<LyricLine> = emptyList()
+)
+
+private fun httpGetUtf8(urlStr: String, referer: String? = null, timeoutMs: Int = 6000): String? {
+    return runCatching {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
+        }
+        if (conn.responseCode in 200..299) {
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } else null
+    }.getOrNull()
+}
+
+private fun fetchNetEaseDetailAndLyrics(songId: String): MusicVisualsData {
+    var cover = ""
+    var album = ""
+    var lyrics: List<LyricLine> = emptyList()
+
+    httpGetUtf8("https://music.163.com/api/song/detail/?ids=[$songId]", "https://music.163.com/")?.let { body ->
         runCatching {
-            val conn = (URL("https://music.163.com/api/song/lyric?id=${meta.songId}&lv=1&tv=1").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 6000
-                readTimeout = 6000
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-                setRequestProperty("Referer", "https://music.163.com/")
-            }
-            if (conn.responseCode in 200..299) {
-                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val json = JSONObject(body)
-                val lrc = json.optJSONObject("lrc")?.optString("lyric").orEmpty()
-                val tlyric = json.optJSONObject("tlyric")?.optString("lyric").orEmpty()
-                val parsed = parseLrcText(lrc, tlyric)
-                if (parsed.isNotEmpty()) return parsed
+            val song = JSONObject(body).optJSONArray("songs")?.optJSONObject(0)
+            val alb = song?.optJSONObject("album")
+            val pic = alb?.optString("picUrl").orEmpty().trim().replace("http://", "https://")
+            if (pic.isNotBlank()) cover = pic
+            val albName = alb?.optString("name").orEmpty().trim()
+            if (albName.isNotBlank()) album = albName
+        }
+    }
+
+    httpGetUtf8("https://music.163.com/api/song/lyric?id=$songId&lv=1&tv=1", "https://music.163.com/")?.let { body ->
+        runCatching {
+            val json = JSONObject(body)
+            val lrc = json.optJSONObject("lrc")?.optString("lyric").orEmpty()
+            val tlyric = json.optJSONObject("tlyric")?.optString("lyric").orEmpty()
+            lyrics = parseLrcText(lrc, tlyric)
+        }
+    }
+
+    return MusicVisualsData(coverUrl = cover, album = album, lyrics = lyrics)
+}
+
+private fun fetchMusicVisualsSync(meta: ParsedLxMeta): MusicVisualsData {
+    var bestCover = ""
+    var bestAlbum = ""
+    var bestLyrics: List<LyricLine> = emptyList()
+
+    // 1. Direct NetEase ID lookup when platform is wy
+    if (meta.platform.equals("wy", ignoreCase = true) && meta.songId.isNotBlank() && meta.songId.all { it.isDigit() }) {
+        val direct = fetchNetEaseDetailAndLyrics(meta.songId)
+        bestCover = direct.coverUrl
+        bestAlbum = direct.album
+        bestLyrics = direct.lyrics
+        if (bestCover.isNotBlank() && bestLyrics.isNotEmpty()) {
+            return direct
+        }
+    }
+
+    // 2. Universal NetEase search (covers KuGou/QQ/KuWo/MiGu charts & missing covers/lyrics, domestic direct)
+    val cleanTitle = meta.title.replace(Regex("""\s*[(\[（【].*?[)\]）】]"""), "").trim().ifBlank { meta.title.trim() }
+    val cleanArtist = meta.artist.split("/", "、", ",").firstOrNull()?.trim().orEmpty()
+    val query = listOf(cleanArtist, cleanTitle).filter { it.isNotBlank() }.joinToString(" ").trim()
+    if (query.isNotBlank()) {
+        val encodedQ = URLEncoder.encode(query, "UTF-8")
+        httpGetUtf8("https://music.163.com/api/search/get?s=$encodedQ&type=1&limit=6", "https://music.163.com/")?.let { body ->
+            runCatching {
+                val songs = JSONObject(body).optJSONObject("result")?.optJSONArray("songs")
+                if (songs != null && songs.length() > 0) {
+                    var chosenId = ""
+                    val tLower = cleanTitle.lowercase()
+                    val aLower = cleanArtist.lowercase()
+                    for (i in 0 until songs.length()) {
+                        val sObj = songs.optJSONObject(i) ?: continue
+                        val sName = sObj.optString("name").lowercase()
+                        val artArr = sObj.optJSONArray("artists")
+                        val artStr = buildString {
+                            if (artArr != null) {
+                                for (j in 0 until artArr.length()) {
+                                    append(artArr.optJSONObject(j)?.optString("name").orEmpty()).append(' ')
+                                }
+                            }
+                        }.lowercase()
+                        if (tLower.isNotBlank() && sName.contains(tLower) && (aLower.isBlank() || artStr.contains(aLower))) {
+                            chosenId = sObj.optLong("id", 0L).takeIf { it > 0L }?.toString().orEmpty()
+                            if (chosenId.isNotBlank()) break
+                        }
+                    }
+                    if (chosenId.isBlank()) {
+                        chosenId = songs.optJSONObject(0)?.optLong("id", 0L)?.takeIf { it > 0L }?.toString().orEmpty()
+                    }
+                    if (chosenId.isNotBlank()) {
+                        val found = fetchNetEaseDetailAndLyrics(chosenId)
+                        if (bestCover.isBlank() && found.coverUrl.isNotBlank()) bestCover = found.coverUrl
+                        if (bestAlbum.isBlank() && found.album.isNotBlank()) bestAlbum = found.album
+                        if (bestLyrics.isEmpty() && found.lyrics.isNotEmpty()) bestLyrics = found.lyrics
+                    }
+                }
             }
         }
     }
-    // 2. Fallback to LRCLib public synced lyrics API
-    if (meta.title.isNotBlank()) {
-        runCatching {
-            val q = URLEncoder.encode(
-                if (meta.artist.isNotBlank()) "${meta.title} ${meta.artist}" else meta.title,
-                "UTF-8"
-            )
-            val conn = (URL("https://lrclib.net/api/search?q=$q").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 6000
-                readTimeout = 6000
-                setRequestProperty("User-Agent", "SolisReel/1.0")
-            }
-            if (conn.responseCode in 200..299) {
-                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+
+    // 3. Fallback to LRCLib public synced lyrics API if lyrics still empty
+    if (bestLyrics.isEmpty() && cleanTitle.isNotBlank()) {
+        val q = URLEncoder.encode(
+            if (cleanArtist.isNotBlank()) "$cleanTitle $cleanArtist" else cleanTitle,
+            "UTF-8"
+        )
+        httpGetUtf8("https://lrclib.net/api/search?q=$q")?.let { body ->
+            runCatching {
                 val arr = org.json.JSONArray(body)
                 for (i in 0 until arr.length()) {
                     val item = arr.optJSONObject(i) ?: continue
                     val synced = item.optString("syncedLyrics")
                     if (synced.isNotBlank()) {
                         val parsed = parseLrcText(synced)
-                        if (parsed.isNotEmpty()) return parsed
+                        if (parsed.isNotEmpty()) {
+                            bestLyrics = parsed
+                            break
+                        }
                     }
                 }
             }
         }
     }
-    return emptyList()
+
+    return MusicVisualsData(coverUrl = bestCover, album = bestAlbum, lyrics = bestLyrics)
 }
 
 @OptIn(UnstableApi::class)
@@ -449,9 +534,22 @@ object MusicPlaybackManager {
 
     private fun loadLyricsAsync(meta: ParsedLxMeta) {
         lyricJob?.cancel()
+        val targetIndex = _state.value.currentIndex
+        val targetTitle = meta.title
         lyricJob = scope.launch {
-            val lines = withContext(Dispatchers.IO) { fetchLyricsSync(meta) }
-            _state.update { it.copy(lyrics = lines, lyricsLoading = false) }
+            val visuals = withContext(Dispatchers.IO) { fetchMusicVisualsSync(meta) }
+            if (_state.value.currentIndex != targetIndex || _state.value.trackTitle != targetTitle) return@launch
+            _state.update { st ->
+                st.copy(
+                    lyrics = visuals.lyrics,
+                    lyricsLoading = false,
+                    coverUrl = if (visuals.coverUrl.isNotBlank()) visuals.coverUrl else st.coverUrl,
+                    album = if (st.album.isBlank() && visuals.album.isNotBlank()) visuals.album else st.album
+                )
+            }
+            if (visuals.coverUrl.isNotBlank()) {
+                loadCoverAsync(visuals.coverUrl)
+            }
         }
     }
 
