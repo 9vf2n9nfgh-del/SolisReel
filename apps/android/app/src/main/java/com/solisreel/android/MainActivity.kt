@@ -2401,11 +2401,6 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(
-                                if (cardFocused) {
-                                    Modifier.border(5.dp, Color(0xFF00F5D4), RoundedCornerShape(16.dp))
-                                } else Modifier
-                            )
                             .onFocusChanged { cardFocused = it.isFocused || it.hasFocus }
                             .clickable {
                                         if (item.vodTag.equals("folder", ignoreCase = true)) {
@@ -2574,8 +2569,8 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
                                 }
                             },
 shape = RoundedCornerShape(16.dp),
-border = if (cardFocused) BorderStroke(3.5.dp, Color.White) else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)),
+border = if (cardFocused) BorderStroke(4.dp, Color(0xFF00F5D4)) else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+colors = CardDefaults.cardColors(containerColor = if (cardFocused) Color(0xFF00E5B0) else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)),
                         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                     ) {
                         Column {

@@ -321,34 +321,26 @@ fun SolisPillChip(
         ),
         label = "solis_pill_scale"
     )
+    val pillBgColor = when {
+        focused -> Color(0xFF00E5B0)
+        selected -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+    }
+    val pillBorderColor = when {
+        focused -> Color.White
+        selected -> Color.Transparent
+        else -> MaterialTheme.colorScheme.outline
+    }
+    val pillBorderWidth = if (focused) 3.dp else 0.8.dp
     val baseModifier = modifier
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
         }
         .clip(shape)
+        .background(pillBgColor)
+        .border(width = pillBorderWidth, color = pillBorderColor, shape = shape)
         .onFocusChanged { focused = it.isFocused || it.hasFocus }
-        .then(
-            if (focused) {
-                Modifier
-                    .background(Color(0xFF00E5B0))
-                    .border(width = 3.dp, color = Color.White, shape = shape)
-            } else if (selected) {
-                Modifier.background(
-                    Brush.horizontalGradient(
-                        listOf(MaterialTheme.colorScheme.primary, accentEnd)
-                    )
-                )
-            } else {
-                Modifier
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
-                    .border(
-                        width = 0.8.dp,
-                        color = MaterialTheme.colorScheme.outline,
-                        shape = shape
-                    )
-            }
-        )
         .clickable(interactionSource = interactionSource, indication = LocalIndication.current, onClick = onClick)
         .padding(horizontal = 14.dp, vertical = 7.dp)
 
