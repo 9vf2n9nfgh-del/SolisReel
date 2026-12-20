@@ -543,6 +543,8 @@ function switchView(viewName, opts = {}) {
     loadQuarkDir('0', '根目录', true);
   } else if (actualView === 'live' && state.liveChannels.length === 0) {
     loadLiveChannels();
+  } else if (actualView === 'music') {
+    if (typeof loadMusicHub === 'function') loadMusicHub();
   }
   updateGlobalBackBar();
 }
@@ -2751,9 +2753,12 @@ async function startPlayback(req, episodeList = []) {
     if (playRes && Number(playRes.start_pos_secs || 0) > 3 && req.source_id !== 'live') {
       showToast(`已自动续播至 ${fmtTime(playRes.start_pos_secs)}`, 2600);
     }
-    if (playRes && (playRes.effective_url || playRes.stream_url || playRes.relay_url)) {
-      state.playerContext.relayUrl = playRes.effective_url || playRes.stream_url || playRes.relay_url;
+    if (playRes && (playRes.relay_url || playRes.effective_url || playRes.stream_url)) {
+      state.playerContext.relayUrl = playRes.relay_url || playRes.effective_url || playRes.stream_url;
+      state.playerContext.effectiveUrl = playRes.effective_url || playRes.stream_url || '';
     }
+    state.currentPlayUrl = state.playerContext.relayUrl || state.playerContext.effectiveUrl || req.url || '';
+    if (state.currentPlayUrl) state.lastPlayUrl = state.currentPlayUrl;
     const resolvedUrl = state.playerContext.relayUrl || req.url || '';
     if (isLikelyAudioRoute(req, resolvedUrl)) {
       enterMusicVisualMode(req);
@@ -3547,7 +3552,7 @@ function bindEvents() {
     });
   });
   $('btn-bar-external')?.addEventListener('click', async () => {
-    const url = state.playerContext?.req?.url || '';
+    const url = state.playerContext?.relayUrl || state.playerContext?.effectiveUrl || state.playerContext?.req?.url || state.currentPlayUrl || state.lastPlayUrl || '';
     if (!url) {
       showToast('当前没有正在播放的视频流');
       return;
@@ -4926,7 +4931,7 @@ function initMisaPlayerControls() {
     }
   });
   $('btn-cast-external')?.addEventListener('click', async () => {
-    const url = state.playerContext?.req?.url || '';
+    const url = state.playerContext?.relayUrl || state.playerContext?.effectiveUrl || state.playerContext?.req?.url || state.currentPlayUrl || state.lastPlayUrl || '';
     if (!url) { showToast('当前没有正在播放的视频流'); return; }
     try {
       const playerName = await invoke('open_in_external_player', {
@@ -5332,7 +5337,7 @@ window.addEventListener('DOMContentLoaded', () => {
 });
 // multi external players
 function initMultiExternalPlayers() { const KEY = 'solis_external_players'; const getEl = (id) => document.getElementById(id); const readList = () => { try { const arr = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(arr) ? arr.filter((p) => p && typeof p.path === 'string' && p.path.trim()) : []; } catch { return []; } }; const writeList = (list) => { try { localStorage.setItem(KEY, JSON.stringify(list)); } catch {} }; const ensureMigrated = () => { let list = readList(); if (!list.length) { const p = (getEl('set-external-player')?.value || state?.settings?.external_player_path || '').trim(); if (p) { const n = p.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '默认外置播放器'; list = [{ id: 'ext_' + Date.now(), name: n, path: p, isDefault: true }]; writeList(list); } } return list; };
-                                     const getPlayUrl = () => { const relayUrl = String(state?.playerContext?.relayUrl || '').trim(); const reqUrl = String(state?.playerContext?.req?.url || '').trim(); const v = getEl('video-player') || document.querySelector('video'); return relayUrl || reqUrl || state?.currentPlayUrl || state?.lastPlayUrl || state?.currentStreamUrl || v?.currentSrc || v?.src || ''; }; const pausePlayer = () => { try { const v = getEl('video-player') || document.querySelector('video'); if (v && typeof v.pause === 'function' && !v.paused) v.pause(); if (state?.playerContext && !state.playerContext.paused) invoke('player_toggle_pause').catch(() => {}); } catch {} }; const launchExternal = async (customPath) => { const url = getPlayUrl(); if (!url) { showToast?.('当前没有可播放的视频直链', 2500); return; } try { const launched = await invoke('open_in_external_player', { url, customPath: customPath || null }); pausePlayer(); showToast?.(`已调用外置播放器：${launched || '外部播放器'}`, 2800); } catch (err) { showToast?.(`启动外置播放器失败：${err || '请前往设置页添加本地外置播放器'}`, 3500); } }; const showMenu = (btn, list) => { const popover = getEl('player-popover'); const view = getEl('view-player') || getEl('player-view'); const inBar = !!(btn && btn.closest?.('.player-bottom-hud, .player-bottom-bar, .player-icon-bar, .player-bar-right')); if (popover && view && inBar) { let panel = getEl('popover-panel-ext-player'); if (!panel) { panel = document.createElement('div'); panel.id = 'popover-panel-ext-player'; popover.appendChild(panel); } panel.className = 'popover-panel popover-panel-ext-player hidden'; document.querySelectorAll('.player-bar-btn.active, .player-top-btn.active, .hud-svg-btn.active').forEach((b) => b.classList.remove('active')); popover.querySelectorAll('.popover-panel').forEach((el) => { if (el !== panel) el.classList.add('hidden'); }); document.querySelectorAll('[id^="btn-bar-"].active, [id^="btn-top-"].active').forEach((b) => b.classList.remove('active')); panel.innerHTML = ''; const title = document.createElement('span'); title.className = 'popover-title'; title.textContent = '外置播放器'; panel.appendChild(title); const wrap = document.createElement('div'); wrap.className = 'pill-group'; Object.assign(wrap.style, { display: 'flex', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }); list.forEach((item) => { const opt = document.createElement('button'); opt.type = 'button'; opt.className = 'pill-btn' + (item.isDefault ? ' active' : ''); opt.textContent = item.isDefault ? `${item.name} (默认)` : item.name; opt.onclick = () => { if (typeof closePlayerPopover === 'function') closePlayerPopover(); launchExternal(item.path); }; wrap.appendChild(opt); }); getEl('popover-panel-ext-downloader')?.classList.add('hidden'); panel.appendChild(wrap); panel.classList.remove('hidden'); if (btn) btn.classList.add('active'); popover.classList.remove('hidden'); popover.dataset.panel = 'ext-player'; view.classList.add('player-popover-open'); const syncPos = () => { if (typeof positionPlayerPopoverNearButton === 'function') positionPlayerPopoverNearButton(btn); if (typeof syncViewportToNative === 'function') syncViewportToNative(); }; syncPos(); requestAnimationFrame(syncPos); setTimeout(syncPos, 60); return; } getEl('sr-ext-player-menu')?.remove(); const menu = document.createElement('div'); menu.id = 'sr-ext-player-menu'; const rect = btn.getBoundingClientRect(); Object.assign(menu.style, { position: 'fixed', zIndex: '99999', bottom: `${Math.max(12, window.innerHeight - rect.top + 8)}px`, right: `${Math.max(12, window.innerWidth - rect.right)}px`, minWidth: '180px', padding: '6px', borderRadius: '10px', background: 'rgba(24,24,28,0.96)', border: '1px solid rgba(255,255,255,0.14)', boxShadow: '0 10px 30px rgba(0,0,0,0.45)', backdropFilter: 'blur(12px)', display: 'flex', flexDirection: 'column', gap: '4px' }); list.forEach((item) => { const opt = document.createElement('button'); opt.type = 'button'; opt.textContent = item.isDefault ? `${item.name} (默认)` : item.name; Object.assign(opt.style, { textAlign: 'left', padding: '7px 10px', borderRadius: '6px', border: 'none', background: 'transparent', color: '#fff', cursor: 'pointer', fontSize: '13px' }); opt.onmouseenter = () => { opt.style.background = 'rgba(255,255,255,0.12)'; }; opt.onmouseleave = () => { opt.style.background = 'transparent'; }; opt.onclick = () => { menu.remove(); launchExternal(item.path); }; menu.appendChild(opt); }); document.body.appendChild(menu); const onDocClick = (ev) => { if (!menu.contains(ev.target) && ev.target !== btn) { menu.remove(); document.removeEventListener('click', onDocClick, true); } }; setTimeout(() => { document.addEventListener('click', onDocClick, true); }, 0); }; const onExtBtnClick = (e) => { e.preventDefault(); e.stopImmediatePropagation(); const popover = getEl('player-popover'); const panel = getEl('popover-panel-ext-player'); if (popover && panel && !popover.classList.contains('hidden') && !panel.classList.contains('hidden')) { if (typeof closePlayerPopover === 'function') closePlayerPopover(); return; } const prev = getEl('sr-ext-player-menu'); if (prev) { prev.remove(); return; } const list = ensureMigrated(); if (list.length > 1) { showMenu(e.currentTarget, list); } else if (list.length === 1) { launchExternal(list[0].path); } else { launchExternal(state?.settings?.external_player_path || null); } };
+                                     const getPlayUrl = () => { const relayUrl = String(state?.playerContext?.relayUrl || '').trim(); const effUrl = String(state?.playerContext?.effectiveUrl || '').trim(); const reqUrl = String(state?.playerContext?.req?.url || '').trim(); const v = getEl('video-player') || document.querySelector('video'); return relayUrl || effUrl || reqUrl || state?.currentPlayUrl || state?.lastPlayUrl || state?.currentStreamUrl || v?.currentSrc || v?.src || ''; }; const pausePlayer = () => { try { const v = getEl('video-player') || document.querySelector('video'); if (v && typeof v.pause === 'function' && !v.paused) v.pause(); if (state?.playerContext && !state.playerContext.paused) invoke('player_toggle_pause').catch(() => {}); } catch {} }; const launchExternal = async (customPath) => { const url = getPlayUrl(); if (!url) { showToast?.('当前没有可播放的视频直链', 2500); return; } try { const launched = await invoke('open_in_external_player', { url, customPath: customPath || null }); pausePlayer(); showToast?.(`已调用外置播放器：${launched || '外部播放器'}`, 2800); } catch (err) { showToast?.(`启动外置播放器失败：${err || '请前往设置页添加本地外置播放器'}`, 3500); } }; const showMenu = (btn, list) => { const popover = getEl('player-popover'); const view = getEl('view-player') || getEl('player-view'); const inBar = !!(btn && btn.closest?.('.player-bottom-hud, .player-bottom-bar, .player-icon-bar, .player-bar-right')); if (popover && view && inBar) { let panel = getEl('popover-panel-ext-player'); if (!panel) { panel = document.createElement('div'); panel.id = 'popover-panel-ext-player'; popover.appendChild(panel); } panel.className = 'popover-panel popover-panel-ext-player hidden'; document.querySelectorAll('.player-bar-btn.active, .player-top-btn.active, .hud-svg-btn.active').forEach((b) => b.classList.remove('active')); popover.querySelectorAll('.popover-panel').forEach((el) => { if (el !== panel) el.classList.add('hidden'); }); document.querySelectorAll('[id^="btn-bar-"].active, [id^="btn-top-"].active').forEach((b) => b.classList.remove('active')); panel.innerHTML = ''; const title = document.createElement('span'); title.className = 'popover-title'; title.textContent = '外置播放器'; panel.appendChild(title); const wrap = document.createElement('div'); wrap.className = 'pill-group'; Object.assign(wrap.style, { display: 'flex', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }); list.forEach((item) => { const opt = document.createElement('button'); opt.type = 'button'; opt.className = 'pill-btn' + (item.isDefault ? ' active' : ''); opt.textContent = item.isDefault ? `${item.name} (默认)` : item.name; opt.onclick = () => { if (typeof closePlayerPopover === 'function') closePlayerPopover(); launchExternal(item.path); }; wrap.appendChild(opt); }); getEl('popover-panel-ext-downloader')?.classList.add('hidden'); panel.appendChild(wrap); panel.classList.remove('hidden'); if (btn) btn.classList.add('active'); popover.classList.remove('hidden'); popover.dataset.panel = 'ext-player'; view.classList.add('player-popover-open'); const syncPos = () => { if (typeof positionPlayerPopoverNearButton === 'function') positionPlayerPopoverNearButton(btn); if (typeof syncViewportToNative === 'function') syncViewportToNative(); }; syncPos(); requestAnimationFrame(syncPos); setTimeout(syncPos, 60); return; } getEl('sr-ext-player-menu')?.remove(); const menu = document.createElement('div'); menu.id = 'sr-ext-player-menu'; const rect = btn.getBoundingClientRect(); Object.assign(menu.style, { position: 'fixed', zIndex: '99999', bottom: `${Math.max(12, window.innerHeight - rect.top + 8)}px`, right: `${Math.max(12, window.innerWidth - rect.right)}px`, minWidth: '180px', padding: '6px', borderRadius: '10px', background: 'rgba(24,24,28,0.96)', border: '1px solid rgba(255,255,255,0.14)', boxShadow: '0 10px 30px rgba(0,0,0,0.45)', backdropFilter: 'blur(12px)', display: 'flex', flexDirection: 'column', gap: '4px' }); list.forEach((item) => { const opt = document.createElement('button'); opt.type = 'button'; opt.textContent = item.isDefault ? `${item.name} (默认)` : item.name; Object.assign(opt.style, { textAlign: 'left', padding: '7px 10px', borderRadius: '6px', border: 'none', background: 'transparent', color: '#fff', cursor: 'pointer', fontSize: '13px' }); opt.onmouseenter = () => { opt.style.background = 'rgba(255,255,255,0.12)'; }; opt.onmouseleave = () => { opt.style.background = 'transparent'; }; opt.onclick = () => { menu.remove(); launchExternal(item.path); }; menu.appendChild(opt); }); document.body.appendChild(menu); const onDocClick = (ev) => { if (!menu.contains(ev.target) && ev.target !== btn) { menu.remove(); document.removeEventListener('click', onDocClick, true); } }; setTimeout(() => { document.addEventListener('click', onDocClick, true); }, 0); }; const onExtBtnClick = (e) => { e.preventDefault(); e.stopImmediatePropagation(); const popover = getEl('player-popover'); const panel = getEl('popover-panel-ext-player'); if (popover && panel && !popover.classList.contains('hidden') && !panel.classList.contains('hidden')) { if (typeof closePlayerPopover === 'function') closePlayerPopover(); return; } const prev = getEl('sr-ext-player-menu'); if (prev) { prev.remove(); return; } const list = ensureMigrated(); if (list.length > 1) { showMenu(e.currentTarget, list); } else if (list.length === 1) { launchExternal(list[0].path); } else { launchExternal(state?.settings?.external_player_path || null); } };
                                      const renderSettingsBox = () => { const extInput = getEl('set-external-player'); const row = extInput?.closest('.setting-row'); if (!row) return; let box = getEl('sr-multi-ext-players'); if (!box) { box = document.createElement('div'); box.id = 'sr-multi-ext-players'; Object.assign(box.style, { marginTop: '10px', padding: '12px', borderRadius: '10px', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)' }); box.innerHTML = '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><input id="sr-ext-player-name" type="text" placeholder="播放器名称（如 PotPlayer / MPV / IINA）" style="flex:1;min-width:160px;" /><button id="sr-ext-player-add" type="button" class="btn-secondary">添加到列表</button></div><div id="sr-ext-player-list" style="margin-top:8px;display:flex;flex-direction:column;gap:6px;"></div>'; row.insertAdjacentElement('afterend', box); getEl('sr-ext-player-add').onclick = () => { const nameEl = getEl('sr-ext-player-name'); const path = (getEl('set-external-player')?.value || '').trim(); if (!path) { showToast?.('请先在上方选择或输入外置播放器路径', 2500); return; } const name = (nameEl?.value || '').trim() || path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '外置播放器'; const list = ensureMigrated(); list.push({ id: 'ext_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), name, path, isDefault: list.length === 0 }); writeList(list); if (nameEl) nameEl.value = ''; renderList(); showToast?.('已添加到外置播放器列表', 2000); }; } renderList(); }; const renderList = () => { const listEl = getEl('sr-ext-player-list'); if (!listEl) return; const list = ensureMigrated(); listEl.innerHTML = ''; if (!list.length) { const empty = document.createElement('div'); empty.textContent = '暂无已添加的外置播放器，可在上方选择路径后输入名称添加到列表。'; Object.assign(empty.style, { fontSize: '12px', opacity: '0.7' }); listEl.appendChild(empty); return; } list.forEach((item) => { const itemRow = document.createElement('div'); Object.assign(itemRow.style, { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '6px 8px', borderRadius: '6px', background: 'rgba(255,255,255,0.03)' }); const info = document.createElement('div'); Object.assign(info.style, { flex: '1', minWidth: '0', overflow: 'hidden' }); const title = document.createElement('div'); title.textContent = item.isDefault ? `${item.name} [默认]` : item.name; Object.assign(title.style, { fontSize: '13px', fontWeight: '600' }); const pathDiv = document.createElement('div'); pathDiv.textContent = item.path; Object.assign(pathDiv.style, { fontSize: '11px', opacity: '0.7', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }); info.append(title, pathDiv); const actions = document.createElement('div'); Object.assign(actions.style, { display: 'flex', gap: '6px', flexShrink: '0' }); const defBtn = document.createElement('button'); defBtn.type = 'button'; defBtn.className = 'btn-secondary'; defBtn.textContent = item.isDefault ? '当前默认' : '设为默认'; defBtn.disabled = !!item.isDefault; defBtn.onclick = () => { const next = ensureMigrated().map((p) => ({ ...p, isDefault: p.id === item.id })); writeList(next); const extInput = getEl('set-external-player'); if (extInput) extInput.value = item.path; if (state?.settings) state.settings.external_player_path = item.path; renderList(); }; const delBtn = document.createElement('button'); delBtn.type = 'button'; delBtn.className = 'btn-secondary'; delBtn.textContent = '删除'; delBtn.onclick = () => { let next = ensureMigrated().filter((p) => p.id !== item.id); if (next.length && !next.some((p) => p.isDefault)) next[0].isDefault = true; writeList(next); renderList(); }; actions.append(defBtn, delBtn); itemRow.append(info, actions); listEl.appendChild(itemRow); }); };
                                      const bindButtons = () => { const barRight = document.querySelector('.player-bar-right'); if (barRight) { let barBtn = getEl('btn-bar-external') || getEl('btn-bar-ext-player'); if (!barBtn) { barBtn = document.createElement('button'); barBtn.id = 'btn-bar-ext-player'; barBtn.type = 'button'; barBtn.className = 'player-bar-btn'; barBtn.textContent = '外置播放器'; barRight.appendChild(barBtn); } if (!barBtn.dataset.srExtBound) { barBtn.dataset.srExtBound = '1'; barBtn.addEventListener('click', onExtBtnClick, true); } } const errActions = document.querySelector('#sr-player-error-card .sr-player-error-actions'); if (errActions) { let errBtn = getEl('sr-error-ext-player'); if (!errBtn) { errBtn = document.createElement('button'); errBtn.id = 'sr-error-ext-player'; errBtn.type = 'button'; errBtn.className = 'btn-secondary'; errBtn.textContent = '外置播放器'; errActions.appendChild(errBtn); } if (!errBtn.dataset.srExtBound) { errBtn.dataset.srExtBound = '1'; errBtn.addEventListener('click', onExtBtnClick, true); } } }; const run = () => { renderSettingsBox(); bindButtons(); setTimeout(renderList, 1200); if (document.body && !document.body.dataset.srExtObs) { document.body.dataset.srExtObs = '1'; new MutationObserver(() => { if (getEl('set-external-player') && !getEl('sr-multi-ext-players')) renderSettingsBox(); bindButtons(); }).observe(document.body, { childList: true, subtree: true }); } }; if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', run, { once: true }); } else { run(); } } initMultiExternalPlayers();
 function initMultiExternalDownloaders() {
@@ -6480,6 +6485,7 @@ function enterMusicVisualMode(req) {
   state.musicVisualToken = token;
   const stage = $('music-visual-stage');
   if (stage) stage.classList.remove('hidden');
+  if (typeof startDesktopMusicViz === 'function') startDesktopMusicViz(req);
   syncViewportToNative();
   if (alreadySame) return;
 
@@ -6529,6 +6535,7 @@ function exitMusicVisualMode() {
   state.musicActiveLyricIdx = -1;
   const stage = $('music-visual-stage');
   if (stage) stage.classList.add('hidden');
+  if (typeof stopDesktopMusicViz === 'function') stopDesktopMusicViz();
   if (wasActive && state.currentView === 'player') {
     syncViewportToNative();
   }
@@ -6796,3 +6803,386 @@ applyMotion(el.checked);
 });
 }
 })();
+
+
+// === 桌面端独立音乐专区 & 4款 60fps 动态频谱特效 ===
+const DESKTOP_MUSIC_VIZ_STYLES = [
+  { id: 'bars', label: '律动' },
+  { id: 'ring', label: '环波' },
+  { id: 'wave', label: '波浪' },
+  { id: 'particles', label: '星尘' },
+  { id: 'off', label: '关' },
+];
+
+const _desktopMusicViz = {
+  style: localStorage.getItem('solis_music_viz_style') || 'bars',
+  rafId: 0,
+  phase: 0,
+  energy: 0,
+  lastTs: 0,
+  seed: 17,
+  peaks: new Float32Array(36),
+};
+
+function _getDesktopVizObj() {
+  return DESKTOP_MUSIC_VIZ_STYLES.find((s) => s.id === _desktopMusicViz.style) || DESKTOP_MUSIC_VIZ_STYLES[0];
+}
+
+function _updateDesktopVizButton() {
+  const btn = $('btn-music-viz-toggle');
+  if (!btn) return;
+  const cur = _getDesktopVizObj();
+  btn.textContent = `频谱·${cur.label}`;
+  btn.classList.toggle('active', cur.id !== 'off');
+}
+
+function _vizBand(index, total, phase, seed) {
+  const norm = index / Math.max(1, total);
+  const s = (seed % 97) * 0.13;
+  const bass = 0.55 + 0.45 * Math.sin(phase * 1.9 + norm * 3.1 + s);
+  const mid = 0.5 + 0.5 * Math.sin(phase * 3.4 - norm * 7.8 + s * 1.7);
+  const treble = 0.5 + 0.5 * Math.cos(phase * 5.2 + norm * 14.5 - s * 0.9);
+  const env = 0.45 + 0.55 * Math.max(0.15, Math.sin(norm * Math.PI));
+  return Math.max(0.08, Math.min(1, (bass * 0.48 + mid * 0.34 + treble * 0.18) * env));
+}
+
+function _renderDesktopMusicVizFrame(ts) {
+  if (!state.audioVisualMode) {
+    _desktopMusicViz.rafId = 0;
+    return;
+  }
+  const dt = _desktopMusicViz.lastTs ? Math.min(0.05, Math.max(0.001, (ts - _desktopMusicViz.lastTs) / 1000)) : 0.016;
+  _desktopMusicViz.lastTs = ts;
+  const discWrap = $('music-disc-wrap');
+  const isPaused = Boolean(discWrap && discWrap.classList.contains('paused'));
+  const target = isPaused ? 0 : 1;
+  _desktopMusicViz.energy += (target - _desktopMusicViz.energy) * Math.min(1, dt * 6);
+  if (_desktopMusicViz.energy > 0.004) {
+    _desktopMusicViz.phase += dt * (2.6 + 0.4 * _desktopMusicViz.energy);
+  }
+
+  const style = _desktopMusicViz.style;
+  const bgCanvas = $('music-viz-canvas');
+  const ringCanvas = $('music-ring-canvas');
+
+  if (bgCanvas) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cw = Math.max(1, Math.floor(bgCanvas.clientWidth * dpr));
+    const ch = Math.max(1, Math.floor(bgCanvas.clientHeight * dpr));
+    if (bgCanvas.width !== cw || bgCanvas.height !== ch) {
+      bgCanvas.width = cw;
+      bgCanvas.height = ch;
+    }
+    const ctx = bgCanvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, cw, ch);
+      const energy = _desktopMusicViz.energy;
+      const phase = _desktopMusicViz.phase;
+      const seed = _desktopMusicViz.seed;
+      if (style === 'bars') {
+        const count = 36;
+        const areaH = ch * 0.24;
+        const baseY = ch - 18 * dpr;
+        const marginX = cw * 0.08;
+        const usableW = cw - marginX * 2;
+        const gap = 6 * dpr;
+        const barW = Math.max(4 * dpr, (usableW - gap * (count - 1)) / count);
+        for (let i = 0; i < count; i++) {
+          const v = _vizBand(i, count, phase, seed) * energy;
+          const h = Math.min(areaH, areaH * (0.08 + 0.88 * v));
+          const prev = _desktopMusicViz.peaks[i] || 0;
+          const nextPeak = h >= prev ? h : Math.max(h, prev - areaH * 0.02);
+          _desktopMusicViz.peaks[i] = nextPeak;
+          const x = marginX + i * (barW + gap);
+          const y = baseY - h;
+          const grad = ctx.createLinearGradient(0, y, 0, baseY);
+          grad.addColorStop(0, 'rgba(255, 222, 125, 0.92)');
+          grad.addColorStop(0.55, 'rgba(243, 184, 72, 0.72)');
+          grad.addColorStop(1, 'rgba(243, 184, 72, 0.14)');
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.roundRect(x, y, barW, h, barW / 2);
+          ctx.fill();
+          if (energy > 0.02) {
+            ctx.fillStyle = 'rgba(255, 242, 194, 0.9)';
+            ctx.beginPath();
+            ctx.roundRect(x, Math.max(0, baseY - nextPeak - 5 * dpr), barW, 3 * dpr, 2 * dpr);
+            ctx.fill();
+          }
+        }
+      } else if (style === 'wave') {
+        const layers = [
+          ['rgba(245, 196, 99, 0.65)', 1.0, 0],
+          ['rgba(255, 158, 68, 0.42)', 1.45, 1.8],
+          ['rgba(255, 230, 153, 0.30)', 0.72, 3.5],
+        ];
+        const centerY = ch * 0.84;
+        const ampMax = ch * 0.095 * energy;
+        for (const [color, freq, off] of layers) {
+          ctx.beginPath();
+          const steps = 64;
+          for (let i = 0; i <= steps; i++) {
+            const t = i / steps;
+            const x = t * cw;
+            const fade = Math.sin(t * Math.PI);
+            const y = centerY
+              + Math.sin(t * 9.5 * freq + phase * 1.6 + off) * ampMax * fade * 0.65
+              + Math.cos(t * 17 * freq - phase * 2.3 + off) * ampMax * fade * 0.35;
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 2.6 * dpr;
+          ctx.lineCap = 'round';
+          ctx.stroke();
+        }
+      } else if (style === 'particles') {
+        const count = 32;
+        const bandH = ch * 0.38;
+        for (let i = 0; i < count; i++) {
+          const frac = (i + 0.5) / count;
+          const drift = (phase * (0.26 + (i % 5) * 0.06) + i * 0.37) % 1;
+          const y = ch - drift * bandH;
+          const sway = Math.sin(phase * 1.4 + i * 1.3) * 18 * dpr * energy;
+          const x = Math.max(6, Math.min(cw - 6, frac * cw + sway));
+          const pulse = _vizBand(i, count, phase, seed) * energy;
+          const r = (2.4 + 4.2 * pulse) * dpr * (1 - drift * 0.55);
+          const alpha = Math.max(0, Math.min(1, (1 - drift) * (0.22 + 0.78 * energy)));
+          ctx.fillStyle = i % 3 === 0 ? `rgba(255, 231, 163, ${alpha})` : `rgba(243, 184, 72, ${alpha})`;
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+  }
+
+  if (ringCanvas) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rw = Math.floor(340 * dpr);
+    const rh = Math.floor(340 * dpr);
+    if (ringCanvas.width !== rw || ringCanvas.height !== rh) {
+      ringCanvas.width = rw;
+      ringCanvas.height = rh;
+    }
+    const rctx = ringCanvas.getContext('2d');
+    if (rctx) {
+      rctx.clearRect(0, 0, rw, rh);
+      if (style === 'ring') {
+        const cx = rw / 2;
+        const cy = rh / 2;
+        const baseR = rw * 0.375;
+        const maxLen = rw * 0.105;
+        const count = 64;
+        const energy = _desktopMusicViz.energy;
+        const phase = _desktopMusicViz.phase;
+        const seed = _desktopMusicViz.seed;
+        rctx.lineCap = 'round';
+        rctx.lineWidth = 2.6 * dpr;
+        for (let i = 0; i < count; i++) {
+          const angle = (i / count) * Math.PI * 2 - Math.PI / 2;
+          const v = _vizBand(i, count, phase, seed) * energy;
+          const len = 3 * dpr + maxLen * v;
+          const ca = Math.cos(angle);
+          const sa = Math.sin(angle);
+          rctx.strokeStyle = i % 2 === 0
+            ? `rgba(245, 196, 99, ${0.42 + 0.55 * v})`
+            : `rgba(255, 158, 68, ${0.32 + 0.55 * v})`;
+          rctx.beginPath();
+          rctx.moveTo(cx + ca * baseR, cy + sa * baseR);
+          rctx.lineTo(cx + ca * (baseR + len), cy + sa * (baseR + len));
+          rctx.stroke();
+        }
+      }
+    }
+  }
+
+  _desktopMusicViz.rafId = requestAnimationFrame(_renderDesktopMusicVizFrame);
+}
+
+function startDesktopMusicViz(req) {
+  const key = String(req?.episode_name || req?.vod_name || 'solis');
+  let h = 17;
+  for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) | 0;
+  _desktopMusicViz.seed = Math.abs(h);
+  _desktopMusicViz.lastTs = 0;
+  _desktopMusicViz.peaks.fill(0);
+  _updateDesktopVizButton();
+  if (!_desktopMusicViz.rafId) {
+    _desktopMusicViz.rafId = requestAnimationFrame(_renderDesktopMusicVizFrame);
+  }
+}
+
+function stopDesktopMusicViz() {
+  if (_desktopMusicViz.rafId) {
+    cancelAnimationFrame(_desktopMusicViz.rafId);
+    _desktopMusicViz.rafId = 0;
+  }
+}
+
+function cycleDesktopMusicViz() {
+  const idx = DESKTOP_MUSIC_VIZ_STYLES.findIndex((s) => s.id === _desktopMusicViz.style);
+  const next = DESKTOP_MUSIC_VIZ_STYLES[(idx + 1) % DESKTOP_MUSIC_VIZ_STYLES.length];
+  _desktopMusicViz.style = next.id;
+  try { localStorage.setItem('solis_music_viz_style', next.id); } catch {}
+  _updateDesktopVizButton();
+  showToast(`已切换频谱特效：${next.label}`, 1600);
+}
+
+const _musicHubState = {
+  sources: [],
+  selectedSourceId: '',
+  loaded: false,
+  seq: 0,
+};
+
+function _isMusicSourceItem(src) {
+  const hay = `${src?.name || ''} ${src?.group || ''} ${src?.id || ''}`.toLowerCase();
+  return /音乐|酷狗|酷我|网易|qq音乐|歌单|听歌|听书|电台|dj|mv|music|audio|kugou|kuwo|netease|flac|hires/.test(hay);
+}
+
+async function loadMusicHub(forceReload = false) {
+  const statusEl = $('music-hub-status');
+  const srcBar = $('music-hub-sources');
+  const grid = $('music-hub-grid');
+  if (!srcBar || !grid) return;
+
+  if (!Array.isArray(state.sources) || state.sources.length === 0 || forceReload) {
+    try {
+      state.sources = await invoke('list_sources');
+    } catch {}
+  }
+  const allSources = Array.isArray(state.sources) ? state.sources : [];
+  const musicOnly = allSources.filter(_isMusicSourceItem);
+  const pool = musicOnly.length > 0 ? musicOnly : allSources;
+  _musicHubState.sources = pool;
+
+  if (statusEl) {
+    statusEl.textContent = musicOnly.length > 0
+      ? `已自动识别 ${musicOnly.length} 个音乐/音频线路`
+      : `暂未识别到专用音乐线路，已展示全部 ${allSources.length} 个线路`;
+  }
+
+  if (!_musicHubState.selectedSourceId || !pool.some((s) => s.id === _musicHubState.selectedSourceId)) {
+    _musicHubState.selectedSourceId = pool[0]?.id || '';
+  }
+
+  srcBar.innerHTML = '';
+  for (const s of pool.slice(0, 24)) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'music-src-pill' + (s.id === _musicHubState.selectedSourceId ? ' active' : '');
+    btn.textContent = s.name || s.id;
+    btn.onclick = () => {
+      _musicHubState.selectedSourceId = s.id;
+      srcBar.querySelectorAll('.music-src-pill').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      loadMusicHubFeed(s.id, s.name || s.id);
+    };
+    srcBar.appendChild(btn);
+  }
+
+  if (_musicHubState.selectedSourceId) {
+    const activeSrc = pool.find((s) => s.id === _musicHubState.selectedSourceId);
+    if (!_musicHubState.loaded || forceReload) {
+      await loadMusicHubFeed(_musicHubState.selectedSourceId, activeSrc?.name || _musicHubState.selectedSourceId);
+      _musicHubState.loaded = true;
+    }
+  } else {
+    grid.innerHTML = '<div class="empty-state">请先在右上角「+ 添加订阅」导入音乐或影视源</div>';
+  }
+}
+
+async function loadMusicHubFeed(sourceId, sourceName) {
+  const grid = $('music-hub-grid');
+  if (!grid) return;
+  const mySeq = ++_musicHubState.seq;
+  grid.innerHTML = `<div class="empty-state">正在加载「${escapeHtml(sourceName)}」歌单...</div>`;
+  try {
+    const feed = await invoke('cms_home_feed', { sourceId, page: 1 });
+    if (mySeq !== _musicHubState.seq) return;
+    const items = (Array.isArray(feed?.list) ? feed.list : []).map((it) => ({
+      ...it,
+      source_id: it.source_id || sourceId,
+      source_name: it.source_name || sourceName,
+    }));
+    renderPosterGrid(grid, items, `「${sourceName}」暂无推荐曲目，可在上方直接搜歌`);
+  } catch (err) {
+    if (mySeq !== _musicHubState.seq) return;
+    renderPosterGrid(grid, [], `加载失败：${err}`);
+  }
+}
+
+async function searchMusicHub() {
+  const input = $('music-hub-search-input');
+  const grid = $('music-hub-grid');
+  const kw = (input?.value || '').trim();
+  if (!kw) {
+    if (_musicHubState.selectedSourceId) {
+      const s = _musicHubState.sources.find((x) => x.id === _musicHubState.selectedSourceId);
+      loadMusicHubFeed(_musicHubState.selectedSourceId, s?.name || _musicHubState.selectedSourceId);
+    }
+    return;
+  }
+  const sid = _musicHubState.selectedSourceId;
+  if (!sid || !grid) return;
+  const s = _musicHubState.sources.find((x) => x.id === sid);
+  const mySeq = ++_musicHubState.seq;
+  grid.innerHTML = `<div class="empty-state">正在「${escapeHtml(s?.name || sid)}」中搜索「${escapeHtml(kw)}」...</div>`;
+  try {
+    const res = await invoke('cms_search', { keyword: kw, sourceId: sid, groupName: null });
+    if (mySeq !== _musicHubState.seq) return;
+    const rawList = Array.isArray(res) ? res : (Array.isArray(res?.list) ? res.list : []);
+    const items = rawList.map((it) => ({
+      ...it,
+      source_id: it.source_id || sid,
+      source_name: it.source_name || s?.name || sid,
+    }));
+    renderPosterGrid(grid, items, `未在「${s?.name || sid}」找到「${kw}」`);
+  } catch (err) {
+    if (mySeq !== _musicHubState.seq) return;
+    renderPosterGrid(grid, [], `搜索失败：${err}`);
+  }
+}
+
+function initDesktopMusicEnhancements() {
+  $('btn-music-viz-toggle')?.addEventListener('click', cycleDesktopMusicViz);
+  $('btn-music-to-video')?.addEventListener('click', () => {
+    exitMusicVisualMode();
+    showToast('已切换为视频模式', 1500);
+  });
+  $('btn-music-hub-search')?.addEventListener('click', searchMusicHub);
+  $('btn-music-hub-refresh')?.addEventListener('click', () => loadMusicHub(true));
+  $('music-hub-search-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      searchMusicHub();
+    }
+  });
+  // Add a Chinese "音乐" button to video player bottom bar so users can jump into music mode anytime
+  const ensureBarMusicBtn = () => {
+    const barRight = document.querySelector('.player-bar-right');
+    if (barRight && !$('btn-bar-music-mode')) {
+      const btn = document.createElement('button');
+      btn.id = 'btn-bar-music-mode';
+      btn.type = 'button';
+      btn.className = 'player-bar-btn';
+      btn.textContent = '音乐';
+      btn.title = '切换至音乐播放界面';
+      btn.addEventListener('click', () => {
+        if (state.playerContext?.req) {
+          enterMusicVisualMode(state.playerContext.req);
+        }
+      });
+      barRight.insertBefore(btn, barRight.firstChild);
+    }
+  };
+  ensureBarMusicBtn();
+  setTimeout(ensureBarMusicBtn, 800);
+  _updateDesktopVizButton();
+}
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initDesktopMusicEnhancements, { once: true });
+} else {
+  initDesktopMusicEnhancements();
+}
