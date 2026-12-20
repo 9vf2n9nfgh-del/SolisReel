@@ -298,8 +298,10 @@
                       <div id="music-song-artist" class="music-song-artist">--</div>
                       <div id="music-song-badge" class="music-song-badge">音频模式</div>
                       <div class="music-mode-pills">
+                        <button id="btn-music-play-mode" class="music-pill-btn" type="button" title="切换播放顺序（顺序 / 单曲 / 随机）">顺序</button>
+                        <button id="btn-music-quality" class="music-pill-btn hidden" type="button" title="切换音质 / 线路">音质</button>
                         <button id="btn-music-viz-toggle" class="music-pill-btn active" type="button" title="切换动态频谱特效">频谱·律动</button>
-                        <button id="btn-music-to-video" class="music-pill-btn" type="button" title="切换回视频画面">视频</button>
+                        <button id="btn-music-queue" class="music-pill-btn" type="button" title="展开/收起完整播放列表">列表</button>
                       </div>
                     </div>
                     <div class="music-transport-controls">
@@ -688,8 +690,14 @@
             </div>
           </div>
           <div id="music-hub-sources" class="music-hub-sources"></div>
+          <div id="music-hub-categories" class="music-hub-subbar hidden"></div>
+          <div id="music-hub-artists" class="music-hub-subbar"></div>
+          <div id="music-hub-breadcrumb" class="music-hub-breadcrumb hidden"></div>
         </div>
-        <div id="music-hub-grid" class="poster-grid"></div>
+        <div id="music-hub-grid" class="music-tree-list"></div>
+        <div class="music-hub-footer">
+          <button id="btn-music-hub-more" type="button" class="btn-glass btn-sm hidden">加载更多</button>
+        </div>
       </section>
 
       <section id="view-live" class="view">
