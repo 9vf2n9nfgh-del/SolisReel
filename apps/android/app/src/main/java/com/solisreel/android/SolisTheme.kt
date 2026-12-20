@@ -30,6 +30,13 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
 import java.io.File
@@ -301,8 +308,13 @@ fun SolisPillChip(
     val shape = RoundedCornerShape(50)
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
+    var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.95f else 1f,
+        targetValue = when {
+            pressed -> 0.95f
+            focused -> 1.06f
+            else -> 1f
+        },
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
@@ -315,8 +327,13 @@ fun SolisPillChip(
             scaleY = scale
         }
         .clip(shape)
+        .onFocusChanged { focused = it.isFocused }
         .then(
-            if (selected) {
+            if (focused) {
+                Modifier
+                    .background(Color(0xFF00E5B0))
+                    .border(width = 3.dp, color = Color.White, shape = shape)
+            } else if (selected) {
                 Modifier.background(
                     Brush.horizontalGradient(
                         listOf(MaterialTheme.colorScheme.primary, accentEnd)
@@ -332,6 +349,15 @@ fun SolisPillChip(
                     )
             }
         )
+        .onKeyEvent { ev ->
+            if (ev.type == KeyEventType.KeyUp &&
+                (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
+            ) {
+                onClick()
+                true
+            } else false
+        }
+        .focusable()
         .clickable(interactionSource = interactionSource, indication = LocalIndication.current, onClick = onClick)
         .padding(horizontal = 14.dp, vertical = 7.dp)
 
@@ -344,16 +370,20 @@ fun SolisPillChip(
             Icon(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = null,
-                tint = Color.White,
+                tint = if (focused) Color(0xFF042219) else Color.White,
                 modifier = Modifier.size(14.dp)
             )
             Spacer(modifier = Modifier.width(5.dp))
         }
         Text(
             text = text,
-            color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+            color = when {
+                focused -> Color(0xFF042219)
+                selected -> Color.White
+                else -> MaterialTheme.colorScheme.onSurface
+            },
             fontSize = 13.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

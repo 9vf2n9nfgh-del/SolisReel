@@ -247,7 +247,7 @@ fun TvSideRail(
 
     Column(
         modifier = modifier
-            .width(if (isCarMode) 140.dp else 126.dp)
+            .width(if (isCarMode) 144.dp else 138.dp)
             .fillMaxHeight()
             .background(
                 Brush.verticalGradient(

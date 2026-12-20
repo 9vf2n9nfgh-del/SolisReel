@@ -1686,6 +1686,84 @@ modifier = Modifier.fillMaxWidth(),
 horizontalArrangement = Arrangement.spacedBy(8.dp),
 verticalAlignment = Alignment.CenterVertically
 ) {
+val isTvHomeSearch = remember { TvMode.isTv(context) }
+if (isTvHomeSearch) {
+    var srcBtnFocused by remember { mutableStateOf(false) }
+    Surface(
+        modifier = Modifier
+            .weight(1f)
+            .height(46.dp)
+            .clip(RoundedCornerShape(50))
+            .onFocusChanged { srcBtnFocused = it.isFocused }
+            .onKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyUp &&
+                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
+                ) {
+                    showSourcePicker = true
+                    true
+                } else false
+            }
+            .focusable()
+            .clickable { showSourcePicker = true },
+        shape = RoundedCornerShape(50),
+        border = if (srcBtnFocused) BorderStroke(3.dp, Color.White) else BorderStroke(1.2.dp, MaterialTheme.colorScheme.outline),
+        color = if (srcBtnFocused) Color(0xFF00E5B0) else Color(0xFF132433).copy(alpha = 0.78f)
+    ) {
+        Box(modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text = "${currentSource.name.takeIf { it.isNotBlank() } ?: "线路"} ▼",
+                color = if (srcBtnFocused) Color(0xFF042219) else Color.White,
+                fontWeight = if (srcBtnFocused) FontWeight.Bold else FontWeight.SemiBold,
+                softWrap = false,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+    var searchBtnFocused by remember { mutableStateOf(false) }
+    Surface(
+        modifier = Modifier
+            .weight(1f)
+            .height(46.dp)
+            .clip(RoundedCornerShape(50))
+            .onFocusChanged { searchBtnFocused = it.isFocused }
+            .onKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyUp &&
+                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
+                ) {
+                    onNavigateToSearch("")
+                    true
+                } else false
+            }
+            .focusable()
+            .clickable { onNavigateToSearch("") },
+        shape = RoundedCornerShape(50),
+        border = if (searchBtnFocused) BorderStroke(3.dp, Color.White) else BorderStroke(1.2.dp, MaterialTheme.colorScheme.outline),
+        color = if (searchBtnFocused) Color(0xFF00E5B0) else Color(0xFF132433).copy(alpha = 0.72f)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                Icons.Filled.Search,
+                contentDescription = "遥控搜索",
+                tint = if (searchBtnFocused) Color(0xFF042219) else Color(0xFF6EE7B7),
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = "按确定进入 26 字母遥控搜索...",
+                color = if (searchBtnFocused) Color(0xFF042219) else Color(0xFFB4C9D8),
+                fontWeight = if (searchBtnFocused) FontWeight.Bold else FontWeight.Normal,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+} else {
 OutlinedButton(
 onClick = { showSourcePicker = true },
 modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
@@ -1696,36 +1774,6 @@ maxLines = 1,
 overflow = TextOverflow.Ellipsis
 )
 }
-
-val isTvHomeSearch = remember { TvMode.isTv(context) }
-if (isTvHomeSearch) {
-    Surface(
-        modifier = Modifier
-            .weight(1f)
-            .height(46.dp)
-            .clip(RoundedCornerShape(50))
-            .focusable()
-            .clickable { onNavigateToSearch("") },
-        shape = RoundedCornerShape(50),
-        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.outline),
-        color = Color(0xFF132433).copy(alpha = 0.72f)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(Icons.Filled.Search, contentDescription = "遥控搜索", tint = Color(0xFF6EE7B7), modifier = Modifier.size(20.dp))
-            Text(
-                text = "按确定进入 26 字母遥控搜索...",
-                color = Color(0xFFB4C9D8),
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-} else {
 Surface(
 modifier = Modifier.weight(1f).height(46.dp),
 shape = RoundedCornerShape(50),
@@ -2367,9 +2415,18 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
                     state = gridState
             ) {
                 itemsIndexed(vodItems, key = { idx, item -> "${item.sourceKey}_${item.id}_$idx" }, contentType = { _, _ -> "vod_card" }) { _, item ->
+                    var cardFocused by remember { mutableStateOf(false) }
                     Card(
+                        border = if (cardFocused) BorderStroke(3.5.dp, Color.White) else null,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(
+                                if (cardFocused) {
+                                    Modifier.border(5.dp, Color(0xFF00F5D4), RoundedCornerShape(12.dp))
+                                } else Modifier
+                            )
+                            .onFocusChanged { cardFocused = it.isFocused }
+                            .focusable()
                             .clickable {
                                         if (item.vodTag.equals("folder", ignoreCase = true)) {
                                             val sid = item.sourceKey.ifBlank { selectedSourceKey }
@@ -3434,6 +3491,7 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
         }
                 HorizontalDivider()
         MobilePlayerSettingsCard()
+        if (!isTvSettings) {
                 HorizontalDivider()
         Text("第三方下载软件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text("配置后，在播放界面点击「下载」将直接调用手机上的下载软件（如 ADM / 1DM / 迅雷 / Aria2 等）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3543,9 +3601,17 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
                 confirmButton = { TextButton(onClick = { showInstalledDlDialog = false }) { Text("关闭") } }
             )
         }
+        }
                     }
             1 -> {
         Text("订阅与源", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        if (isTvSettings) {
+            Text(
+                text = "电视端请使用左下角「扫码推源」添加订阅，下方可直接管理或删除已导入的源。",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFF6EE7B7)
+            )
+        } else {
         OutlinedTextField(
             value = subscriptionName,
             onValueChange = { subscriptionName = it },
@@ -3596,6 +3662,7 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("从本地文件导入")
+        }
         }
 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 SubscriptionManagerSection(
