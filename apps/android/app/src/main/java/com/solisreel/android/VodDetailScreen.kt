@@ -4,6 +4,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -905,11 +908,14 @@ private fun TvVodDetailFullScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("线路", color = Color(0xFF8CA6B8), fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                LazyRow(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    itemsIndexed(routes) { idx, r ->
+                    routes.forEachIndexed { idx, r ->
                         TvDetailChipButton(
                             label = "${r.name} (${r.episodes.size})",
                             selected = idx == safeRouteIndex,
@@ -922,8 +928,14 @@ private fun TvVodDetailFullScreen(
 
         // 超过 60 集时的分页快速跳转条
         if (totalPages > 1) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(totalPages) { p ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                for (p in 0 until totalPages) {
                     val s = p * pageSize + 1
                     val e = ((p + 1) * pageSize).coerceAtMost(episodes.size)
                     TvDetailChipButton(
@@ -935,25 +947,35 @@ private fun TvVodDetailFullScreen(
             }
         }
 
-        // 下方：6 列大选集网格，遥控器上下左右直选、确定秒播
+        // 下方：6 列大选集网格（非 Lazy 滚动布局，遥控器上下左右直选不丢焦点、确定秒播）
         if (pageEpisodes.isNotEmpty()) {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(6),
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
-                contentPadding = PaddingValues(vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                gridItemsIndexed(pageEpisodes) { localIdx, ep ->
-                    val absIdx = pageStart + localIdx
-                    TvDetailChipButton(
-                        label = ep.name.ifBlank { "第${absIdx + 1}集" },
-                        selected = absIdx == safeEpisodeIndex,
-                        modifier = Modifier.fillMaxWidth().height(42.dp),
-                        onClick = { onPlayEpIndex(absIdx) }
-                    )
+                val epRows = remember(pageEpisodes) { pageEpisodes.chunked(6) }
+                epRows.forEachIndexed { rIdx, rowEps ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        rowEps.forEachIndexed { cIdx, ep ->
+                            val absIdx = pageStart + rIdx * 6 + cIdx
+                            TvDetailChipButton(
+                                label = ep.name.ifBlank { "第${absIdx + 1}集" },
+                                selected = absIdx == safeEpisodeIndex,
+                                modifier = Modifier.weight(1f).height(42.dp),
+                                onClick = { onPlayEpIndex(absIdx) }
+                            )
+                        }
+                        repeat((6 - rowEps.size).coerceAtLeast(0)) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
                 }
             }
         } else if (!isLoadingRoutes) {
