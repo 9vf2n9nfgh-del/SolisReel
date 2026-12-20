@@ -293,6 +293,44 @@ async function ensureAssetsLibDir() {
   return assetsLibPromise;
 }
 
+let builtinCatvodModulePath = null;
+async function ensureBuiltinCatvodModule() {
+  if (builtinCatvodModulePath) return builtinCatvodModulePath;
+  const dir = path.join(os.tmpdir(), 'solisreel-js-cache', '_builtin');
+  await fs.mkdir(dir, { recursive: true });
+  const target = path.join(dir, 'catvod.mjs');
+  const code = [
+    'export class Spider {',
+    '  async init(ext) {}',
+    '  async homeContent(filter) { return {}; }',
+    '  async homeVideoContent() { return {}; }',
+    '  async categoryContent(tid, pg, filter, extend) { return {}; }',
+    '  async detailContent(ids) { return {}; }',
+    '  async searchContent(key, quick, pg) { return {}; }',
+    '  async playerContent(flag, id, vipFlags) { return {}; }',
+    '  async localProxy(params) { return [404, "text/plain", ""]; }',
+    '}',
+    'export const net = {',
+    '  async req(url, options = {}) {',
+    '    if (typeof globalThis.req === "function") {',
+    '      return await globalThis.req(url, options);',
+    '    }',
+    '    const resp = await fetch(url, {',
+    '      method: options.method || "GET",',
+    '      headers: options.headers || {},',
+    '      body: options.data ?? options.body,',
+    '    });',
+    '    const content = await resp.text();',
+    '    return { code: resp.status, content, headers: Object.fromEntries(resp.headers.entries()) };',
+    '  },',
+    '};',
+    'export default { Spider, net };',
+  ].join('\n');
+  await fs.writeFile(target, code, 'utf8');
+  builtinCatvodModulePath = target;
+  return target;
+}
+
 function looksLikeEsModule(code) {
   return /(?:^|[;\r\n])\s*(?:import|export)\b/.test(code);
 }
@@ -327,7 +365,10 @@ async function stageRemoteEsmTree(remoteUrl, code, cacheRoot, visiting = new Map
   for (const m of matches) {
     const spec = m[3];
     if (!spec || replacements.has(spec)) continue;
-    if (/^assets:\/\/js\/lib\/cheerio(?:\.min)?\.js$/i.test(spec)) {
+    if (spec === 'catvod') {
+      const catvodPath = await ensureBuiltinCatvodModule();
+      replacements.set(spec, pathToFileURL(catvodPath).href);
+    } else if (/^assets:\/\/js\/lib\/cheerio(?:\.min)?\.js$/i.test(spec)) {
       replacements.set(spec, pathToFileURL(path.join(assetsDir, 'cheerio.min.mjs')).href);
     } else if (/^assets:\/\/js\/lib\/crypto-js\.js$/i.test(spec)) {
       replacements.set(spec, pathToFileURL(path.join(assetsDir, 'crypto-js.mjs')).href);
@@ -3142,8 +3183,8 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, normalize(out));
       }
 
-      if (isDrpyEngine && (action === 'search' || action === 'searchContent')) {
-        const searchFn = spider?.search || spider?.searchContent;
+      if (action === 'search' || action === 'searchContent') {
+        const searchFn = spider?.searchContent || spider?.search;
         if (typeof searchFn !== 'function') throw new Error(`Unsupported action: ${action}`);
         const p = params ?? {};
         const wd = String(p.wd || p.keyword || p.key || '');
@@ -3153,8 +3194,8 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, normalize(out));
       }
 
-      if (isDrpyEngine && (action === 'play' || action === 'playerContent')) {
-        const playFn = spider?.play || spider?.playerContent;
+      if (action === 'play' || action === 'playerContent') {
+        const playFn = spider?.playerContent || spider?.play;
         if (typeof playFn !== 'function') throw new Error(`Unsupported action: ${action}`);
         const p = params ?? {};
         const flag = String(p.flag || p.route_name || '');
