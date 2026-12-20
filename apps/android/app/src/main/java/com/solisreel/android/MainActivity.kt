@@ -2231,16 +2231,11 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
                                     ) {
                                         items(filteredSources, key = { it.key }) { src ->
                                             val isSelected = src.key == selectedSourceKey
+                                            var srcItemFocusedMod by remember { mutableStateOf(false) }
                                             val srcItemInteraction = remember { MutableInteractionSource() }
-                                            val srcItemFocused by srcItemInteraction.collectIsFocusedAsState()
+                                            val srcItemFocusedInt by srcItemInteraction.collectIsFocusedAsState()
+                                            val srcItemFocused = srcItemFocusedMod || srcItemFocusedInt
                                             Surface(
-                                                onClick = {
-                                                    homeJob?.cancel(); categoryJob?.cancel(); homeRecommendedItems = emptyList(); selectedTypeId = null; currentPage = 1; hasMore = true; scope.launch { gridState.scrollToItem(0) }
-                                                    HomeSessionCache.sourceKey = ""; HomeSessionCache.classes = emptyList(); HomeSessionCache.recommendedItems = emptyList(); HomeSessionCache.currentItems = emptyList(); HomeSessionCache.selectedTypeId = null; vodClasses = emptyList(); vodItems = emptyList(); invalidateCmsCacheForSource(src.key)
-                                                    PlayerPrefs.setLastSourceKey(context, src.key); if (selectedSourceKey == src.key) loadHome(src.key, forceRefresh = true) else selectedSourceKey = src.key
-                                                    showSourcePicker = false
-                                                },
-                                                interactionSource = srcItemInteraction,
                                                 shape = RoundedCornerShape(10.dp),
                                                 border = if (srcItemFocused) BorderStroke(3.dp, Color.White) else null,
                                                 color = when {
@@ -2248,7 +2243,16 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
                                                     isSelected -> MaterialTheme.colorScheme.primaryContainer
                                                     else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                                                 },
-                                                modifier = Modifier.fillMaxWidth()
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .onFocusChanged { srcItemFocusedMod = it.isFocused || it.hasFocus }
+                                                    .clickable(interactionSource = srcItemInteraction, indication = null) {
+                                                        homeJob?.cancel(); categoryJob?.cancel(); homeRecommendedItems = emptyList(); selectedTypeId = null; currentPage = 1; hasMore = true; scope.launch { gridState.scrollToItem(0) }
+                                                        HomeSessionCache.sourceKey = ""; HomeSessionCache.classes = emptyList(); HomeSessionCache.recommendedItems = emptyList(); HomeSessionCache.currentItems = emptyList(); HomeSessionCache.selectedTypeId = null; vodClasses = emptyList(); vodItems = emptyList(); invalidateCmsCacheForSource(src.key)
+                                                        PlayerPrefs.setLastSourceKey(context, src.key); if (selectedSourceKey == src.key) loadHome(src.key, forceRefresh = true) else selectedSourceKey = src.key
+                                                        showSourcePicker = false
+                                                    }
                                             ) {
                                                 Row(
                                                     modifier = Modifier
@@ -2417,14 +2421,17 @@ if (TvMode.isTv(context)) {
                     state = gridState
             ) {
                 itemsIndexed(vodItems, key = { idx, item -> "${item.sourceKey}_${item.id}_$idx" }, contentType = { _, _ -> "vod_card" }) { _, item ->
+                    var cardFocusedMod by remember { mutableStateOf(false) }
                     val cardInteraction = remember { MutableInteractionSource() }
-                    val cardFocused by cardInteraction.collectIsFocusedAsState()
+                    val cardFocusedInt by cardInteraction.collectIsFocusedAsState()
+                    val cardFocused = cardFocusedMod || cardFocusedInt
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .scale(if (cardFocused) 1.035f else 1f),
-                        interactionSource = cardInteraction,
-                        onClick = {
+                            .scale(if (cardFocused) 1.035f else 1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .onFocusChanged { cardFocusedMod = it.isFocused || it.hasFocus }
+                            .clickable(interactionSource = cardInteraction, indication = null) {
                                         if (item.vodTag.equals("folder", ignoreCase = true)) {
                                             val sid = item.sourceKey.ifBlank { selectedSourceKey }
                                             val sname = sources.firstOrNull { it.key == sid }?.name ?: sid
@@ -2467,11 +2474,11 @@ if (TvMode.isTv(context)) {
                                                 }
                                                 if (selectedTypeId == item.id) loading = false
                                             }
-                                            return@Surface
+                                            return@clickable
                                         }
                                         if (item.id.startsWith("msearch:", ignoreCase = true)) {
                                             onNavigateToSearch(item.title)
-                                            return@Surface
+                                            return@clickable
                                         }
                                                        val curSrcName = sources.firstOrNull { it.key == item.sourceKey }?.name ?: ""
                                                val isConfigAction = item.id.trim().startsWith("{") ||
@@ -2516,7 +2523,7 @@ if (TvMode.isTv(context)) {
                             }
                         }
                     }
-                    return@Surface
+                    return@clickable
                 }
                 detailLoadJob?.cancel()
                 val detailCacheKey = "detail|${item.sourceKey}|${item.id}"
@@ -2529,7 +2536,7 @@ if (TvMode.isTv(context)) {
                         detailData = cachedDetail
                         selectedRouteIndex = 0
                     }
-                    return@Surface
+                    return@clickable
                 }
                 if (onOpenDetail != null) {
                     onDetailLoadingChange?.invoke(true)

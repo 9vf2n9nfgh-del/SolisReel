@@ -309,7 +309,9 @@ fun SolisPillChip(
     val shape = RoundedCornerShape(50)
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val focused by interactionSource.collectIsFocusedAsState()
+    var focusedByModifier by remember { mutableStateOf(false) }
+    val focusedByInteraction by interactionSource.collectIsFocusedAsState()
+    val focused = focusedByModifier || focusedByInteraction
     val scale by animateFloatAsState(
         targetValue = when {
             pressed -> 0.95f
@@ -335,15 +337,17 @@ fun SolisPillChip(
     val pillBorderWidth = if (focused) 3.dp else 0.8.dp
 
     Surface(
-        onClick = onClick,
-        interactionSource = interactionSource,
         shape = shape,
         color = pillBgColor,
         border = BorderStroke(width = pillBorderWidth, color = pillBorderColor),
-        modifier = modifier.graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .onFocusChanged { focusedByModifier = it.isFocused || it.hasFocus }
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
