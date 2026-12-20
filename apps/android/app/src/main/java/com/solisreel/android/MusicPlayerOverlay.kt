@@ -75,6 +75,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.solisreel.android.core.SolisNative
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
 
 private fun formatMusicDuration(ms: Long): String {
     val totalSec = (ms / 1000L).coerceAtLeast(0L)
@@ -791,6 +807,469 @@ fun MusicMiniPlayerBar(
                     tint = Color(0x88FFFFFF),
                     modifier = Modifier.size(18.dp)
                 )
+            }
+        }
+    }
+}
+
+private data class MusicSourceItem(
+    val id: String,
+    val name: String,
+    val groupName: String
+)
+
+private data class MusicTrackCard(
+    val id: String,
+    val title: String,
+    val remarks: String,
+    val pic: String,
+    val sourceId: String
+)
+
+private fun isLikelyMusicSourceName(name: String, group: String): Boolean {
+    val combined = "$name $group".lowercase()
+    val keywords = listOf("音乐", "洛雪", "lx", "music", "听书", "畅听", "酷我", "网易云", "qq音乐", "汽水", "播客", "gd音乐", "音频")
+    return keywords.any { combined.contains(it) }
+}
+
+private fun parseMusicListFromAny(raw: Any?, sourceId: String): List<MusicTrackCard> {
+    val obj = when (raw) {
+        is JSONObject -> raw
+        is String -> runCatching { JSONObject(raw) }.getOrNull()
+        else -> null
+    } ?: return emptyList()
+    val arr = obj.optJSONArray("list") ?: obj.optJSONArray("items") ?: JSONArray()
+    val out = ArrayList<MusicTrackCard>(arr.length())
+    for (i in 0 until arr.length()) {
+        val it = arr.optJSONObject(i) ?: continue
+        val id = it.optString("vod_id").ifBlank { it.optString("id") }
+        val title = it.optString("vod_name").ifBlank { it.optString("title") }
+        if (id.isBlank() || title.isBlank()) continue
+        out.add(
+            MusicTrackCard(
+                id = id,
+                title = title,
+                remarks = it.optString("vod_remarks").ifBlank { it.optString("remarks") },
+                pic = it.optString("vod_pic").ifBlank { it.optString("pic") },
+                sourceId = sourceId
+            )
+        )
+    }
+    return out
+}
+
+@Composable
+fun MusicHubScreen(
+    onBack: () -> Unit,
+    onOpenImport: () -> Unit,
+    onStartMusicSession: (PlayerSession) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var musicSources by remember { mutableStateOf<List<MusicSourceItem>>(emptyList()) }
+    var selectedSourceId by remember { mutableStateOf("") }
+    var searchQuery by remember { mutableStateOf("") }
+    var tracks by remember { mutableStateOf<List<MusicTrackCard>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var openingTrackId by remember { mutableStateOf<String?>(null) }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+
+    BackHandler { onBack() }
+
+    LaunchedEffect(Unit) {
+        loading = true
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val res = SolisNative.call("list_sources")
+                val arr = when (res) {
+                    is JSONArray -> res
+                    is JSONObject -> res.optJSONArray("sources") ?: res.optJSONArray("list") ?: JSONArray()
+                    is String -> runCatching { JSONArray(res) }.getOrNull()
+                        ?: runCatching { JSONObject(res).optJSONArray("sources") }.getOrNull()
+                        ?: JSONArray()
+                    else -> JSONArray()
+                }
+                val list = ArrayList<MusicSourceItem>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").ifBlank { o.optString("key") }
+                    val name = o.optString("name")
+                    val group = o.optString("group_name").ifBlank { o.optString("groupName") }
+                    if (id.isNotBlank() && isLikelyMusicSourceName(name, group)) {
+                        list.add(MusicSourceItem(id, name.ifBlank { id }, group))
+                    }
+                }
+                list
+            }.getOrDefault(emptyList())
+        }
+        musicSources = loaded
+        selectedSourceId = loaded.firstOrNull()?.id.orEmpty()
+        loading = false
+    }
+
+    LaunchedEffect(selectedSourceId) {
+        if (selectedSourceId.isBlank()) return@LaunchedEffect
+        loading = true
+        statusMsg = null
+        val list = withContext(Dispatchers.IO) {
+            runCatching {
+                val res = SolisNative.call("cms_home", JSONObject().apply { put("sourceKey", selectedSourceId); put("source_id", selectedSourceId); put("page", 1) })
+                parseMusicListFromAny(res, selectedSourceId)
+            }.getOrDefault(emptyList())
+        }
+        tracks = list
+        if (list.isEmpty()) statusMsg = "可在上方搜索歌曲、歌手或专辑"
+        loading = false
+    }
+
+    fun doSearch() {
+        val kw = searchQuery.trim()
+        if (kw.isBlank() || selectedSourceId.isBlank()) return
+        scope.launch {
+            loading = true
+            statusMsg = null
+            val list = withContext(Dispatchers.IO) {
+                runCatching {
+                    val res = SolisNative.call("cms_search", JSONObject().apply {
+                        put("sourceKey", selectedSourceId)
+                        put("source_id", selectedSourceId)
+                        put("keyword", kw)
+                        put("wd", kw)
+                        put("page", 1)
+                    })
+                    parseMusicListFromAny(res, selectedSourceId)
+                }.getOrDefault(emptyList())
+            }
+            tracks = list
+            if (list.isEmpty()) statusMsg = "未搜索到「$kw」相关曲目"
+            loading = false
+        }
+    }
+
+    fun openTrack(card: MusicTrackCard) {
+        if (openingTrackId != null) return
+        scope.launch {
+            openingTrackId = card.id
+            statusMsg = null
+            val session = withContext(Dispatchers.IO) {
+                runCatching {
+                    val res = SolisNative.call("cms_detail", JSONObject().apply {
+                        put("sourceKey", card.sourceId)
+                        put("source_id", card.sourceId)
+                        put("vodId", card.id)
+                        put("vod_id", card.id)
+                    })
+                    val obj = when (res) {
+                        is JSONObject -> res
+                        is String -> runCatching { JSONObject(res) }.getOrNull()
+                        else -> null
+                    } ?: return@runCatching null
+                    val item = obj.optJSONArray("list")?.optJSONObject(0) ?: obj
+                    val routes = ArrayList<VodRoute>()
+                    val parsedRoutes = item.optJSONArray("routes") ?: obj.optJSONArray("routes")
+                    if (parsedRoutes != null && parsedRoutes.length() > 0) {
+                        for (i in 0 until parsedRoutes.length()) {
+                            val rObj = parsedRoutes.optJSONObject(i) ?: continue
+                            val rName = rObj.optString("name").ifBlank { "音乐线路${i + 1}" }
+                            val epArr = rObj.optJSONArray("episodes") ?: continue
+                            val eps = ArrayList<VodEpisode>(epArr.length())
+                            for (j in 0 until epArr.length()) {
+                                val eObj = epArr.optJSONObject(j) ?: continue
+                                val eUrl = eObj.optString("url").trim()
+                                if (eUrl.isBlank()) continue
+                                val eName = eObj.optString("name").ifBlank { card.title }
+                                eps.add(VodEpisode(eName, eUrl))
+                            }
+                            if (eps.isNotEmpty()) routes.add(VodRoute(rName, eps))
+                        }
+                    }
+                    if (routes.isEmpty()) {
+                        val fromStr = item.optString("vod_play_from")
+                        val urlStr = item.optString("vod_play_url")
+                        val froms = fromStr.split("$$$").map { it.trim() }.filter { it.isNotEmpty() }
+                        val urlGroups = urlStr.split("$$$")
+                        for (i in urlGroups.indices) {
+                            val rName = froms.getOrNull(i) ?: "音乐线路${i + 1}"
+                            val eps = urlGroups[i].split("#").mapNotNull { seg ->
+                                val idx = seg.indexOf('$')
+                                if (idx <= 0) null else {
+                                    val epName = seg.substring(0, idx).trim()
+                                    val epUrl = seg.substring(idx + 1).trim()
+                                    if (epUrl.isBlank()) null else VodEpisode(epName.ifBlank { card.title }, epUrl)
+                                }
+                            }
+                            if (eps.isNotEmpty()) routes.add(VodRoute(rName, eps))
+                        }
+                    }
+                    val firstRoute = routes.firstOrNull() ?: return@runCatching null
+                    PlayerSession(
+                        title = card.title,
+                        isLive = false,
+                        sourceKey = card.sourceId,
+                        vodId = card.id,
+                        routeName = firstRoute.name,
+                        episodes = firstRoute.episodes,
+                        currentIndex = 0,
+                        directUrl = firstRoute.episodes.first().url,
+                        poster = item.optString("vod_pic").ifBlank { card.pic },
+                        routes = routes
+                    )
+                }.getOrNull()
+            }
+            openingTrackId = null
+            if (session != null) {
+                MusicPlaybackManager.startSession(context, session)
+                onStartMusicSession(session)
+            } else {
+                statusMsg = "获取曲目播放队列失败，请换一首或切换音源"
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF14100C))
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Rounded.ArrowBack, contentDescription = "返回", tint = Color.White)
+                }
+                Text(
+                    text = "曜影音乐",
+                    color = Color.White,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0x2AF3B848),
+                    modifier = Modifier.clickable { onOpenImport() }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, tint = Color(0xFFF5C463), modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("导入音源", color = Color(0xFFF5C463), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+
+            if (musicSources.isEmpty() && !loading) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(horizontal = 24.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = Color(0xFFF3B848),
+                            modifier = Modifier.size(56.dp)
+                        )
+                        Text("暂未发现音乐源", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "支持导入洛雪音乐（LX Music）音源 .js 文件或含音乐/听书线路的订阅源，导入后会自动出现在这里。",
+                            color = Color(0xAAFFFFFF),
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xFFF3B848),
+                            modifier = Modifier.clickable { onOpenImport() }
+                        ) {
+                            Text(
+                                text = "+ 导入洛雪音源",
+                                color = Color(0xFF1A140E),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Music source selector chips
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                ) {
+                    items(musicSources) { src ->
+                        val active = src.id == selectedSourceId
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (active) Color(0xFFF3B848) else Color(0x1EFFFFFF),
+                            modifier = Modifier.clickable { selectedSourceId = src.id }
+                        ) {
+                            Text(
+                                text = src.name,
+                                color = if (active) Color(0xFF1A140E) else Color(0xDDFFFFFF),
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Search bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("搜索歌名、歌手...", color = Color(0x77FFFFFF), fontSize = 13.sp) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = Color(0xFFF3B848),
+                            unfocusedBorderColor = Color(0x33FFFFFF)
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFFF3B848),
+                        modifier = Modifier
+                            .height(52.dp)
+                            .clickable { doSearch() }
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        ) {
+                            Icon(Icons.Rounded.Search, contentDescription = "搜索", tint = Color(0xFF1A140E))
+                        }
+                    }
+                }
+
+                if (loading) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = Color(0xFFF3B848))
+                    }
+                } else {
+                    statusMsg?.let { msg ->
+                        Text(
+                            text = msg,
+                            color = Color(0xAAF5C463),
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                    }
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(bottom = 84.dp)
+                    ) {
+                        itemsIndexed(tracks) { _, card ->
+                            val busy = openingTrackId == card.id
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0x16FFFFFF),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { openTrack(card) }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0x22F3B848),
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        if (card.pic.isNotBlank()) {
+                                            AsyncImage(
+                                                model = card.pic,
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color(0xFFF3B848))
+                                            }
+                                        }
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(horizontal = 12.dp)
+                                    ) {
+                                        Text(
+                                            text = card.title,
+                                            color = Color.White,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (card.remarks.isNotBlank()) {
+                                            Text(
+                                                text = card.remarks,
+                                                color = Color(0x99FFFFFF),
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(top = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    if (busy) {
+                                        CircularProgressIndicator(
+                                            color = Color(0xFFF3B848),
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = "播放",
+                                            tint = Color(0xFFF3B848)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
