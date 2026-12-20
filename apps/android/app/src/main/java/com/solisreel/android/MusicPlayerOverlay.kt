@@ -365,7 +365,7 @@ fun MusicPlayerScreen(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .blur(42.dp)
+                    .blur(10.dp)
             )
         }
         Box(
@@ -374,9 +374,9 @@ fun MusicPlayerScreen(
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            Color(0xCC18120D),
-                            Color(0xDD120E0B),
-                            Color(0xF50B0907)
+                            Color(0x6614100C),
+                            Color(0x88100C09),
+                            Color(0xCC0A0806)
                         )
                     )
                 )
@@ -442,24 +442,6 @@ fun MusicPlayerScreen(
                         softWrap = false,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
-                }
-                state.session?.let { sess ->
-                    Spacer(Modifier.width(6.dp))
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color(0x1EFFFFFF),
-                        modifier = Modifier.clickable { onSwitchToVideoMode(sess) }
-                    ) {
-                        Text(
-                            text = "视频",
-                            color = Color(0xCCFFFFFF),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
-                    }
                 }
             }
 
@@ -1166,8 +1148,47 @@ fun MusicHubScreen(
     var loading by remember { mutableStateOf(false) }
     var openingTrackId by remember { mutableStateOf<String?>(null) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
+    var categories by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var selectedCategoryId by remember { mutableStateOf("") }
+    var activeArtist by remember { mutableStateOf("") }
+    var currentPage by remember { mutableStateOf(1) }
+    var loadingMore by remember { mutableStateOf(false) }
+    var hasMore by remember { mutableStateOf(false) }
+    var detailCard by remember { mutableStateOf<MusicTrackCard?>(null) }
+    var detailPoster by remember { mutableStateOf("") }
+    var detailRoutes by remember { mutableStateOf<List<VodRoute>>(emptyList()) }
+    var detailRouteIdx by remember { mutableStateOf(0) }
 
-    BackHandler { onBack() }
+    val artistPresets = remember {
+        listOf("周杰伦", "林俊杰", "陈奕迅", "邓紫棋", "薛之谦", "毛不易", "张杰", "王菲", "华语", "粤语", "欧美", "日韩", "民谣", "DJ")
+    }
+
+    fun parseClassesFromAny(res: Any?): List<Pair<String, String>> {
+        val obj = when (res) {
+            is JSONObject -> res
+            is String -> runCatching { JSONObject(res) }.getOrNull()
+            else -> null
+        } ?: return emptyList()
+        val arr = obj.optJSONArray("classes") ?: obj.optJSONArray("class") ?: return emptyList()
+        val out = ArrayList<Pair<String, String>>(arr.length())
+        for (i in 0 until arr.length()) {
+            val c = arr.optJSONObject(i) ?: continue
+            val cid = c.optString("type_id").ifBlank { c.optString("id") }.trim()
+            val cname = c.optString("type_name").ifBlank { c.optString("name") }.trim()
+            if (cid.isNotBlank() && cname.isNotBlank()) out.add(cid to cname)
+        }
+        return out
+    }
+
+    BackHandler {
+        if (detailCard != null) {
+            detailCard = null
+            detailRoutes = emptyList()
+            detailRouteIdx = 0
+        } else {
+            onBack()
+        }
+    }
 
     LaunchedEffect(Unit) {
         loading = true
@@ -1200,24 +1221,80 @@ fun MusicHubScreen(
         loading = false
     }
 
-    LaunchedEffect(selectedSourceId) {
-        if (selectedSourceId.isBlank()) return@LaunchedEffect
-        loading = true
-        statusMsg = null
-        val list = withContext(Dispatchers.IO) {
-            runCatching {
-                val res = SolisNative.call("cms_home", JSONObject().apply { put("sourceKey", selectedSourceId); put("source_id", selectedSourceId); put("page", 1) })
-                parseMusicListFromAny(res, selectedSourceId)
-            }.getOrDefault(emptyList())
+    fun loadCategory(catId: String, page: Int, append: Boolean) {
+        if (selectedSourceId.isBlank() || catId.isBlank()) return
+        scope.launch {
+            if (append) loadingMore = true else {
+                loading = true
+                statusMsg = null
+            }
+            val list = withContext(Dispatchers.IO) {
+                runCatching {
+                    val res = SolisNative.call("cms_category", JSONObject().apply {
+                        put("sourceKey", selectedSourceId)
+                        put("source_id", selectedSourceId)
+                        put("typeId", catId)
+                        put("type_id", catId)
+                        put("t", catId)
+                        put("page", page)
+                        put("pg", page)
+                    })
+                    parseMusicListFromAny(res, selectedSourceId)
+                }.getOrDefault(emptyList())
+            }
+            if (append) {
+                val existingIds = tracks.map { it.id }.toHashSet()
+                tracks = tracks + list.filter { it.id !in existingIds }
+                loadingMore = false
+            } else {
+                tracks = list
+                loading = false
+                if (list.isEmpty()) statusMsg = "该分类暂无曲目"
+            }
+            currentPage = page
+            hasMore = list.isNotEmpty()
         }
-        tracks = list
-        if (list.isEmpty()) statusMsg = "可在上方搜索歌曲、歌手或专辑"
-        loading = false
     }
 
-    fun doSearch() {
-        val kw = searchQuery.trim()
+    LaunchedEffect(selectedSourceId) {
+        if (selectedSourceId.isBlank()) return@LaunchedEffect
+        detailCard = null
+        detailRoutes = emptyList()
+        selectedCategoryId = ""
+        activeArtist = ""
+        currentPage = 1
+        hasMore = false
+        loading = true
+        statusMsg = null
+        val (clsList, list) = withContext(Dispatchers.IO) {
+            runCatching {
+                val res = SolisNative.call("cms_home", JSONObject().apply {
+                    put("sourceKey", selectedSourceId)
+                    put("source_id", selectedSourceId)
+                    put("page", 1)
+                })
+                parseClassesFromAny(res) to parseMusicListFromAny(res, selectedSourceId)
+            }.getOrDefault(emptyList<Pair<String, String>>() to emptyList())
+        }
+        categories = clsList
+        tracks = list
+        loading = false
+        if (list.isEmpty() && clsList.isNotEmpty()) {
+            val firstCat = clsList.first().first
+            selectedCategoryId = firstCat
+            loadCategory(firstCat, 1, false)
+        } else if (list.isEmpty()) {
+            statusMsg = "可在上方搜索歌曲、歌手或点选歌手分类"
+        }
+    }
+
+    fun doSearch(overrideKw: String? = null) {
+        val kw = (overrideKw ?: searchQuery).trim()
         if (kw.isBlank() || selectedSourceId.isBlank()) return
+        detailCard = null
+        detailRoutes = emptyList()
+        selectedCategoryId = ""
+        hasMore = false
         scope.launch {
             loading = true
             statusMsg = null
@@ -1239,12 +1316,12 @@ fun MusicHubScreen(
         }
     }
 
-    fun openTrack(card: MusicTrackCard) {
+    fun openTrackDetail(card: MusicTrackCard) {
         if (openingTrackId != null) return
         scope.launch {
             openingTrackId = card.id
             statusMsg = null
-            val session = withContext(Dispatchers.IO) {
+            val parsed = withContext(Dispatchers.IO) {
                 runCatching {
                     val res = SolisNative.call("cms_detail", JSONObject().apply {
                         put("sourceKey", card.sourceId)
@@ -1294,8 +1371,17 @@ fun MusicHubScreen(
                             if (eps.isNotEmpty()) routes.add(VodRoute(rName, eps))
                         }
                     }
-                    val firstRoute = routes.firstOrNull() ?: return@runCatching null
-                    PlayerSession(
+                    val poster = item.optString("vod_pic").ifBlank { card.pic }
+                    if (routes.isEmpty()) null else (poster to routes)
+                }.getOrNull()
+            }
+            openingTrackId = null
+            if (parsed != null) {
+                val (poster, routes) = parsed
+                // If only 1 single song, play immediately; otherwise drill down into Level 3 full tracklist
+                if (routes.size == 1 && routes[0].episodes.size == 1) {
+                    val firstRoute = routes[0]
+                    val session = PlayerSession(
                         title = card.title,
                         isLive = false,
                         sourceKey = card.sourceId,
@@ -1304,19 +1390,41 @@ fun MusicHubScreen(
                         episodes = firstRoute.episodes,
                         currentIndex = 0,
                         directUrl = firstRoute.episodes.first().url,
-                        poster = item.optString("vod_pic").ifBlank { card.pic },
+                        poster = poster,
                         routes = routes
                     )
-                }.getOrNull()
-            }
-            openingTrackId = null
-            if (session != null) {
-                MusicPlaybackManager.startSession(context, session)
-                onStartMusicSession(session)
+                    MusicPlaybackManager.startSession(context, session)
+                    onStartMusicSession(session)
+                } else {
+                    detailCard = card
+                    detailPoster = poster
+                    detailRoutes = routes
+                    detailRouteIdx = 0
+                }
             } else {
-                statusMsg = "获取曲目播放队列失败，请换一首或切换音源"
+                statusMsg = "获取曲目播放队列失败，请换一条或切换音源"
             }
         }
+    }
+
+    fun playFromDetail(epIdx: Int) {
+        val card = detailCard ?: return
+        val route = detailRoutes.getOrNull(detailRouteIdx) ?: detailRoutes.firstOrNull() ?: return
+        val ep = route.episodes.getOrNull(epIdx) ?: return
+        val session = PlayerSession(
+            title = card.title,
+            isLive = false,
+            sourceKey = card.sourceId,
+            vodId = card.id,
+            routeName = route.name,
+            episodes = route.episodes,
+            currentIndex = epIdx,
+            directUrl = ep.url,
+            poster = detailPoster.ifBlank { card.pic },
+            routes = detailRoutes
+        )
+        MusicPlaybackManager.startSession(context, session)
+        onStartMusicSession(session)
     }
 
     Box(
@@ -1335,33 +1443,143 @@ fun MusicHubScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = {
+                    if (detailCard != null) {
+                        detailCard = null
+                        detailRoutes = emptyList()
+                        detailRouteIdx = 0
+                    } else {
+                        onBack()
+                    }
+                }) {
                     Icon(Icons.Rounded.ArrowBack, contentDescription = "返回", tint = Color.White)
                 }
                 Text(
-                    text = "曜影音乐",
+                    text = detailCard?.title ?: "曜影音乐",
                     color = Color.White,
-                    fontSize = 19.sp,
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color(0x2AF3B848),
-                    modifier = Modifier.clickable { onOpenImport() }
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                if (detailCard == null) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0x2AF3B848),
+                        modifier = Modifier.clickable { onOpenImport() }
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, tint = Color(0xFFF5C463), modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("导入音源", color = Color(0xFFF5C463), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, tint = Color(0xFFF5C463), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("导入音源", color = Color(0xFFF5C463), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xFFF3B848),
+                        modifier = Modifier.clickable { playFromDetail(0) }
+                    ) {
+                        Text(
+                            text = "播放全部",
+                            color = Color(0xFF1A140E),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
                     }
                 }
             }
 
-            if (musicSources.isEmpty() && !loading) {
+            if (detailCard != null && detailRoutes.isNotEmpty()) {
+                // Level 3: Full tracklist & quality/route switcher
+                val activeRoute = detailRoutes.getOrNull(detailRouteIdx) ?: detailRoutes.first()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "共 ${activeRoute.episodes.size} 首 · ${activeRoute.name}",
+                        color = Color(0xBBFFFFFF),
+                        fontSize = 12.sp
+                    )
+                }
+                if (detailRoutes.size > 1) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp)
+                    ) {
+                        itemsIndexed(detailRoutes) { idx, route ->
+                            val active = idx == detailRouteIdx
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (active) Color(0xFFF3B848) else Color(0x1EFFFFFF),
+                                modifier = Modifier.clickable { detailRouteIdx = idx }
+                            ) {
+                                Text(
+                                    text = "${route.name} (${route.episodes.size})",
+                                    color = if (active) Color(0xFF1A140E) else Color(0xDDFFFFFF),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    contentPadding = PaddingValues(bottom = 84.dp)
+                ) {
+                    itemsIndexed(activeRoute.episodes) { idx, ep ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0x14FFFFFF),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { playFromDetail(idx) }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = String.format("%02d", idx + 1),
+                                    color = Color(0x99F5C463),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.width(32.dp)
+                                )
+                                Text(
+                                    text = ep.name,
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "播放",
+                                    tint = Color(0xFFF3B848),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (musicSources.isEmpty() && !loading) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -1402,12 +1620,12 @@ fun MusicHubScreen(
                     }
                 }
             } else {
-                // Music source selector chips
+                // Level 1: Music source chips
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 8.dp)
+                        .padding(top = 6.dp, bottom = 6.dp)
                 ) {
                     items(musicSources) { src ->
                         val active = src.id == selectedSourceId
@@ -1422,6 +1640,65 @@ fun MusicHubScreen(
                                 fontSize = 12.sp,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Level 1b: Source categories (榜单 / 歌手 / 歌单...)
+                if (categories.isNotEmpty()) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                    ) {
+                        items(categories) { (cid, cname) ->
+                            val active = cid == selectedCategoryId
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (active) Color(0x38F3B848) else Color(0x14FFFFFF),
+                                modifier = Modifier.clickable {
+                                    selectedCategoryId = cid
+                                    activeArtist = ""
+                                    loadCategory(cid, 1, false)
+                                }
+                            ) {
+                                Text(
+                                    text = cname,
+                                    color = if (active) Color(0xFFF5C463) else Color(0xCCFFFFFF),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Level 1c: Artist / Genre quick bar
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                ) {
+                    items(artistPresets) { artist ->
+                        val active = artist == activeArtist
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (active) Color(0x38F3B848) else Color(0x10FFFFFF),
+                            modifier = Modifier.clickable {
+                                activeArtist = artist
+                                searchQuery = artist
+                                doSearch(artist)
+                            }
+                        ) {
+                            Text(
+                                text = artist,
+                                color = if (active) Color(0xFFF5C463) else Color(0xAAFFFFFF),
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
                     }
@@ -1454,7 +1731,10 @@ fun MusicHubScreen(
                         color = Color(0xFFF3B848),
                         modifier = Modifier
                             .height(52.dp)
-                            .clickable { doSearch() }
+                            .clickable {
+                                activeArtist = ""
+                                doSearch()
+                            }
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
@@ -1483,19 +1763,20 @@ fun MusicHubScreen(
                             modifier = Modifier.padding(bottom = 8.dp)
                         )
                     }
+                    // Level 2: Multi-row drill-down list
                     LazyColumn(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = 84.dp)
                     ) {
-                        itemsIndexed(tracks) { _, card ->
+                        itemsIndexed(tracks) { idx, card ->
                             val busy = openingTrackId == card.id
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = Color(0x16FFFFFF),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { openTrack(card) }
+                                    .clickable { openTrackDetail(card) }
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -1503,10 +1784,16 @@ fun MusicHubScreen(
                                         .padding(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    Text(
+                                        text = String.format("%02d", idx + 1),
+                                        color = Color(0x88FFFFFF),
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.width(28.dp)
+                                    )
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = Color(0x22F3B848),
-                                        modifier = Modifier.size(48.dp)
+                                        modifier = Modifier.size(46.dp)
                                     ) {
                                         if (card.pic.isNotBlank()) {
                                             AsyncImage(
@@ -1552,10 +1839,38 @@ fun MusicHubScreen(
                                             modifier = Modifier.size(20.dp)
                                         )
                                     } else {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PlayArrow,
-                                            contentDescription = "播放",
-                                            tint = Color(0xFFF3B848)
+                                        Text(
+                                            text = "›",
+                                            color = Color(0x99F5C463),
+                                            fontSize = 20.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (hasMore && selectedCategoryId.isNotBlank()) {
+                            item {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = Color(0x24F3B848),
+                                        modifier = Modifier.clickable(enabled = !loadingMore) {
+                                            loadCategory(selectedCategoryId, currentPage + 1, true)
+                                        }
+                                    ) {
+                                        Text(
+                                            text = if (loadingMore) "正在加载更多..." else "加载更多",
+                                            color = Color(0xFFF5C463),
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                                         )
                                     }
                                 }
