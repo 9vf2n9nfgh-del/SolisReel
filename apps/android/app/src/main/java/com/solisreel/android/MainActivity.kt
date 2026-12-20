@@ -1585,62 +1585,312 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
                     }
                     val typeTabs = remember(sources) {
                         val all = listOf(
-                            "all" to "全部类型 (${sources.size})",
-                            "jar" to "JAR 蜘蛛 (${sources.count { classifySourceType(it.type) == "jar" }})",
+                            "all" to "全部 (${sources.size})",
+                            "jar" to "JAR (${sources.count { classifySourceType(it.type) == "jar" }})",
                             "js" to "JS/猫爪 (${sources.count { classifySourceType(it.type) == "js" }})",
-                            "py" to "Python 源 (${sources.count { classifySourceType(it.type) == "py" }})",
+                            "py" to "PY (${sources.count { classifySourceType(it.type) == "py" }})",
                             "cms" to "采集/T4 (${sources.count { classifySourceType(it.type) == "cms" }})"
                         )
                         all.filter { (key, _) -> key == "all" || sources.any { classifySourceType(it.type) == key } }
                     }
                     var selectedType by remember(showSourcePicker) { mutableStateOf("all") }
+                    var pickerQuery by remember(showSourcePicker) { mutableStateOf("") }
+                    var groupPanelExpanded by remember(showSourcePicker) { mutableStateOf(false) }
+
                     val typeFilteredSources = remember(sources, selectedType) {
                         if (selectedType == "all") sources else sources.filter { classifySourceType(it.type) == selectedType }
                     }
-                    val groups = remember(typeFilteredSources) {
-                        listOf("全部") + typeFilteredSources.map { it.group }.distinct()
+                    val groupCounts = remember(typeFilteredSources) {
+                        val counts = LinkedHashMap<String, Int>()
+                        counts["全部"] = typeFilteredSources.size
+                        typeFilteredSources.forEach { s ->
+                            counts[s.group] = (counts[s.group] ?: 0) + 1
+                        }
+                        counts
                     }
+                    val groups = remember(groupCounts) { groupCounts.keys.toList() }
                     var selectedGroup by remember(showSourcePicker, selectedType) {
                         mutableStateOf(
                             currentSource.group.takeIf { it in groups } ?: "全部"
                         )
                     }
-                    val filteredSources = remember(typeFilteredSources, selectedGroup) {
-                        if (selectedGroup == "全部") typeFilteredSources else typeFilteredSources.filter { it.group == selectedGroup }
+                    val qTrim = pickerQuery.trim()
+                    val visibleGroups = remember(groups, qTrim) {
+                        if (qTrim.isEmpty()) groups
+                        else groups.filter { it == "全部" || it.contains(qTrim, ignoreCase = true) }
                     }
-                    AlertDialog(
+                    val filteredSources = remember(typeFilteredSources, selectedGroup, qTrim) {
+                        val byGroup = if (selectedGroup == "全部") typeFilteredSources else typeFilteredSources.filter { it.group == selectedGroup }
+                        if (qTrim.isEmpty()) byGroup
+                        else byGroup.filter {
+                            it.name.contains(qTrim, ignoreCase = true) ||
+                                it.group.contains(qTrim, ignoreCase = true)
+                        }
+                    }
+
+                    Dialog(
                         onDismissRequest = { showSourcePicker = false },
-                        title = { Text("选择线路 (${filteredSources.size}/${sources.size})") },
-                        text = {
-                            Column(modifier = Modifier.fillMaxWidth()) {
+                        properties = DialogProperties(usePlatformDefaultWidth = false)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(22.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 6.dp,
+                            modifier = Modifier
+                                .fillMaxWidth(0.93f)
+                                .fillMaxHeight(0.84f)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                            ) {
+                                // 1. 顶部标题栏 + 数量徽标 + 关闭按钮
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "选择线路",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Text(
+                                                text = "${filteredSources.size}/${sources.size}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { showSourcePicker = false },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Close, contentDescription = "关闭", modifier = Modifier.size(20.dp))
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                // 2. 即时搜索框（同时过滤订阅分组与线路名称）
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(40.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Search,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                            if (pickerQuery.isEmpty()) {
+                                                Text(
+                                                    text = "搜索订阅分组或线路名...",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            BasicTextField(
+                                                value = pickerQuery,
+                                                onValueChange = { pickerQuery = it },
+                                                singleLine = true,
+                                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                ),
+                                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                        if (pickerQuery.isNotEmpty()) {
+                                            IconButton(
+                                                onClick = { pickerQuery = "" },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(Icons.Filled.Close, contentDescription = "清空", modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                // 3. 类型筛选胶囊条（紧凑单行）
                                 LazyRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     items(typeTabs) { (tKey, tLabel) ->
-                                        FilterChip(
-                                            selected = tKey == selectedType,
+                                        val active = tKey == selectedType
+                                        Surface(
                                             onClick = {
                                                 selectedType = tKey
                                                 selectedGroup = "全部"
                                             },
-                                            label = { Text(tLabel, style = MaterialTheme.typography.labelMedium) }
-                                        )
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                        ) {
+                                            Text(
+                                                text = tLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            )
+                                        }
                                     }
                                 }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                LazyRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                // 4. 订阅分组选择器（点击原地展开 2 列网格，不再费力横滑）
+                                val realGroupCount = (groups.size - 1).coerceAtLeast(0)
+                                Surface(
+                                    onClick = { groupPanelExpanded = !groupPanelExpanded },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (groupPanelExpanded) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                    },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    items(groups) { g ->
-                                        FilterChip(
-                                            selected = g == selectedGroup,
-                                            onClick = { selectedGroup = g },
-                                            label = { Text(g) }
-                                        )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "订阅",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = "$selectedGroup (${groupCounts[selectedGroup] ?: filteredSources.size})",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = if (groupPanelExpanded) "收起 ▲" else "切换($realGroupCount) ▼",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
                                     }
                                 }
+
+                                // 展开后的 2 列订阅网格面板（选中后自动收起，不遮挡下方线路）
+                                if (groupPanelExpanded) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 220.dp)
+                                    ) {
+                                        LazyVerticalGrid(
+                                            columns = GridCells.Fixed(2),
+                                            contentPadding = PaddingValues(8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            items(visibleGroups.size) { gIdx ->
+                                                val g = visibleGroups[gIdx]
+                                                val isCurGroup = g == selectedGroup
+                                                val cnt = groupCounts[g] ?: 0
+                                                Surface(
+                                                    onClick = {
+                                                        selectedGroup = g
+                                                        groupPanelExpanded = false
+                                                    },
+                                                    shape = RoundedCornerShape(9.dp),
+                                                    color = if (isCurGroup) {
+                                                        MaterialTheme.colorScheme.primaryContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Text(
+                                                            text = g,
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = if (isCurGroup) FontWeight.Bold else FontWeight.Normal,
+                                                            color = if (isCurGroup) {
+                                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                                            } else {
+                                                                MaterialTheme.colorScheme.onSurface
+                                                            },
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text(
+                                                            text = "$cnt",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = if (isCurGroup) {
+                                                                MaterialTheme.colorScheme.primary
+                                                            } else {
+                                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 分组排序条：仅在选中具体分组时紧凑显示
                                 val allRealGroups = remember(sources) { sources.map { it.group }.distinct() }
                                 val curIdx = allRealGroups.indexOf(selectedGroup)
                                 if (selectedGroup != "全部" && allRealGroups.size > 1 && curIdx >= 0) {
@@ -1655,123 +1905,144 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
                                             sources = loadVodSources()
                                         }
                                     }
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        Text(
+                                            text = "当前分组排序",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        OutlinedButton(
+                                            onClick = {
+                                                val next = allRealGroups.toMutableList()
+                                                val tmp = next[curIdx - 1]
+                                                next[curIdx - 1] = next[curIdx]
+                                                next[curIdx] = tmp
+                                                applyGroupOrder(next)
+                                            },
+                                            enabled = curIdx > 0,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(26.dp)
                                         ) {
-                                            Text(
-                                                text = "分组排序",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            OutlinedButton(
-                                                onClick = {
-                                                    val next = allRealGroups.toMutableList()
-                                                    val tmp = next[curIdx - 1]
-                                                    next[curIdx - 1] = next[curIdx]
-                                                    next[curIdx] = tmp
-                                                    applyGroupOrder(next)
-                                                },
-                                                enabled = curIdx > 0,
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                                modifier = Modifier.height(30.dp)
-                                            ) {
-                                                Text("← 前移", style = MaterialTheme.typography.labelSmall)
-                                            }
-                                            OutlinedButton(
-                                                onClick = {
-                                                    val next = allRealGroups.toMutableList()
-                                                    val tmp = next[curIdx + 1]
-                                                    next[curIdx + 1] = next[curIdx]
-                                                    next[curIdx] = tmp
-                                                    applyGroupOrder(next)
-                                                },
-                                                enabled = curIdx < allRealGroups.lastIndex,
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                                modifier = Modifier.height(30.dp)
-                                            ) {
-                                                Text("后移 →", style = MaterialTheme.typography.labelSmall)
-                                            }
-                                            OutlinedButton(
-                                                onClick = {
-                                                    val next = allRealGroups.toMutableList()
-                                                    val item = next.removeAt(curIdx)
-                                                    next.add(0, item)
-                                                    applyGroupOrder(next)
-                                                },
-                                                enabled = curIdx > 0,
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                                modifier = Modifier.height(30.dp)
-                                            ) {
-                                                Text("置顶", style = MaterialTheme.typography.labelSmall)
-                                            }
+                                            Text("← 前移", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val next = allRealGroups.toMutableList()
+                                                val tmp = next[curIdx + 1]
+                                                next[curIdx + 1] = next[curIdx]
+                                                next[curIdx] = tmp
+                                                applyGroupOrder(next)
+                                            },
+                                            enabled = curIdx < allRealGroups.lastIndex,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(26.dp)
+                                        ) {
+                                            Text("后移 →", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val next = allRealGroups.toMutableList()
+                                                val item = next.removeAt(curIdx)
+                                                next.add(0, item)
+                                                applyGroupOrder(next)
+                                            },
+                                            enabled = curIdx > 0,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(26.dp)
+                                        ) {
+                                            Text("置顶", style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
                                 }
+
                                 Spacer(modifier = Modifier.height(8.dp))
-                                LazyColumn(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(360.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    items(filteredSources) { src ->
-                                        val isSelected = src.key == selectedSourceKey
-                                        Surface(
-                                            onClick = {
-                                                homeJob?.cancel(); categoryJob?.cancel(); homeRecommendedItems = emptyList(); selectedTypeId = null; currentPage = 1; hasMore = true; scope.launch { gridState.scrollToItem(0) }
-                                HomeSessionCache.sourceKey = ""; HomeSessionCache.classes = emptyList(); HomeSessionCache.recommendedItems = emptyList(); HomeSessionCache.currentItems = emptyList(); HomeSessionCache.selectedTypeId = null; vodClasses = emptyList(); vodItems = emptyList(); invalidateCmsCacheForSource(src.key)
-                                PlayerPrefs.setLastSourceKey(context, src.key); if (selectedSourceKey == src.key) loadHome(src.key, forceRefresh = true) else selectedSourceKey = src.key
-                                                showSourcePicker = false
-                                            },
-                                            shape = MaterialTheme.shapes.small,
-                                            color = if (isSelected) {
-                                                MaterialTheme.colorScheme.primaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                                            },
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
+
+                                // 5. 下方线路列表：自适应撑满剩余全部高度
+                                if (filteredSources.isEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "未找到匹配的线路",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                } else {
+                                    LazyColumn(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        items(filteredSources, key = { it.key }) { src ->
+                                            val isSelected = src.key == selectedSourceKey
+                                            Surface(
+                                                onClick = {
+                                                    homeJob?.cancel(); categoryJob?.cancel(); homeRecommendedItems = emptyList(); selectedTypeId = null; currentPage = 1; hasMore = true; scope.launch { gridState.scrollToItem(0) }
+                                                    HomeSessionCache.sourceKey = ""; HomeSessionCache.classes = emptyList(); HomeSessionCache.recommendedItems = emptyList(); HomeSessionCache.currentItems = emptyList(); HomeSessionCache.selectedTypeId = null; vodClasses = emptyList(); vodItems = emptyList(); invalidateCmsCacheForSource(src.key)
+                                                    PlayerPrefs.setLastSourceKey(context, src.key); if (selectedSourceKey == src.key) loadHome(src.key, forceRefresh = true) else selectedSourceKey = src.key
+                                                    showSourcePicker = false
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (isSelected) {
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                                },
+                                                modifier = Modifier.fillMaxWidth()
                                             ) {
-                                                Text(
-                                                    text = src.name,
-                                                    modifier = Modifier.weight(1f),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    color = if (isSelected) {
-                                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                                    } else {
-                                                        MaterialTheme.colorScheme.onSurface
-                                                    }
-                                                )
-                                                if (src.type.isNotBlank()) {
-                                                    Spacer(modifier = Modifier.width(8.dp))
-                                                    Surface(
-                                                        shape = MaterialTheme.shapes.extraSmall,
-                                                        color = MaterialTheme.colorScheme.secondaryContainer
-                                                    ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
                                                         Text(
-                                                            text = when (src.type) { "spider_jar" -> "JAR 蜘蛛"; "spider_js" -> "JS 蜘蛛"; "spider_py" -> "PY 蜘蛛"; "tvbox_t4" -> "T4 远程"; "maccms_v10" -> "官采直连"; "maccms_xml" -> "XML 直连"; else -> src.type },
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            text = src.name,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                            color = if (isSelected) {
+                                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                                            } else {
+                                                                MaterialTheme.colorScheme.onSurface
+                                                            }
                                                         )
+                                                        if (selectedGroup == "全部" && src.group.isNotBlank()) {
+                                                            Text(
+                                                                text = src.group,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+                                                    if (src.type.isNotBlank()) {
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Surface(
+                                                            shape = MaterialTheme.shapes.extraSmall,
+                                                            color = MaterialTheme.colorScheme.secondaryContainer
+                                                        ) {
+                                                            Text(
+                                                                text = when (src.type) { "spider_jar" -> "JAR 蜘蛛"; "spider_js" -> "JS 蜘蛛"; "spider_py" -> "PY 蜘蛛"; "tvbox_t4" -> "T4 远程"; "maccms_v10" -> "官采直连"; "maccms_xml" -> "XML 直连"; else -> src.type },
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1779,13 +2050,8 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
                                     }
                                 }
                             }
-                        },
-                        confirmButton = {
-                            TextButton(onClick = { showSourcePicker = false }) {
-                                Text("关闭")
-                            }
                         }
-                    )
+                    }
                 }
             }
           
