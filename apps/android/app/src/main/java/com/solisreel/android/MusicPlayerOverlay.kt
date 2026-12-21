@@ -1712,8 +1712,9 @@ fun MusicHubScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val hubPrefs = remember(context) { context.getSharedPreferences("solis_music_hub_prefs", Context.MODE_PRIVATE) }
     var musicSources by remember { mutableStateOf<List<MusicSourceItem>>(emptyList()) }
-    var selectedSourceId by remember { mutableStateOf("") }
+    var selectedSourceId by remember { mutableStateOf(hubPrefs.getString("last_source_id", "").orEmpty()) }
     var searchQuery by remember { mutableStateOf("") }
     var tracks by remember { mutableStateOf<List<MusicTrackCard>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
@@ -1806,7 +1807,13 @@ fun MusicHubScreen(
             }.getOrDefault(emptyList())
         }
         musicSources = loaded
-        selectedSourceId = loaded.firstOrNull()?.id.orEmpty()
+        val savedSrcId = hubPrefs.getString("last_source_id", "").orEmpty()
+        val chosenSrcId = when {
+            selectedSourceId.isNotBlank() && loaded.any { it.id == selectedSourceId } -> selectedSourceId
+            savedSrcId.isNotBlank() && loaded.any { it.id == savedSrcId } -> savedSrcId
+            else -> loaded.firstOrNull()?.id.orEmpty()
+        }
+        selectedSourceId = chosenSrcId
         loading = false
     }
 
@@ -1870,7 +1877,12 @@ fun MusicHubScreen(
         }
         categories = clsList
         val lineCandidates = clsList.filter { it.first != "singers:hot" }
-        val defaultLine = lineCandidates.firstOrNull()?.first ?: clsList.firstOrNull()?.first.orEmpty()
+        val savedLineId = hubPrefs.getString("last_line_id::$selectedSourceId", "").orEmpty()
+        val defaultLine = if (savedLineId.isNotBlank() && clsList.any { it.first == savedLineId }) {
+            savedLineId
+        } else {
+            lineCandidates.firstOrNull()?.first ?: clsList.firstOrNull()?.first.orEmpty()
+        }
         selectedLineId = defaultLine
         lineBoards = emptyList()
         activeQuickTag = ""
@@ -1882,6 +1894,12 @@ fun MusicHubScreen(
     }
 
     LaunchedEffect(selectedSourceId, selectedLineId) {
+        if (selectedSourceId.isNotBlank()) {
+            hubPrefs.edit().putString("last_source_id", selectedSourceId).apply()
+        }
+        if (selectedSourceId.isNotBlank() && selectedLineId.isNotBlank()) {
+            hubPrefs.edit().putString("last_line_id::$selectedSourceId", selectedLineId).apply()
+        }
         if (selectedSourceId.isBlank() || selectedLineId.isBlank()) return@LaunchedEffect
         lineBoardsLoading = true
         val boards = withContext(Dispatchers.IO) {
