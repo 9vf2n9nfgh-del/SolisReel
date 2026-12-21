@@ -1449,7 +1449,7 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                     showMusicPlayer = true
                 }
             )        }        }
-    if (showMusicHub && !showMusicPlayer) {
+    if (showMusicHub) {
         MusicHubScreen(
             onBack = { showMusicHub = false },
             onOpenImport = {
