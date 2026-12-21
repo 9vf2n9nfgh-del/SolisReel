@@ -35,6 +35,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -422,6 +423,10 @@ fun SubscriptionManagerSection(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        var healthChecking by remember { mutableStateOf(false) }
+        var healthProgress by remember { mutableStateOf("") }
+        var deadSourceKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -432,11 +437,94 @@ fun SubscriptionManagerSection(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (groupedSources.isNotEmpty()) {
+                    val allCollapsed = collapsedGroups.size >= groupedSources.size
+                    TextButton(
+                        onClick = {
+                            collapsedGroups = if (allCollapsed) emptySet() else groupedSources.keys.toSet()
+                        }
+                    ) {
+                        Text(if (allCollapsed) "全部展开" else "全部折叠")
+                    }
+                    OutlinedButton(
+                        enabled = !healthChecking,
+                        onClick = {
+                            scope.launch {
+                                healthChecking = true
+                                deadSourceKeys = emptySet()
+                                val targets = sources.filter { it.enabled }.take(24)
+                                var alive = 0
+                                val dead = mutableSetOf<String>()
+                                targets.forEachIndexed { idx, item ->
+                                    healthProgress = "测活中 ${idx + 1}/${targets.size}：${item.name}"
+                                    val ok = runCatching {
+                                        kotlinx.coroutines.withTimeout(4500L) {
+                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                val res = SolisNative.call("cms_home", JSONObject().apply {
+                                                    put("source_id", item.key)
+                                                    put("sourceKey", item.key)
+                                                })
+                                                val raw = res?.toString().orEmpty()
+                                                raw.contains("list") || raw.contains("class") || raw.length > 60
+                                            }
+                                        }
+                                    }.getOrDefault(false)
+                                    if (ok) alive++ else dead.add(item.key)
+                                }
+                                deadSourceKeys = dead
+                                healthProgress = "测活完成：可用 $alive / 异常 ${dead.size}"
+                                healthChecking = false
+                            }
+                        }
+                    ) {
+                        Text(if (healthChecking) "测活中..." else "一键测活")
+                    }
+                }
+                if (isLoading || healthChecking) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                }
+            }
+        }
+        if (healthProgress.isNotBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = healthProgress,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
                 )
+                if (!healthChecking && deadSourceKeys.isNotEmpty()) {
+                    TextButton(
+                        onClick = {
+                            scope.launch {
+                                deadSourceKeys.forEach { k ->
+                                    runCatching {
+                                        SolisNative.call("toggle_source", JSONObject().apply {
+                                            put("key", k)
+                                            put("enabled", false)
+                                        })
+                                    }
+                                }
+                                deadSourceKeys = emptySet()
+                                healthProgress = "已自动禁用全部异常失效源"
+                                reloadAll()
+                                onSourcesChanged()
+                            }
+                        }
+                    ) {
+                        Text("禁用失效源 (${deadSourceKeys.size})", color = MaterialTheme.colorScheme.error)
+                    }
+                }
             }
         }
 
