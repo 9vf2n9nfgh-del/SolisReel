@@ -202,6 +202,8 @@ fun SearchScreen(
                         if (!enabled || disabled || !searchable) continue
                         val name = obj.optString("name").ifBlank { obj.optString("title") }.trim()
                         val api = obj.optString("api").ifBlank { obj.optString("url") }.trim()
+                        val sourceType = obj.optString("source_type").ifBlank { obj.optString("type") }.trim()
+                        if (isAudioMusicSource(name, groupName, id, sourceType)) continue
                         val combined = "${api.lowercase()} ${name.lowercase()}"
                         if (invalidTokens.any { combined.contains(it) }) continue
                         val latency = listOf("avg_latency_ms", "avg_latency", "latency_ms", "latency", "ping_ms")
