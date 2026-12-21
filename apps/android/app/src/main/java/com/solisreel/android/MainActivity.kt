@@ -962,29 +962,43 @@ quickPendingLocal = Pair(displayName, resolvedPath)
 
                             leftNav.forEach { (idx, label, icon) -> NavSlot(idx, label, icon) }
 
-                            // 中央悬浮渐变音乐中心主钮
-                            Box(
+                            // 音乐中心入口（与底部导航统一比例、轻强调色胶囊，视觉更协调）
+                            Column(
                                 modifier = Modifier
-                                    .padding(horizontal = 4.dp)
-                                    .size(46.dp)
-                                    .clip(CircleShape)
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(22.dp))
                                     .background(
-                                        Brush.linearGradient(
+                                        brush = Brush.horizontalGradient(
                                             listOf(
-                                                MaterialTheme.colorScheme.primary,
-                                                MaterialTheme.colorScheme.tertiary
+                                                MaterialTheme.colorScheme.primary.copy(alpha = if (showMusicHub) 0.28f else 0.12f),
+                                                MaterialTheme.colorScheme.tertiary.copy(alpha = if (showMusicHub) 0.20f else 0.08f)
                                             )
-                                        )
+                                        ),
+                                        shape = RoundedCornerShape(22.dp)
                                     )
-                                    .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-                                    .clickable { showMusicHub = true },
-                                contentAlignment = Alignment.Center
+                                    .border(
+                                        width = 0.8.dp,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = if (showMusicHub) 0.45f else 0.22f),
+                                        shape = RoundedCornerShape(22.dp)
+                                    )
+                                    .clickable { showMusicHub = true }
+                                    .padding(vertical = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.MusicNote,
-                                    contentDescription = "音乐中心",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
+                                    contentDescription = "音乐",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "音乐",
+                                    fontSize = 10.sp,
+                                    fontWeight = if (showMusicHub) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1
                                 )
                             }
 
