@@ -2363,37 +2363,46 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
                     vodItems.size >= 4
             }
             val openVodFast: (VodItem) -> Unit = { targetItem ->
-                detailLoadJob?.cancel()
-                val detailCacheKey = "detail|${targetItem.sourceKey}|${targetItem.id}"
-                val cachedDetail = getCachedVodDetail(detailCacheKey)
-                if (cachedDetail != null) {
-                    detailLoadingRoutes = false
-                    if (onOpenDetail != null) onOpenDetail(cachedDetail) else { detailData = cachedDetail; selectedRouteIndex = 0 }
+                if (targetItem.id.startsWith("msearch:", ignoreCase = true) || targetItem.id.isBlank()) {
+                    onNavigateToSearch(targetItem.title)
                 } else {
-                    if (onOpenDetail != null) {
-                        onDetailLoadingChange?.invoke(true)
-                        onOpenDetail(VodDetail(id = targetItem.id, title = targetItem.title, poster = targetItem.poster, description = "", sourceKey = targetItem.sourceKey, routes = emptyList()))
-                    } else {
-                        detailData = VodDetail(id = targetItem.id, title = targetItem.title, poster = targetItem.poster, description = "", sourceKey = targetItem.sourceKey, routes = emptyList())
-                        selectedRouteIndex = 0
-                        detailLoadingRoutes = true
-                    }
-                    detailLoadJob = scope.launch {
-                        runCatching {
-                            val res = withContext(Dispatchers.IO) {
-                                SolisNative.call("cms_detail", JSONObject().apply {
-                                    put("sourceKey", targetItem.sourceKey)
-                                    put("id", targetItem.id)
-                                    put("source_id", targetItem.sourceKey)
-                                    put("vod_id", targetItem.id)
-                                })
-                            }
-                            val parsed = parseVodDetail(res, targetItem)
-                            if (parsed.routes.isNotEmpty()) putCachedVodDetail(detailCacheKey, parsed)
-                            if (onOpenDetail != null) onOpenDetail(parsed) else { detailData = parsed; selectedRouteIndex = 0 }
-                        }
+                    detailLoadJob?.cancel()
+                    val detailCacheKey = "detail|${targetItem.sourceKey}|${targetItem.id}"
+                    val cachedDetail = getCachedVodDetail(detailCacheKey)
+                    if (cachedDetail != null) {
                         detailLoadingRoutes = false
-                        onDetailLoadingChange?.invoke(false)
+                        if (onOpenDetail != null) onOpenDetail(cachedDetail) else { detailData = cachedDetail; selectedRouteIndex = 0 }
+                    } else {
+                        if (onOpenDetail != null) {
+                            onDetailLoadingChange?.invoke(true)
+                            onOpenDetail(VodDetail(id = targetItem.id, title = targetItem.title, poster = targetItem.poster, description = "", sourceKey = targetItem.sourceKey, routes = emptyList()))
+                        } else {
+                            detailData = VodDetail(id = targetItem.id, title = targetItem.title, poster = targetItem.poster, description = "", sourceKey = targetItem.sourceKey, routes = emptyList())
+                            selectedRouteIndex = 0
+                            detailLoadingRoutes = true
+                        }
+                        detailLoadJob = scope.launch {
+                            runCatching {
+                                val res = withContext(Dispatchers.IO) {
+                                    SolisNative.call("cms_detail", JSONObject().apply {
+                                        put("sourceKey", targetItem.sourceKey)
+                                        put("id", targetItem.id)
+                                        put("source_id", targetItem.sourceKey)
+                                        put("vod_id", targetItem.id)
+                                    })
+                                }
+                                val parsed = parseVodDetail(res, targetItem)
+                                if (parsed.routes.isNotEmpty()) {
+                                    putCachedVodDetail(detailCacheKey, parsed)
+                                    if (onOpenDetail != null) onOpenDetail(parsed) else { detailData = parsed; selectedRouteIndex = 0 }
+                                } else {
+                                    if (onOpenDetail != null) onOpenDetail(parsed) else { detailData = parsed; selectedRouteIndex = 0 }
+                                    onNavigateToSearch(targetItem.title)
+                                }
+                            }
+                            detailLoadingRoutes = false
+                            onDetailLoadingChange?.invoke(false)
+                        }
                     }
                 }
             }
