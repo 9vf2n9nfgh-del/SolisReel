@@ -346,9 +346,10 @@ fun isAudioMusicSource(
     // 严格隔离：只识别真正通过音乐入口导入的独立音源，或底层明确标记为 LX/audio/music 的源
     // 绝不把影视订阅里附带的「听书」「KTV | 音乐」「易听 | 音乐」等蜘蛛源混入音乐播放器
     if (t.contains("lx") || t == "music" || t == "audio" ||
-        k.startsWith("lx_") || k.contains("lx_music") || k.contains("solis_lx")
+        k.startsWith("lx_") || k.contains("_lx_") || k.contains("lx_music") || k.contains("solis_lx")
     ) return true
-    if (g == "音乐音源" || g.startsWith("音乐·") || g.startsWith("music·") || g.contains("洛雪")) return true
+    val cleanG = g.replace(Regex("^\\[[^\\]]+\\]\\s*"), "").trim()
+    if (cleanG == "音乐音源" || cleanG.startsWith("音乐·") || cleanG.startsWith("music·") || cleanG.contains("洛雪")) return true
     return false
 }
 
