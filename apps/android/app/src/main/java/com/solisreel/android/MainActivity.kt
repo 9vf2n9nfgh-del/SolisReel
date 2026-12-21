@@ -106,6 +106,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
@@ -197,6 +198,12 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -1602,7 +1609,7 @@ fun HomeScreen(
     var currentPage by remember { mutableStateOf(1) }
     var loadingMore by remember { mutableStateOf(false) }
     var hasMore by remember { mutableStateOf(true) }
-    val gridState = rememberLazyGridState(); LaunchedEffect(sources.size) { if (!hasWarmedUpTopSpiders && sources.isNotEmpty()) { hasWarmedUpTopSpiders = true; withContext(Dispatchers.IO) { kotlinx.coroutines.delay(2000L); val skipKeywords = listOf("配置", "设置", "中心", "直播", "推送", "片单", "预告"); val preferredKeywords = listOf("玩偶", "花卷", "观影", "Wogg"); val candidates = sources.filter { s -> (s.type == "spider_jar" || s.type.contains("jar", ignoreCase = true)) && s.key != selectedSourceKey && skipKeywords.none { s.name.contains(it, ignoreCase = true) } }.sortedByDescending { s -> preferredKeywords.any { s.name.contains(it, ignoreCase = true) } }.take(3); for (s in candidates) { runCatching { SolisNative.call("cms_home", JSONObject().apply { put("source_id", s.key); put("sourceKey", s.key) }) } } } } }
+    val gridState = rememberLazyGridState(); LaunchedEffect(sources.size) { if (!TvMode.isTv(context) && !hasWarmedUpTopSpiders && sources.isNotEmpty()) { hasWarmedUpTopSpiders = true; withContext(Dispatchers.IO) { kotlinx.coroutines.delay(2000L); val skipKeywords = listOf("配置", "设置", "中心", "直播", "推送", "片单", "预告"); val preferredKeywords = listOf("玩偶", "花卷", "观影", "Wogg"); val candidates = sources.filter { s -> (s.type == "spider_jar" || s.type.contains("jar", ignoreCase = true)) && s.key != selectedSourceKey && skipKeywords.none { s.name.contains(it, ignoreCase = true) } }.sortedByDescending { s -> preferredKeywords.any { s.name.contains(it, ignoreCase = true) } }.take(3); for (s in candidates) { runCatching { SolisNative.call("cms_home", JSONObject().apply { put("source_id", s.key); put("sourceKey", s.key) }) } } } } }
     
     LaunchedEffect(Unit) {
         val loaded = loadVodSources()
@@ -5132,7 +5139,16 @@ fun Media3PlayerOverlay(
     var isSeeking by remember { mutableStateOf(false) }
     var seekPreviewMs by remember { mutableStateOf(0L) }
     val exoPlayer = remember {
-        val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder().setBufferDurationsMs(30_000, 120_000, 1_000, 4_000).setPrioritizeTimeOverSizeThresholds(true).build()
+        val isTvBuf = TvMode.isTv(context)
+        val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                if (isTvBuf) 15_000 else 30_000,
+                if (isTvBuf) 60_000 else 120_000,
+                if (isTvBuf) 500 else 1_000,
+                if (isTvBuf) 1_200 else 4_000
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
         val codecSelector = androidx.media3.exoplayer.mediacodec.MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
             val primary = androidx.media3.exoplayer.mediacodec.MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
             if (primary.isNotEmpty()) primary

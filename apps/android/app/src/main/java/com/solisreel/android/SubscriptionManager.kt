@@ -72,17 +72,34 @@ override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = e
 val sslContext = javax.net.ssl.SSLContext.getInstance("TLS").apply {
 init(null, trustAllCerts, java.security.SecureRandom())
 }
+val dispatcher = okhttp3.Dispatcher().apply {
+maxRequests = 64
+maxRequestsPerHost = 16
+}
 val okHttpClient = okhttp3.OkHttpClient.Builder()
+.dispatcher(dispatcher)
+.connectionPool(okhttp3.ConnectionPool(16, 5, java.util.concurrent.TimeUnit.MINUTES))
 .sslSocketFactory(sslContext.socketFactory, trustAllCerts[0] as javax.net.ssl.X509TrustManager)
 .hostnameVerifier { _, _ -> true }
 .followRedirects(true)
 .followSslRedirects(true)
 .retryOnConnectionFailure(true)
-.connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
-.readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+.connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+.readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
 .build()
 val imageLoader = coil.ImageLoader.Builder(context.applicationContext)
 .okHttpClient(okHttpClient)
+.memoryCache {
+coil.memory.MemoryCache.Builder(context.applicationContext)
+.maxSizePercent(0.25)
+.build()
+}
+.diskCache {
+coil.disk.DiskCache.Builder()
+.directory(java.io.File(context.applicationContext.cacheDir, "solis_poster_cache"))
+.maxSizeBytes(100L * 1024L * 1024L)
+.build()
+}
 .respectCacheHeaders(false)
 .build()
 coil.Coil.setImageLoader(imageLoader)
