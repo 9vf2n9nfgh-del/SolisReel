@@ -730,8 +730,11 @@
           </div>
         </div>
 
-        <!-- 发现 / 搜歌 共用曲目与榜单列表 -->
-        <div id="music-hub-grid" class="music-tree-list"></div>
+        <!-- 发现页左右分栏（左：榜单列表，右：选中榜单内歌曲列表）与搜歌列表 -->
+        <div id="music-hub-split" class="music-hub-split">
+          <aside id="music-hub-board-rail" class="music-hub-board-rail hidden"></aside>
+          <div id="music-hub-grid" class="music-tree-list" style="flex:1;min-width:0;"></div>
+        </div>
         <div class="music-hub-footer">
           <button id="btn-music-hub-more" type="button" class="btn-glass btn-sm hidden">加载更多</button>
         </div>

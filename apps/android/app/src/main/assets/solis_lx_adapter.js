@@ -771,21 +771,35 @@
     ];
 
     const fetchHotSingers = async (page, pageSize) => {
-      const offset = (page - 1) * pageSize;
-      try {
-        const url = 'https://music.163.com/api/artist/top?offset=' + offset + '&limit=' + pageSize;
-        const resp = await httpAsync(url, { headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://music.163.com/' } });
-        const json = parseJsonSafe(resp.content);
-        const arr = (json && json.artists) || [];
-        if (arr.length > 0) {
-          return arr.map((a) => ({
-            vod_id: 'lxsinger_' + String(a.id || '') + '_' + encodeURIComponent(String(a.name || '')),
-            vod_name: String(a.name || '').trim(),
-            vod_pic: String(a.img1v1Url || a.picUrl || '').replace(/^http:\/\//i, 'https://'),
-            vod_remarks: a.musicSize ? ('热门歌手 · ' + a.musicSize + '首') : '热门歌手',
-          })).filter((x) => x.vod_name);
-        }
-      } catch (_) {}
+      const limit = Math.max(30, Number(pageSize || 36));
+      const offset = (Math.max(1, Number(page || 1)) - 1) * limit;
+      const mapArtists = (arr) => (arr || []).map((a) => ({
+        vod_id: 'lxsinger_' + String(a.id || '') + '_' + encodeURIComponent(String(a.name || '')),
+        vod_name: String(a.name || '').trim(),
+        vod_pic: String(a.img1v1Url || a.picUrl || '').replace(/^http:\/\//i, 'https://'),
+        vod_remarks: a.musicSize ? ('热门歌手 · ' + a.musicSize + '首') : '热门歌手',
+      })).filter((x) => x.vod_name);
+
+      // 第 1~3 页优先拉取全站热门歌手榜，之后自动衔接全曲库歌手分页（支持上百位歌手无限下滑加载）
+      const endpoints = offset < 100
+        ? [
+            'https://music.163.com/api/artist/top?offset=' + offset + '&limit=' + limit,
+            'https://music.163.com/api/v1/artist/list?type=-1&area=-1&offset=' + offset + '&limit=' + limit,
+          ]
+        : [
+            'https://music.163.com/api/v1/artist/list?type=-1&area=-1&offset=' + offset + '&limit=' + limit,
+            'https://music.163.com/api/v1/artist/list?type=-1&area=7&offset=' + Math.max(0, offset - 100) + '&limit=' + limit,
+          ];
+
+      for (let i = 0; i < endpoints.length; i++) {
+        try {
+          const resp = await httpAsync(endpoints[i], { headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://music.163.com/' } });
+          const json = parseJsonSafe(resp.content);
+          const arr = (json && json.artists) || [];
+          const mapped = mapArtists(arr);
+          if (mapped.length > 0) return mapped;
+        } catch (_) {}
+      }
       if (page > 1) return [];
       return FALLBACK_SINGERS.map((a) => ({
         vod_id: 'lxsinger_' + a.id + '_' + encodeURIComponent(a.name),

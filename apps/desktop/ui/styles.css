@@ -4554,3 +4554,47 @@ html[data-motion="off"] .btn-gold::after { display: none; }
   background: rgba(239, 68, 68, 0.25);
   color: #fca5a5;
 }
+
+.music-hub-split {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  min-height: 360px;
+}
+.music-hub-board-rail {
+  width: 210px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: calc(100vh - 250px);
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.music-hub-board-rail.hidden {
+  display: none !important;
+}
+.music-board-rail-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  color: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.music-board-rail-item:hover {
+  background: rgba(255, 255, 255, 0.10);
+}
+.music-board-rail-item.active {
+  background: linear-gradient(135deg, rgba(243, 184, 72, 0.24), rgba(243, 184, 72, 0.10));
+  border-color: rgba(243, 184, 72, 0.55);
+  color: #f5c463;
+  font-weight: 600;
+}

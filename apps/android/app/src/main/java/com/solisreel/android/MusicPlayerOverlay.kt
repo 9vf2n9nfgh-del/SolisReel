@@ -1725,6 +1725,12 @@ fun MusicHubScreen(
     var selectedLineId by remember { mutableStateOf("") }
     var lineBoards by remember { mutableStateOf<List<MusicTrackCard>>(emptyList()) }
     var lineBoardsLoading by remember { mutableStateOf(false) }
+    var selectedBoardCard by remember { mutableStateOf<MusicTrackCard?>(null) }
+    var inlineBoardPoster by remember { mutableStateOf("") }
+    var inlineBoardRoutes by remember { mutableStateOf<List<VodRoute>>(emptyList()) }
+    var inlineBoardRouteIdx by remember { mutableStateOf(0) }
+    var inlineBoardLoading by remember { mutableStateOf(false) }
+    var isRightSearchList by remember { mutableStateOf(false) }
     var showSourceMenu by remember { mutableStateOf(false) }
     var showLineMenu by remember { mutableStateOf(false) }
     var activeQuickTag by remember { mutableStateOf("") }
@@ -1861,6 +1867,11 @@ fun MusicHubScreen(
         selectedLineId = ""
         lineBoards = emptyList()
         lineBoardsLoading = true
+        selectedBoardCard = null
+        inlineBoardRoutes = emptyList()
+        inlineBoardRouteIdx = 0
+        inlineBoardPoster = ""
+        isRightSearchList = false
         activeQuickTag = ""
         activeArtist = ""
         currentPage = 1
@@ -1926,10 +1937,116 @@ fun MusicHubScreen(
         lineBoards = boards
         lineBoardsLoading = false
         if (activeQuickTag.isBlank()) {
-            selectedCategoryId = ""
-            tracks = boards
-            statusMsg = if (boards.isEmpty()) "该线路暂无分类榜单" else null
+            isRightSearchList = false
+            val firstBoard = boards.firstOrNull()
+            selectedCategoryId = firstBoard?.id.orEmpty()
+            selectedBoardCard = firstBoard
+            if (firstBoard == null) {
+                inlineBoardRoutes = emptyList()
+                inlineBoardLoading = false
+                tracks = emptyList()
+                statusMsg = "该线路暂无分类榜单"
+            } else {
+                statusMsg = null
+            }
         }
+    }
+
+    suspend fun fetchTrackDetailRoutes(card: MusicTrackCard): Pair<String, List<VodRoute>>? {
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val res = SolisNative.call("cms_detail", JSONObject().apply {
+                    put("sourceKey", card.sourceId)
+                    put("source_id", card.sourceId)
+                    put("vodId", card.id)
+                    put("vod_id", card.id)
+                })
+                val obj = when (res) {
+                    is JSONObject -> res
+                    is String -> runCatching { JSONObject(res) }.getOrNull()
+                    else -> null
+                } ?: return@runCatching null
+                val item = obj.optJSONArray("list")?.optJSONObject(0) ?: obj
+                val routes = ArrayList<VodRoute>()
+                val parsedRoutes = item.optJSONArray("routes") ?: obj.optJSONArray("routes")
+                if (parsedRoutes != null && parsedRoutes.length() > 0) {
+                    for (i in 0 until parsedRoutes.length()) {
+                        val rObj = parsedRoutes.optJSONObject(i) ?: continue
+                        val rName = rObj.optString("name").ifBlank { "音乐线路${i + 1}" }
+                        val epArr = rObj.optJSONArray("episodes") ?: continue
+                        val eps = ArrayList<VodEpisode>(epArr.length())
+                        for (j in 0 until epArr.length()) {
+                            val eObj = epArr.optJSONObject(j) ?: continue
+                            val eUrl = eObj.optString("url").trim()
+                            if (eUrl.isBlank()) continue
+                            val eName = eObj.optString("name").ifBlank { card.title }
+                            eps.add(VodEpisode(eName, eUrl))
+                        }
+                        if (eps.isNotEmpty()) routes.add(VodRoute(rName, eps))
+                    }
+                }
+                if (routes.isEmpty()) {
+                    val fromStr = item.optString("vod_play_from")
+                    val urlStr = item.optString("vod_play_url")
+                    val froms = fromStr.split("$$$").map { it.trim() }.filter { it.isNotEmpty() }
+                    val urlGroups = urlStr.split("$$$")
+                    for (i in urlGroups.indices) {
+                        val rName = froms.getOrNull(i) ?: "音乐线路${i + 1}"
+                        val eps = urlGroups[i].split("#").mapNotNull { seg ->
+                            val idx = seg.indexOf('$')
+                            if (idx <= 0) null else {
+                                val epName = seg.substring(0, idx).trim()
+                                val epUrl = seg.substring(idx + 1).trim()
+                                if (epUrl.isBlank()) null else VodEpisode(epName.ifBlank { card.title }, epUrl)
+                            }
+                        }
+                        if (eps.isNotEmpty()) routes.add(VodRoute(rName, eps))
+                    }
+                }
+                val poster = item.optString("vod_pic").ifBlank { card.pic }
+                if (routes.isEmpty()) null else (poster to routes)
+            }.getOrNull()
+        }
+    }
+
+    LaunchedEffect(selectedSourceId, selectedLineId, selectedBoardCard?.id, isRightSearchList) {
+        val board = selectedBoardCard
+        if (isRightSearchList || board == null || board.id.startsWith("quick:")) return@LaunchedEffect
+        inlineBoardLoading = true
+        inlineBoardRoutes = emptyList()
+        inlineBoardRouteIdx = 0
+        inlineBoardPoster = board.pic
+        statusMsg = null
+        val parsed = fetchTrackDetailRoutes(board)
+        inlineBoardLoading = false
+        if (parsed != null) {
+            inlineBoardPoster = parsed.first
+            inlineBoardRoutes = parsed.second
+            inlineBoardRouteIdx = 0
+        } else {
+            inlineBoardRoutes = emptyList()
+            statusMsg = "该榜单暂无可播放曲目，可切换左侧其他榜单"
+        }
+    }
+
+    fun playFromInlineBoard(epIdx: Int) {
+        val card = selectedBoardCard ?: return
+        val route = inlineBoardRoutes.getOrNull(inlineBoardRouteIdx) ?: inlineBoardRoutes.firstOrNull() ?: return
+        val ep = route.episodes.getOrNull(epIdx) ?: return
+        val session = PlayerSession(
+            title = card.title,
+            isLive = false,
+            sourceKey = card.sourceId,
+            vodId = card.id,
+            routeName = route.name,
+            episodes = route.episodes,
+            currentIndex = epIdx,
+            directUrl = ep.url,
+            poster = inlineBoardPoster.ifBlank { card.pic },
+            routes = inlineBoardRoutes
+        )
+        MusicPlaybackManager.startSession(context, session)
+        onStartMusicSession(session)
     }
 
     fun doSearch(overrideKw: String? = null) {
@@ -1938,6 +2055,7 @@ fun MusicHubScreen(
         detailCard = null
         detailRoutes = emptyList()
         selectedCategoryId = ""
+        isRightSearchList = true
         hasMore = false
         scope.launch {
             loading = true
@@ -3378,8 +3496,9 @@ fun MusicHubScreen(
                                         .fillMaxWidth()
                                         .clickable {
                                             activeQuickTag = ""
+                                            isRightSearchList = false
                                             selectedCategoryId = board.id
-                                            openTrackDetail(board)
+                                            selectedBoardCard = board
                                         }
                                 ) {
                                     Row(
@@ -3440,59 +3559,96 @@ fun MusicHubScreen(
                                         activeQuickTag = tag
                                         when (tag) {
                                             "随机听歌" -> {
-                                                val pick = lineBoards.randomOrNull()
-                                                if (pick != null) {
-                                                    selectedCategoryId = pick.id
-                                                    openTrackDetail(pick)
-                                                } else {
-                                                    val kw = artistPresets.random()
-                                                    searchQuery = kw
-                                                    doSearch(kw)
-                                                }
-                                            }
-                                            "每日推荐" -> {
-                                                val pick = lineBoards.firstOrNull {
-                                                    it.title.contains("热") || it.title.contains("飙") || it.title.contains("推荐") || it.title.contains("TOP")
-                                                } ?: lineBoards.firstOrNull()
-                                                if (pick != null) {
-                                                    selectedCategoryId = pick.id
-                                                    openTrackDetail(pick)
-                                                } else {
-                                                    doSearch("热门")
-                                                }
-                                            }
-                                            "猜你喜欢" -> {
-                                                val favSeed = libState.favorites.firstOrNull()?.artist?.takeIf { it.isNotBlank() }
-                                                    ?: libState.favorites.firstOrNull()?.name?.takeIf { it.isNotBlank() }
-                                                if (!favSeed.isNullOrBlank()) {
-                                                    searchQuery = favSeed
-                                                    doSearch(favSeed)
-                                                } else {
-                                                    val pick = lineBoards.firstOrNull {
-                                                        it.title.contains("流行") || it.title.contains("精选") || it.title.contains("华语")
-                                                    } ?: lineBoards.getOrNull(1) ?: lineBoards.firstOrNull()
-                                                    if (pick != null) {
-                                                        selectedCategoryId = pick.id
-                                                        openTrackDetail(pick)
+                                                selectedCategoryId = ""
+                                                isRightSearchList = false
+                                                val virtualCard = MusicTrackCard(
+                                                    id = "quick:random:${System.currentTimeMillis()}",
+                                                    title = "随机听歌 · 随心漫游",
+                                                    pic = lineBoards.randomOrNull()?.pic.orEmpty(),
+                                                    remarks = "跨榜随机混排",
+                                                    sourceId = selectedSourceId
+                                                )
+                                                selectedBoardCard = virtualCard
+                                                scope.launch {
+                                                    inlineBoardLoading = true
+                                                    inlineBoardRoutes = emptyList()
+                                                    inlineBoardRouteIdx = 0
+                                                    statusMsg = null
+                                                    val sampleBoards = lineBoards.shuffled().take(3)
+                                                    val mixed = ArrayList<VodEpisode>()
+                                                    val seenUrls = HashSet<String>()
+                                                    for (b in sampleBoards) {
+                                                        val det = fetchTrackDetailRoutes(b)
+                                                        val eps = det?.second?.firstOrNull()?.episodes.orEmpty()
+                                                        for (ep in eps.shuffled().take(15)) {
+                                                            if (seenUrls.add(ep.url)) mixed.add(ep)
+                                                        }
+                                                    }
+                                                    mixed.shuffle()
+                                                    inlineBoardLoading = false
+                                                    if (mixed.isNotEmpty()) {
+                                                        inlineBoardRoutes = listOf(VodRoute("随机混排", mixed.take(36)))
                                                     } else {
-                                                        doSearch("流行")
+                                                        val kw = artistPresets.random()
+                                                        searchQuery = kw
+                                                        doSearch(kw)
                                                     }
                                                 }
                                             }
-                                            "新歌推荐" -> {
-                                                val pick = lineBoards.firstOrNull {
-                                                    it.title.contains("新歌") || it.title.contains("新") || it.title.contains("原创")
-                                                } ?: lineBoards.firstOrNull()
-                                                if (pick != null) {
-                                                    selectedCategoryId = pick.id
-                                                    openTrackDetail(pick)
-                                                } else {
-                                                    doSearch("新歌")
+                                            "每日推荐" -> {
+                                                selectedCategoryId = ""
+                                                isRightSearchList = false
+                                                val daySeed = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_YEAR)
+                                                val virtualCard = MusicTrackCard(
+                                                    id = "quick:daily:$daySeed",
+                                                    title = "每日推荐 · 今日精选",
+                                                    pic = lineBoards.getOrNull(daySeed % lineBoards.size.coerceAtLeast(1))?.pic.orEmpty(),
+                                                    remarks = "每日更新 · 跨榜精选",
+                                                    sourceId = selectedSourceId
+                                                )
+                                                selectedBoardCard = virtualCard
+                                                scope.launch {
+                                                    inlineBoardLoading = true
+                                                    inlineBoardRoutes = emptyList()
+                                                    inlineBoardRouteIdx = 0
+                                                    statusMsg = null
+                                                    val rnd = java.util.Random(daySeed.toLong() * 31L + selectedLineId.hashCode())
+                                                    val pickBoards = if (lineBoards.size <= 3) lineBoards else lineBoards.shuffled(rnd).take(3)
+                                                    val mixed = ArrayList<VodEpisode>()
+                                                    val seenUrls = HashSet<String>()
+                                                    for (b in pickBoards) {
+                                                        val det = fetchTrackDetailRoutes(b)
+                                                        val eps = det?.second?.firstOrNull()?.episodes.orEmpty()
+                                                        for (ep in eps.take(12)) {
+                                                            if (seenUrls.add(ep.url)) mixed.add(ep)
+                                                        }
+                                                    }
+                                                    mixed.shuffle(rnd)
+                                                    inlineBoardLoading = false
+                                                    if (mixed.isNotEmpty()) {
+                                                        inlineBoardRoutes = listOf(VodRoute("今日推荐", mixed.take(30)))
+                                                    } else {
+                                                        doSearch("精选热歌")
+                                                    }
                                                 }
+                                            }
+                                            "猜你喜欢" -> {
+                                                val favSeed = libState.favorites.shuffled().firstOrNull()?.let { f ->
+                                                    f.artist.takeIf { it.isNotBlank() } ?: f.name.substringBefore("-").substringBefore("(").trim().takeIf { it.isNotBlank() }
+                                                }
+                                                val kw = favSeed ?: listOf("经典华语", "抒情流行", "治愈轻音乐", "粤语金曲", "华语民谣").random()
+                                                searchQuery = kw
+                                                doSearch(kw)
+                                            }
+                                            "新歌推荐" -> {
+                                                val kw = listOf("2026新歌", "最新单曲", "新歌首发").random()
+                                                searchQuery = kw
+                                                doSearch(kw)
                                             }
                                             "歌手" -> {
                                                 val hasHotSingers = categories.any { it.first == "singers:hot" }
                                                 if (hasHotSingers) {
+                                                    isRightSearchList = true
                                                     selectedCategoryId = "singers:hot"
                                                     loadCategory("singers:hot", 1, false)
                                                 } else {
@@ -3554,7 +3710,7 @@ fun MusicHubScreen(
                     }
                 }
 
-                if (loading) {
+                if (loading || (!isRightSearchList && inlineBoardLoading)) {
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -3562,6 +3718,192 @@ fun MusicHubScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         CircularProgressIndicator(color = Color(0xFFF3B848))
+                    }
+                } else if (!isRightSearchList && selectedBoardCard != null) {
+                    val boardCard = selectedBoardCard!!
+                    val activeInlineRoute = inlineBoardRoutes.getOrNull(inlineBoardRouteIdx) ?: inlineBoardRoutes.firstOrNull()
+                    if (activeInlineRoute == null) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = statusMsg ?: "该榜单暂无可播放曲目",
+                                color = Color(0xAAF5C463),
+                                fontSize = 12.sp
+                            )
+                        }
+                    } else {
+                        // 紧凑榜单头卡（封面 + 标题 + 曲目数 + 播放全部）
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0x1CFFFFFF),
+                            border = BorderStroke(1.dp, Color(0x33F3B848)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val bCover = inlineBoardPoster.ifBlank { boardCard.pic }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color(0x24F3B848),
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    if (bCover.isNotBlank()) {
+                                        AsyncImage(
+                                            model = bCover,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color(0xFFF3B848), modifier = Modifier.size(22.dp))
+                                        }
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = boardCard.title,
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "共 ${activeInlineRoute.episodes.size} 首${if (boardCard.remarks.isNotBlank()) " · ${boardCard.remarks}" else ""}",
+                                        color = Color(0x99FFFFFF),
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color(0xFFF3B848),
+                                    modifier = Modifier.clickable { playFromInlineBoard(0) }
+                                ) {
+                                    Text(
+                                        text = "播放全部",
+                                        color = Color(0xFF1A140E),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (inlineBoardRoutes.size > 1) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                            ) {
+                                itemsIndexed(inlineBoardRoutes) { idx, r ->
+                                    val rActive = idx == inlineBoardRouteIdx
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = if (rActive) Color(0xFFF3B848) else Color(0x1CFFFFFF),
+                                        modifier = Modifier.clickable { inlineBoardRouteIdx = idx }
+                                    ) {
+                                        Text(
+                                            text = "${r.name} (${r.episodes.size})",
+                                            color = if (rActive) Color(0xFF1A140E) else Color(0xDDFFFFFF),
+                                            fontSize = 11.sp,
+                                            fontWeight = if (rActive) FontWeight.SemiBold else FontWeight.Normal,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            contentPadding = PaddingValues(bottom = 148.dp)
+                        ) {
+                            itemsIndexed(activeInlineRoute.episodes) { idx, ep ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0x14FFFFFF),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { playFromInlineBoard(idx) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = String.format("%02d", idx + 1),
+                                            color = if (idx < 3) Color(0xFFF3B848) else Color(0x88F5C463),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.width(26.dp)
+                                        )
+                                        Text(
+                                            text = ep.name,
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        val rowTrack = SavedMusicTrack(
+                                            name = ep.name,
+                                            url = ep.url,
+                                            coverUrl = inlineBoardPoster.ifBlank { boardCard.pic },
+                                            sourceKey = boardCard.sourceId,
+                                            vodId = boardCard.id,
+                                            routeName = activeInlineRoute.name
+                                        )
+                                        val rowFav = libState.favorites.any { it.url == ep.url }
+                                        IconButton(
+                                            onClick = {
+                                                val nowFav = MusicLibraryStore.toggleFavorite(context, rowTrack)
+                                                Toast.makeText(context, if (nowFav) "已收藏歌曲" else "已取消收藏", Toast.LENGTH_SHORT).show()
+                                            },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (rowFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                                contentDescription = "收藏",
+                                                tint = if (rowFav) Color(0xFFFF5E7E) else Color(0x77FFFFFF),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { playlistPickerTrack = rowTrack },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PlaylistAdd,
+                                                contentDescription = "加入歌单",
+                                                tint = Color(0xBBF5C463),
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 } else {
                     statusMsg?.let { msg ->
@@ -3785,26 +4127,37 @@ fun MusicHubScreen(
                             }
                         }
                         if (hasMore && selectedCategoryId.isNotBlank()) {
-                            item {
+                            item(key = "auto_load_more_${selectedCategoryId}_${currentPage}") {
+                                LaunchedEffect(selectedCategoryId, currentPage, hasMore, loadingMore) {
+                                    if (hasMore && !loadingMore) {
+                                        loadCategory(selectedCategoryId, currentPage + 1, true)
+                                    }
+                                }
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 8.dp),
+                                        .padding(vertical = 10.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = Color(0x24F3B848),
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier.clickable(enabled = !loadingMore) {
                                             loadCategory(selectedCategoryId, currentPage + 1, true)
                                         }
                                     ) {
+                                        if (loadingMore) {
+                                            CircularProgressIndicator(
+                                                color = Color(0xFFF3B848),
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
                                         Text(
-                                            text = if (loadingMore) "正在加载更多..." else "加载更多",
-                                            color = Color(0xFFF5C463),
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                                            text = if (loadingMore) "正在自动加载下一页..." else "滑到底部自动加载更多",
+                                            color = Color(0xCCF5C463),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium
                                         )
                                     }
                                 }

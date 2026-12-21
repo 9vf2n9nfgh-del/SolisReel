@@ -7306,7 +7306,10 @@ function _setMusicHubTab(tabName) {
   });
   $('music-pane-discover-controls')?.classList.toggle('hidden', tab !== 'discover');
   $('music-pane-search-controls')?.classList.toggle('hidden', tab !== 'search');
+  $('music-hub-split')?.classList.toggle('hidden', tab !== 'discover' && tab !== 'search');
   $('music-hub-grid')?.classList.toggle('hidden', tab !== 'discover' && tab !== 'search');
+  if (tab !== 'discover') $('music-hub-board-rail')?.classList.add('hidden');
+  else if ((_musicHubState.boards || []).length > 0) $('music-hub-board-rail')?.classList.remove('hidden');
   $('music-hub-footer')?.classList.toggle('hidden', tab !== 'discover');
   $('music-pane-favorites')?.classList.toggle('hidden', tab !== 'favorites');
   $('music-pane-sources')?.classList.toggle('hidden', tab !== 'sources');
@@ -7611,6 +7614,51 @@ function _renderMusicHubBreadcrumb(levels) {
   });
 }
 
+function _renderMusicBoardRail(boards, contextLabel = '', keepCurrentDetail = false) {
+  const rail = $('music-hub-board-rail');
+  const grid = $('music-hub-grid');
+  if (!rail || !grid) return;
+  if (!Array.isArray(boards) || boards.length === 0) {
+    rail.classList.add('hidden');
+    rail.innerHTML = '';
+    grid.innerHTML = '<div class="empty-state">该线路暂无榜单，可切换上方平台线路或前往「搜歌」</div>';
+    return;
+  }
+  const prevScrollTop = rail.scrollTop;
+  rail.classList.remove('hidden');
+  rail.innerHTML = '';
+  const activeBoard = boards.find((b) => b.vod_id === _musicHubState.selectedBoardId) || boards[0];
+  _musicHubState.selectedBoardId = activeBoard.vod_id;
+
+  boards.forEach((b) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'music-board-rail-item' + (b.vod_id === _musicHubState.selectedBoardId ? ' active' : '');
+    btn.textContent = b.vod_name || '未命名榜单';
+    btn.onclick = () => {
+      _musicHubState.selectedBoardId = b.vod_id;
+      rail.querySelectorAll('.music-board-rail-item').forEach((el) => el.classList.remove('active'));
+      btn.classList.add('active');
+      openMusicHubDetailLevel(b, contextLabel);
+    };
+    rail.appendChild(btn);
+  });
+
+  rail.onscroll = () => {
+    if (!_musicHubState.hasMoreBoards || _musicHubState.loadingMoreBoards) return;
+    if (rail.scrollTop + rail.clientHeight >= rail.scrollHeight - 80) {
+      _musicHubState.loadingMoreBoards = true;
+      const src = (_musicHubState.sources || []).find((x) => x.id === _musicHubState.selectedSourceId);
+      loadMusicHubCategory(_musicHubState.selectedSourceId, src?.name || _musicHubState.selectedSourceId, _musicHubState.categoryId, (_musicHubState.page || 1) + 1, true);
+    }
+  };
+  if (keepCurrentDetail) {
+    rail.scrollTop = prevScrollTop;
+  } else {
+    openMusicHubDetailLevel(activeBoard, contextLabel);
+  }
+}
+
 function _renderMusicTreeItems(items, emptyText, append = false, contextLabel = '') {
   const container = $('music-hub-grid');
   if (!container) return;
@@ -7810,9 +7858,19 @@ async function loadMusicHubCategory(sourceId, sourceName, typeId, page = 1, appe
       source_id: it.source_id || sourceId,
       source_name: it.source_name || sourceName,
     }));
-    _renderMusicTreeItems(items, '该线路暂无更多榜单', append, catLabel);
+    if (append) {
+      const existingIds = new Set((_musicHubState.boards || []).map((b) => b.vod_id));
+      const added = items.filter((b) => !existingIds.has(b.vod_id));
+      _musicHubState.boards = [...(_musicHubState.boards || []), ...added];
+      _renderMusicBoardRail(_musicHubState.boards, catLabel, true);
+    } else {
+      _musicHubState.boards = items;
+      _renderMusicBoardRail(items, catLabel, false);
+    }
     _musicHubState.page = page;
-    _setMusicHubMoreVisible(items.length >= 20, false);
+    _musicHubState.hasMoreBoards = typeId === 'singers:hot' && items.length >= 20;
+    _musicHubState.loadingMoreBoards = false;
+    _setMusicHubMoreVisible(false, false);
   } catch (err) {
     if (mySeq !== _musicHubState.seq) return;
     if (!append) grid.innerHTML = `<div class="empty-state">加载线路失败：${escapeHtml(String(err))}</div>`;
@@ -7864,7 +7922,8 @@ async function loadMusicHubFeed(sourceId, sourceName, restoreSavedLine = true, s
         return;
       }
     }
-    _renderMusicTreeItems(items, `「${sourceName}」暂无推荐榜单，请在上方切换平台线路或前往「搜歌」`, false, '综合推荐');
+    _musicHubState.boards = items;
+    _renderMusicBoardRail(items, '综合推荐');
     _setMusicHubMoreVisible(false);
   } catch (err) {
     if (mySeq !== _musicHubState.seq) return;

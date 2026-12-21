@@ -1553,29 +1553,36 @@ async function tryLoadLxMusicSpider(localPath, code) {
     };
   };
 
-  const fetchHotSingers = async () => {
-    if (singerCache.list.length > 0 && Date.now() - singerCache.at < 30 * 60 * 1000) {
-      return singerCache.list;
+  const fetchHotSingers = async (page = 1, pageSize = 36) => {
+    const p = Math.max(1, Number(page || 1));
+    const limit = Math.max(30, Number(pageSize || 36));
+    const offset = (p - 1) * limit;
+    const endpoints = offset < 100
+      ? [
+          `https://music.163.com/api/artist/top?offset=${offset}&limit=${limit}`,
+          `https://music.163.com/api/v1/artist/list?type=-1&area=-1&offset=${offset}&limit=${limit}`,
+        ]
+      : [
+          `https://music.163.com/api/v1/artist/list?type=-1&area=-1&offset=${offset}&limit=${limit}`,
+          `https://music.163.com/api/v1/artist/list?type=-1&area=7&offset=${Math.max(0, offset - 100)}&limit=${limit}`,
+        ];
+    for (const url of endpoints) {
+      try {
+        const resp = await fetch(url, {
+          headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://music.163.com/' },
+          signal: AbortSignal.timeout(10000),
+        });
+        const json = await resp.json();
+        const arr = (json?.artists || []).map((a) => ({
+          id: String(a.id || '').trim(),
+          name: String(a.name || '').trim(),
+          pic: String(a.img1v1Url || a.picUrl || '').replace(/^http:\/\//i, 'https://'),
+          remarks: a.musicSize ? `${a.musicSize}首单曲` : '热门歌手',
+        })).filter((a) => a.id && a.name);
+        if (arr.length > 0) return arr;
+      } catch (_) {}
     }
-    try {
-      const resp = await fetch('https://music.163.com/api/artist/top?offset=0&limit=60', {
-        headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://music.163.com/' },
-        signal: AbortSignal.timeout(10000),
-      });
-      const json = await resp.json();
-      const arr = (json?.artists || []).map((a) => ({
-        id: String(a.id || '').trim(),
-        name: String(a.name || '').trim(),
-        pic: String(a.img1v1Url || a.picUrl || '').replace(/^http:\/\//i, 'https://'),
-        remarks: a.musicSize ? `${a.musicSize}首单曲` : '热门歌手',
-      })).filter((a) => a.id && a.name);
-      if (arr.length > 0) {
-        singerCache.at = Date.now();
-        singerCache.list = arr;
-        return arr;
-      }
-    } catch (_) {}
-    return FALLBACK_HOT_SINGERS;
+    return p === 1 ? FALLBACK_HOT_SINGERS : [];
   };
 
   const fetchSingerTracks = async (artistId, artistName) => {
@@ -1754,14 +1761,13 @@ async function tryLoadLxMusicSpider(localPath, code) {
       const pageSize = 36;
       const rawTid = String(tid || 'plat:kg');
       if (rawTid === 'singers:hot') {
-        const singers = await fetchHotSingers();
-        const slice = singers.slice((page - 1) * pageSize, page * pageSize);
+        const singers = await fetchHotSingers(page, pageSize);
         return {
           page,
-          pagecount: Math.max(1, Math.ceil(singers.length / pageSize)),
+          pagecount: singers.length >= pageSize ? page + 1 : page,
           limit: pageSize,
-          total: singers.length,
-          list: slice.map((sg) => rememberSinger(sg)),
+          total: page * pageSize + (singers.length >= pageSize ? pageSize : 0),
+          list: singers.map((sg) => rememberSinger(sg)),
         };
       }
       const plat = rawTid.startsWith('plat:') ? rawTid.slice(5) : rawTid;
