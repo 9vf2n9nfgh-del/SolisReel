@@ -234,6 +234,10 @@ pub extern "system" fn Java_com_solisreel_android_core_SolisNative_nativeInit(
                     .filter(|d| !d.as_os_str().is_empty())
                 {
                     let _ = STORE_PARENT.set(parent.to_path_buf());
+                    let tmp_dir = parent.join("tmp");
+                    if std::fs::create_dir_all(&tmp_dir).is_ok() {
+                        std::env::set_var("TMPDIR", &tmp_dir);
+                    }
                 }
                 json!({ "ok": true }).to_string()
             }
