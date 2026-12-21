@@ -696,6 +696,7 @@ fun SolisMainApp(
     var musicImportName by remember { mutableStateOf("") }
     var musicImportUrl by remember { mutableStateOf("") }
     var importingMusicSub by remember { mutableStateOf(false) }
+    var homeRefreshTick by remember { mutableIntStateOf(0) }
     var musicRefreshTick by remember { mutableIntStateOf(0) }
     val musicLocalPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -738,7 +739,6 @@ fun SolisMainApp(
             }
         }
     }
-    var homeRefreshTick by remember { mutableIntStateOf(0) }
     var quickPendingLocal by remember { mutableStateOf<Pair<String, String>?>(null) }
     var quickExistingGroups by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(homeRefreshTick) { quickExistingGroups = loadVodSources().map { it.group }.distinct() }
