@@ -1,8 +1,20 @@
 package com.solisreel.android
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import com.solisreel.android.tv.TvMode
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -182,6 +194,56 @@ val displaySynopsis = remember(cleanSynopsis, detail.description, scrapedMeta) {
         cleanSynopsis
     }
 }
+    if (TvMode.isTv(context)) {
+        TvVodDetailFullScreen(
+            detail = detail,
+            playButtonText = playButtonText,
+            mergedMetaTags = mergedMetaTags,
+            displaySynopsis = displaySynopsis,
+            isFavorite = isFavorite,
+            onToggleFavorite = {
+                isFavorite = PlayerPrefs.toggleFavorite(
+                    context = context,
+                    item = FavoriteVod(
+                        sourceKey = detail.sourceKey,
+                        id = detail.id,
+                        title = detail.title,
+                        poster = detail.poster,
+                        remarks = detail.remarks,
+                        sourceName = detail.sourceName
+                    )
+                )
+            },
+            routes = routes,
+            safeRouteIndex = safeRouteIndex,
+            onSelectRoute = { idx ->
+                selectedRouteIndex = idx
+                selectedEpisodeIndex = 0
+                selectedPageIndex = 0
+            },
+            episodes = episodes,
+            safeEpisodeIndex = safeEpisodeIndex,
+            isLoadingRoutes = isLoadingRoutes,
+            onPlayMain = {
+                val r = currentRoute ?: return@TvVodDetailFullScreen
+                if (episodes.isNotEmpty()) {
+                    val targetIdx = safeEpisodeIndex.coerceIn(0, episodes.lastIndex)
+                    onPlayEpisode(r.name, episodes, targetIdx)
+                }
+            },
+            onPlayEpIndex = { idx ->
+                val r = currentRoute ?: return@TvVodDetailFullScreen
+                if (idx in episodes.indices) {
+                    selectedEpisodeIndex = idx
+                    onPlayEpisode(r.name, episodes, idx)
+                }
+            },
+            onQuickSearch = onQuickSearch,
+            onBack = onBack
+        )
+        return
+    }
+
 val displayCast: List<CastAvatar> = remember(scrapedMeta, castMembers) {
     val scraped = scrapedMeta?.cast?.filter { it.name.isNotBlank() }.orEmpty()
     if (scraped.isNotEmpty()) {
@@ -810,3 +872,336 @@ private fun formatPlaybackTime(positionMs: Long): String {
     val ss = seconds.toString().padStart(2, '0')
     return if (hours > 0L) "$hours:$mm:$ss" else "$mm:$ss"
 }
+
+@Composable
+private fun TvVodDetailFullScreen(
+    detail: VodDetail,
+    playButtonText: String,
+    mergedMetaTags: List<String>,
+    displaySynopsis: String,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    routes: List<VodRoute>,
+    safeRouteIndex: Int,
+    onSelectRoute: (Int) -> Unit,
+    episodes: List<VodEpisode>,
+    safeEpisodeIndex: Int,
+    isLoadingRoutes: Boolean,
+    onPlayMain: () -> Unit,
+    onPlayEpIndex: (Int) -> Unit,
+    onQuickSearch: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val playFocusRequester = remember { FocusRequester() }
+    val pageSize = 60
+    val totalPages = ((episodes.size + pageSize - 1) / pageSize).coerceAtLeast(1)
+    var epPage by remember(detail.id, safeRouteIndex) {
+        mutableIntStateOf(if (safeEpisodeIndex >= 0) safeEpisodeIndex / pageSize else 0)
+    }
+    val safePage = epPage.coerceIn(0, totalPages - 1)
+    val pageStart = safePage * pageSize
+    val pageEpisodes = remember(episodes, safePage) {
+        if (episodes.isEmpty()) emptyList()
+        else episodes.subList(pageStart, (pageStart + pageSize).coerceAtMost(episodes.size))
+    }
+
+    LaunchedEffect(detail.id, detail.sourceKey) {
+        kotlinx.coroutines.delay(140L)
+        runCatching { playFocusRequester.requestFocus() }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF09121B))
+            .padding(horizontal = 24.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // 顶部宽屏信息区：左海报 + 右片名/标签/简介/4个遥控器大操作按钮
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(206.dp),
+            horizontalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF132433),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                modifier = Modifier
+                    .width(146.dp)
+                    .fillMaxHeight()
+            ) {
+                if (detail.poster.isNotBlank()) {
+                    val req = remember(detail.poster) { buildPosterRequest(context, detail.poster) }
+                    AsyncImage(
+                        model = req,
+                        contentDescription = detail.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = detail.title,
+                        color = Color.White,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (mergedMetaTags.isNotEmpty()) {
+                        Text(
+                            text = mergedMetaTags.joinToString("  ·  "),
+                            color = Color(0xFF6EE7B7),
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (displaySynopsis.isNotBlank()) {
+                        Text(
+                            text = displaySynopsis,
+                            color = Color(0xFFB4C9D8),
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // 遥控器大操作按钮行（初始焦点落在 立即播放）
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TvDetailActionButton(
+                        label = if (isLoadingRoutes && routes.isEmpty()) "正在加载线路..." else playButtonText,
+                        primary = true,
+                        modifier = Modifier
+                            .height(44.dp)
+                            .focusRequester(playFocusRequester),
+                        onClick = onPlayMain
+                    )
+                    TvDetailActionButton(
+                        label = if (isFavorite) "★ 已收藏" else "☆ 收藏",
+                        modifier = Modifier.height(44.dp),
+                        onClick = onToggleFavorite
+                    )
+                    TvDetailActionButton(
+                        label = "🔍 同名换源",
+                        modifier = Modifier.height(44.dp),
+                        onClick = { onQuickSearch(detail.title) }
+                    )
+                    TvDetailActionButton(
+                        label = "← 返回",
+                        modifier = Modifier.height(44.dp),
+                        onClick = onBack
+                    )
+                }
+            }
+        }
+
+        // 中间：线路切换横排
+        if (isLoadingRoutes && routes.isEmpty()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color(0xFF34D399))
+                Text("正在解析播放线路与剧集...", color = Color(0xFFB4C9D8), fontSize = 14.sp)
+            }
+        } else if (routes.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("线路", color = Color(0xFF8CA6B8), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    routes.forEachIndexed { idx, r ->
+                        TvDetailChipButton(
+                            label = "${r.name} (${r.episodes.size})",
+                            selected = idx == safeRouteIndex,
+                            onClick = { onSelectRoute(idx) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 超过 60 集时的分页快速跳转条
+        if (totalPages > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                for (p in 0 until totalPages) {
+                    val s = p * pageSize + 1
+                    val e = ((p + 1) * pageSize).coerceAtMost(episodes.size)
+                    TvDetailChipButton(
+                        label = "$s - $e",
+                        selected = p == safePage,
+                        onClick = { epPage = p }
+                    )
+                }
+            }
+        }
+
+        // 下方：6 列大选集网格（非 Lazy 滚动布局，遥控器上下左右直选不丢焦点、确定秒播）
+        if (pageEpisodes.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val epRows = remember(pageEpisodes) { pageEpisodes.chunked(6) }
+                epRows.forEachIndexed { rIdx, rowEps ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        rowEps.forEachIndexed { cIdx, ep ->
+                            val absIdx = pageStart + rIdx * 6 + cIdx
+                            TvDetailChipButton(
+                                label = ep.name.ifBlank { "第${absIdx + 1}集" },
+                                selected = absIdx == safeEpisodeIndex,
+                                modifier = Modifier.weight(1f).height(42.dp),
+                                onClick = { onPlayEpIndex(absIdx) }
+                            )
+                        }
+                        repeat((6 - rowEps.size).coerceAtLeast(0)) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        } else if (!isLoadingRoutes) {
+            Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Text("当前线路暂无剧集，可按「同名换源」尝试其他源", color = Color(0xFF8CA6B8), fontSize = 14.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvDetailActionButton(
+    label: String,
+    primary: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    val bounceScale by animateFloatAsState(
+        targetValue = if (focused) 1.07f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "tv_detail_bounce"
+    )
+    val bg = when {
+        focused -> Color(0xFF00E5B0)
+        primary -> Color(0xFF10B981)
+        else -> Color(0xFF152635)
+    }
+    val border = when {
+        focused -> BorderStroke(3.dp, Color.White)
+        primary -> BorderStroke(1.dp, Color(0xFF6EE7B7))
+        else -> BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+    }
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = bg,
+        border = border,
+        modifier = modifier
+            .scale(bounceScale)
+            .clip(RoundedCornerShape(10.dp))
+            .onFocusChanged { focused = it.isFocused || it.hasFocus }
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 18.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = if (focused || primary) Color(0xFF042219) else Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvDetailChipButton(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier.height(38.dp),
+    onClick: () -> Unit
+) {
+    var focused by remember { mutableStateOf(false) }
+    val bounceScale by animateFloatAsState(
+        targetValue = if (focused) 1.07f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "tv_detail_bounce"
+    )
+    val bg = when {
+        focused -> Color(0xFF00E5B0)
+        selected -> Color(0xFF10B981).copy(alpha = 0.28f)
+        else -> Color(0xFF132433)
+    }
+    val border = when {
+        focused -> BorderStroke(3.dp, Color.White)
+        selected -> BorderStroke(1.5.dp, Color(0xFF34D399))
+        else -> BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+    }
+    Surface(
+        shape = RoundedCornerShape(9.dp),
+        color = bg,
+        border = border,
+        modifier = modifier
+            .scale(bounceScale)
+            .clip(RoundedCornerShape(9.dp))
+            .onFocusChanged { focused = it.isFocused || it.hasFocus }
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = if (focused) Color(0xFF042219) else Color.White,
+                fontSize = 13.sp,
+                fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+

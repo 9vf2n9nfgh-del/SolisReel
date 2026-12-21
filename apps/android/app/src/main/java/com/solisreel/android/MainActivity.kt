@@ -773,6 +773,24 @@ quickPendingLocal = Pair(displayName, resolvedPath)
         }
     }
 
+    var tvLastBackPressMs by remember { mutableStateOf(0L) }
+    val tvHasFullOverlay = activeDetail != null || activePlayer != null || showMusicHub || showMusicPlayer || showQuickSubDialog
+    BackHandler(enabled = TvMode.isTv(context) && !tvHasFullOverlay) {
+        when {
+            showHomeSearchOverlay -> showHomeSearchOverlay = false
+            selectedTab != 0 -> selectedTab = 0
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - tvLastBackPressMs <= 2000L) {
+                    (context as? android.app.Activity)?.finish()
+                } else {
+                    tvLastBackPressMs = now
+                    Toast.makeText(context, "再按一次返回键退出 SolisReel", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         SolisAmbientBackdrop(theme = activeTheme, customBgPath = customBgPath, bgAlpha = bgScrimAlpha, modifier = Modifier.fillMaxSize())
         StartupUpdateChecker()
@@ -1173,7 +1191,16 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                             onOpenDetail = { detail -> activeDetail = detail }, onDetailLoadingChange = { activeDetailLoadingRoutes = it }
                         )
                     }
-                    1 -> SearchScreen(
+                    1 -> if (TvMode.isTv(context)) {
+                        com.solisreel.android.tv.TvSearchScreen(
+                            initialQuery = pendingSearchQuery,
+                            onConsumeInitialQuery = { pendingSearchQuery = null },
+                            onOpenDetail = { detail -> activeDetail = detail },
+                            onDetailLoadingChange = { activeDetailLoadingRoutes = it },
+                            onBack = { selectedTab = 0 }
+                        )
+                    } else {
+                        SearchScreen(
                             posterColumns = posterColumns,
                             initialQuery = pendingSearchQuery,
                             onConsumeInitialQuery = { pendingSearchQuery = null },
@@ -1181,6 +1208,7 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                     isPlayerActive = (activePlayer != null),
                             onOpenDetail = { detail -> activeDetail = detail }
                         )
+                    }
                     2 -> LiveScreen(
                         onPlayChannel = { channel, backupChannels, globalLiveUa ->
                             val initialHeaders = when {
@@ -1833,6 +1861,78 @@ modifier = Modifier.fillMaxWidth(),
 horizontalArrangement = Arrangement.spacedBy(8.dp),
 verticalAlignment = Alignment.CenterVertically
 ) {
+val isTvHomeSearch = remember { TvMode.isTv(context) }
+if (isTvHomeSearch) {
+    var srcBtnFocused by remember { mutableStateOf(false) }
+    val srcBtnScale by animateFloatAsState(
+        targetValue = if (srcBtnFocused) 1.04f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "tv_home_src_bounce"
+    )
+    Surface(
+        modifier = Modifier
+            .weight(1f)
+            .height(46.dp)
+            .scale(srcBtnScale)
+            .clip(RoundedCornerShape(50))
+            .onFocusChanged { srcBtnFocused = it.isFocused || it.hasFocus }
+            .clickable { showSourcePicker = true },
+        shape = RoundedCornerShape(50),
+        border = if (srcBtnFocused) BorderStroke(3.dp, Color.White) else BorderStroke(1.2.dp, MaterialTheme.colorScheme.outline),
+        color = if (srcBtnFocused) Color(0xFF00E5B0) else Color(0xFF132433).copy(alpha = 0.78f)
+    ) {
+        Box(modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text = "${currentSource.name.takeIf { it.isNotBlank() } ?: "线路"} ▼",
+                color = if (srcBtnFocused) Color(0xFF042219) else Color.White,
+                fontWeight = if (srcBtnFocused) FontWeight.Bold else FontWeight.SemiBold,
+                softWrap = false,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+    var searchBtnFocused by remember { mutableStateOf(false) }
+    val searchBtnScale by animateFloatAsState(
+        targetValue = if (searchBtnFocused) 1.04f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "tv_home_search_bounce"
+    )
+    Surface(
+        modifier = Modifier
+            .weight(1f)
+            .height(46.dp)
+            .scale(searchBtnScale)
+            .clip(RoundedCornerShape(50))
+            .onFocusChanged { searchBtnFocused = it.isFocused || it.hasFocus }
+            .clickable { onNavigateToSearch("") },
+        shape = RoundedCornerShape(50),
+        border = if (searchBtnFocused) BorderStroke(3.dp, Color.White) else BorderStroke(1.2.dp, MaterialTheme.colorScheme.outline),
+        color = if (searchBtnFocused) Color(0xFF00E5B0) else Color(0xFF132433).copy(alpha = 0.72f)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                Icons.Filled.Search,
+                contentDescription = "遥控搜索",
+                tint = if (searchBtnFocused) Color(0xFF042219) else Color(0xFF6EE7B7),
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = "按确定进入 26 字母遥控搜索...",
+                color = if (searchBtnFocused) Color(0xFF042219) else Color(0xFFB4C9D8),
+                fontWeight = if (searchBtnFocused) FontWeight.Bold else FontWeight.Normal,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+} else {
 OutlinedButton(
 onClick = { showSourcePicker = true },
 modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
@@ -1898,6 +1998,7 @@ onClick = { performInlineSearch(inlineQuery) },
 modifier = Modifier.size(36.dp)
 ) {
 Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.size(20.dp))
+}
 }
 }
 }
@@ -2008,7 +2109,8 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
 
                                 Spacer(modifier = Modifier.height(8.dp))
 
-                                // 2. 即时搜索框（同时过滤订阅分组与线路名称）
+                                // 2. 即时搜索框（TV 遥控模式隐藏，避免遥控焦点陷入输入框弹出系统键盘卡死）
+                                if (!TvMode.isTv(context)) {
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
@@ -2059,6 +2161,7 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
                                             }
                                         }
                                     }
+                                }
                                 }
 
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -2532,8 +2635,74 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
                     }
                 }
             }
+            val isTvPosterWall = remember { TvMode.isTv(context) }
+            var tvGridHasFocus by remember { mutableStateOf(false) }
+            var tvSelectedIdx by remember(selectedSourceKey, selectedTypeId) { mutableIntStateOf(0) }
+            LaunchedEffect(tvSelectedIdx, tvGridHasFocus, vodItems.size) {
+                if (isTvPosterWall && tvGridHasFocus && vodItems.isNotEmpty()) {
+                    val safeIdx = tvSelectedIdx.coerceIn(0, vodItems.lastIndex)
+                    if (safeIdx != tvSelectedIdx) tvSelectedIdx = safeIdx
+                    runCatching { gridState.animateScrollToItem(safeIdx) }
+                }
+            }
+            val tvGridModifier = if (isTvPosterWall) {
+                Modifier
+                    .fillMaxSize()
+                    .onFocusChanged { st ->
+                        val f = st.isFocused || st.hasFocus
+                        tvGridHasFocus = f
+                        if (f && vodItems.isNotEmpty() && tvSelectedIdx !in vodItems.indices) {
+                            tvSelectedIdx = 0
+                        }
+                    }
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown || !tvGridHasFocus || vodItems.isEmpty()) return@onPreviewKeyEvent false
+                        val cur = tvSelectedIdx.coerceIn(0, vodItems.lastIndex)
+                        val row = cur / posterColumns
+                        val col = cur % posterColumns
+                        when (ev.key) {
+                            Key.DirectionRight -> {
+                                if (cur + 1 < vodItems.size && col + 1 < posterColumns) {
+                                    tvSelectedIdx = cur + 1
+                                }
+                                true
+                            }
+                            Key.DirectionLeft -> {
+                                if (col > 0) {
+                                    tvSelectedIdx = cur - 1
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            Key.DirectionDown -> {
+                                val next = (cur + posterColumns).coerceAtMost(vodItems.lastIndex)
+                                if (next != cur) tvSelectedIdx = next
+                                true
+                            }
+                            Key.DirectionUp -> {
+                                if (row > 0) {
+                                    tvSelectedIdx = cur - posterColumns
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                                openVodFast(vodItems[cur])
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                    .focusable()
+            } else {
+                Modifier.fillMaxSize()
+            }
+            Box(modifier = tvGridModifier) {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(posterColumns),
+                contentPadding = PaddingValues(if (isTvPosterWall) 6.dp else 0.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize(),
@@ -2775,11 +2944,27 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
                         }
                     }
                 }
-                itemsIndexed(vodItems, key = { idx, item -> "${item.sourceKey}_${item.id}_$idx" }, contentType = { _, _ -> "vod_card" }) { _, item ->
+                itemsIndexed(vodItems, key = { idx, item -> "${item.sourceKey}_${item.id}_$idx" }, contentType = { _, _ -> "vod_card" }) { idx, item ->
+                    val cardFocused = isTvPosterWall && tvGridHasFocus && idx == tvSelectedIdx
+                    val cardBounceScale by animateFloatAsState(
+                        targetValue = if (cardFocused) 1.06f else 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        label = "tv_card_bounce"
+                    )
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
+                            .scale(cardBounceScale)
+                            .then(
+                                if (isTvPosterWall) {
+                                    Modifier.pointerInput(item.id) {
+                                        detectTapGestures(onTap = { openVodFast(item) })
+                                    }
+                                } else {
+                                    Modifier.clickable {
                                         if (item.vodTag.equals("folder", ignoreCase = true)) {
                                             val sid = item.sourceKey.ifBlank { selectedSourceKey }
                                             val sname = sources.firstOrNull { it.key == sid }?.name ?: sid
@@ -2944,11 +3129,13 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
                                         loading = false; onDetailLoadingChange?.invoke(false)
                                     }
                                 }
-                            },
+                            }
+                            }
+                            ),
 shape = RoundedCornerShape(16.dp),
-border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+border = if (cardFocused) BorderStroke(4.dp, Color.White) else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+colors = CardDefaults.cardColors(containerColor = if (cardFocused) Color(0xFF00E5B0) else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)),
+                        elevation = CardDefaults.cardElevation(defaultElevation = if (cardFocused) 12.dp else 2.dp)
                     ) {
                         Column {
                             val posterReq = remember(item.poster) { buildPosterRequest(context, item.poster) }
@@ -2994,7 +3181,8 @@ Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
         text = item.title,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        fontWeight = FontWeight.Bold
+        fontWeight = FontWeight.Bold,
+        color = if (cardFocused) Color(0xFF042219) else MaterialTheme.colorScheme.onSurface
     )
 }
                         }
@@ -3008,6 +3196,7 @@ Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
                         }
                     }
    }
+            }
         }
     }
 
@@ -7574,24 +7763,113 @@ return targetFile.absolutePath
 }
 
 @Composable
+private fun TvPlayerIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    enabled: Boolean = true,
+    tint: Color = Color.White,
+    buttonSize: androidx.compose.ui.unit.Dp = 42.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 24.dp,
+    bgAlpha: Float = 0.25f,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    var focusedMod by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val focusedInt by interactionSource.collectIsFocusedAsState()
+    val focused = enabled && (focusedMod || focusedInt)
+    val bounceScale by animateFloatAsState(
+        targetValue = if (focused) 1.14f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "tv_player_btn_bounce"
+    )
+    Surface(
+        shape = CircleShape,
+        color = when {
+            focused -> Color(0xFF00E5B0)
+            else -> Color.Black.copy(alpha = bgAlpha)
+        },
+        border = if (focused) BorderStroke(3.dp, Color.White) else null,
+        modifier = modifier
+            .size(buttonSize)
+            .scale(bounceScale)
+            .clip(CircleShape)
+            .onFocusChanged { focusedMod = it.isFocused || it.hasFocus }
+            .clickable(enabled = enabled, interactionSource = interactionSource, indication = null, onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = when {
+                    focused -> Color(0xFF042219)
+                    !enabled -> tint.copy(alpha = 0.35f)
+                    else -> tint
+                },
+                modifier = Modifier.size(iconSize)
+            )
+        }
+    }
+}
+
+@Composable
 private fun BottomBarIcon(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     active: Boolean = false,
+    modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
-    val tint = if (active) Color(0xFFF6C453) else Color.White
-    Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+    var focusedMod by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val focusedInt by interactionSource.collectIsFocusedAsState()
+    val focused = focusedMod || focusedInt
+    val tint = when {
+        focused -> Color(0xFF042219)
+        active -> Color(0xFFF6C453)
+        else -> Color.White
+    }
+    val barBounceScale by animateFloatAsState(
+        targetValue = if (focused) 1.10f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "tv_bottom_bar_bounce"
+    )
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (focused) Color(0xFF00E5B0) else Color.Transparent,
+        border = if (focused) BorderStroke(3.dp, Color.White) else null,
+        modifier = modifier
+            .scale(barBounceScale)
+            .clip(RoundedCornerShape(10.dp))
+            .onFocusChanged { focusedMod = it.isFocused || it.hasFocus }
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
     ) {
-        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
-        Text(label, color = tint, fontSize = 11.sp, maxLines = 1)
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+            Text(
+                label,
+                color = tint,
+                fontSize = 11.sp,
+                fontWeight = if (focused) FontWeight.Bold else FontWeight.Normal,
+                maxLines = 1
+            )
+        }
     }
 }
 

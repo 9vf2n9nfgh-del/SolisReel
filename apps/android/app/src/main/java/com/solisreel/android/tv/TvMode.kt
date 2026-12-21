@@ -4,7 +4,9 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -212,14 +214,22 @@ fun TvSideRail(
             navItems.forEach { item ->
                 val selected = currentRoute == item.route
                 var focused by remember { mutableStateOf(false) }
+                val focusScale by animateFloatAsState(
+                    targetValue = if (focused) 1.06f else 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    ),
+                    label = "rail_item_bounce"
+                )
                 val bg = when {
-                    focused -> Color(0xFF10B981).copy(alpha = 0.28f)
-                    selected -> Color(0xFF10B981).copy(alpha = 0.16f)
+                    focused -> Color(0xFF00E5B0)
+                    selected -> Color(0xFF10B981).copy(alpha = 0.22f)
                     else -> Color.Transparent
                 }
                 val borderStroke = when {
-                    focused -> BorderStroke(2.dp, Color(0xFF34D399))
-                    selected -> BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f))
+                    focused -> BorderStroke(3.dp, Color.White)
+                    selected -> BorderStroke(1.2.dp, Color(0xFF34D399).copy(alpha = 0.55f))
                     else -> null
                 }
                 Surface(
@@ -228,18 +238,10 @@ fun TvSideRail(
                     border = borderStroke,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (isCarMode) 40.dp else 40.dp)
+                        .height(42.dp)
+                        .scale(focusScale)
                         .clip(RoundedCornerShape(12.dp))
-                        .onFocusChanged { focused = it.isFocused }
-                        .onKeyEvent { ev ->
-                            if (ev.type == KeyEventType.KeyUp &&
-                                (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                            ) {
-                                onSelectRoute(item.route)
-                                true
-                            } else false
-                        }
-                        .focusable()
+                        .onFocusChanged { focused = it.isFocused || it.hasFocus }
                         .clickable { onSelectRoute(item.route) }
                 ) {
                     Row(
@@ -250,14 +252,22 @@ fun TvSideRail(
                         Icon(
                             imageVector = item.icon,
                             contentDescription = item.label,
-                            tint = if (selected || focused) Color(0xFF6EE7B7) else Color(0xFFB4C9D8),
+                            tint = when {
+                                focused -> Color(0xFF042219)
+                                selected -> Color(0xFF6EE7B7)
+                                else -> Color(0xFFB4C9D8)
+                            },
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
                             text = item.label,
-                            color = if (selected || focused) Color.White else Color(0xFFC9DAE6),
+                            color = when {
+                                focused -> Color(0xFF042219)
+                                selected -> Color.White
+                                else -> Color(0xFFC9DAE6)
+                            },
                             fontSize = 14.sp,
-                            fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal
+                            fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Normal
                         )
                     }
                 }
@@ -266,24 +276,24 @@ fun TvSideRail(
 
         Spacer(Modifier.height(6.dp))
         var qrFocused by remember { mutableStateOf(false) }
+        val qrScale by animateFloatAsState(
+            targetValue = if (qrFocused) 1.06f else 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "rail_qr_bounce"
+        )
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = if (qrFocused) Color(0xFF10B981).copy(alpha = 0.28f) else Color.White.copy(alpha = 0.06f),
-            border = if (qrFocused) BorderStroke(2.dp, Color(0xFF34D399)) else BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+            color = if (qrFocused) Color(0xFF00E5B0) else Color.White.copy(alpha = 0.06f),
+            border = if (qrFocused) BorderStroke(3.dp, Color.White) else BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(36.dp)
+                .height(38.dp)
+                .scale(qrScale)
                 .clip(RoundedCornerShape(12.dp))
-                .onFocusChanged { qrFocused = it.isFocused }
-                .onKeyEvent { ev ->
-                    if (ev.type == KeyEventType.KeyUp &&
-                        (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
-                    ) {
-                        onOpenQrPush()
-                        true
-                    } else false
-                }
-                .focusable()
+                .onFocusChanged { qrFocused = it.isFocused || it.hasFocus }
                 .clickable(onClick = onOpenQrPush)
         ) {
             Row(
@@ -294,15 +304,15 @@ fun TvSideRail(
                 Icon(
                     imageVector = Icons.Default.QrCode2,
                     contentDescription = "扫码推源",
-                    tint = Color(0xFF6EE7B7),
+                    tint = if (qrFocused) Color(0xFF042219) else Color(0xFF6EE7B7),
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = "扫码推源",
-                    color = Color(0xFFE6F4FA),
+                    color = if (qrFocused) Color(0xFF042219) else Color(0xFFE6F4FA),
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = if (qrFocused) FontWeight.Bold else FontWeight.Medium
                 )
             }
         }
