@@ -1669,7 +1669,8 @@ private fun parseMusicListFromAny(raw: Any?, sourceId: String): List<MusicTrackC
 fun MusicHubScreen(
     onBack: () -> Unit,
     onOpenImport: () -> Unit,
-    onStartMusicSession: (PlayerSession) -> Unit
+    onStartMusicSession: (PlayerSession) -> Unit,
+    refreshKey: Int = 0
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1729,7 +1730,7 @@ fun MusicHubScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(refreshKey) {
         loading = true
         val loaded = withContext(Dispatchers.IO) {
             runCatching {
@@ -1745,10 +1746,12 @@ fun MusicHubScreen(
                 val list = ArrayList<MusicSourceItem>()
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
+                    if (!o.optBoolean("enabled", true)) continue
                     val id = o.optString("id").ifBlank { o.optString("key") }
                     val name = o.optString("name")
                     val group = o.optString("group_name").ifBlank { o.optString("groupName") }
-                    if (id.isNotBlank() && isLikelyMusicSourceName(name, group)) {
+                    val type = o.optString("source_type").ifBlank { o.optString("type") }
+                    if (id.isNotBlank() && isAudioMusicSource(name, group, id, type)) {
                         list.add(MusicSourceItem(id, name.ifBlank { id }, group))
                     }
                 }
