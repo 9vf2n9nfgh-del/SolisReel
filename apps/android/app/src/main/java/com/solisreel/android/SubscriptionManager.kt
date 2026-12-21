@@ -342,16 +342,14 @@ fun isAudioMusicSource(
 ): Boolean {
     val t = type.trim().lowercase()
     val k = key.trim().lowercase()
-    if (t.contains("lx") || t.contains("music") || t.contains("audio") ||
-        k.startsWith("lx_") || k.contains("lx_music") || k.contains("music_")
+    val g = groupName.trim().lowercase()
+    // 严格隔离：只识别真正通过音乐入口导入的独立音源，或底层明确标记为 LX/audio/music 的源
+    // 绝不把影视订阅里附带的「听书」「KTV | 音乐」「易听 | 音乐」等蜘蛛源混入音乐播放器
+    if (t.contains("lx") || t == "music" || t == "audio" ||
+        k.startsWith("lx_") || k.contains("lx_music") || k.contains("solis_lx")
     ) return true
-    val combined = "$name $groupName".lowercase()
-    val keywords = listOf(
-        "音乐", "洛雪", "lx音乐", "lx ", "lx-", "music",
-        "听书", "畅听", "酷我", "酷狗", "网易云", "qq音乐",
-        "咪咕", "汽水", "播客", "gd音乐", "音频", "音源", "歌单", "k歌"
-    )
-    return keywords.any { combined.contains(it) }
+    if (g == "音乐音源" || g.startsWith("音乐·") || g.startsWith("music·") || g.contains("洛雪")) return true
+    return false
 }
 
 private data class ManagedSourceItem(
