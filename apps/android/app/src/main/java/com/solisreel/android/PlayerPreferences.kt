@@ -444,5 +444,37 @@ out.add(ExternalDownloaderApp(id.ifEmpty { "dl_$i" }, name.ifEmpty { pkg }, pkg,
         }
         prefs(ctx).edit().putString(KEY_EXTERNAL_DOWNLOADERS, arr.toString()).apply()
     }
-    
+
+    private const val KEY_IMMERSIVE_HOME = "immersive_home_enabled"
+    private const val KEY_LONG_PRESS_SPEED = "long_press_speed"
+    private const val KEY_SEEK_STEP_SEC = "seek_step_sec"
+    private const val KEY_AUTO_PIP = "auto_pip_enabled"
+
+    fun isImmersiveHomeEnabled(ctx: Context): Boolean =
+        prefs(ctx).getBoolean(KEY_IMMERSIVE_HOME, true)
+
+    fun setImmersiveHomeEnabled(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_IMMERSIVE_HOME, enabled).apply()
     }
+
+    fun getLongPressSpeed(ctx: Context): Float =
+        prefs(ctx).getFloat(KEY_LONG_PRESS_SPEED, 2.0f).coerceIn(1.25f, 3.0f)
+
+    fun setLongPressSpeed(ctx: Context, speed: Float) {
+        prefs(ctx).edit().putFloat(KEY_LONG_PRESS_SPEED, speed.coerceIn(1.25f, 3.0f)).apply()
+    }
+
+    fun getSeekStepSec(ctx: Context): Int =
+        prefs(ctx).getInt(KEY_SEEK_STEP_SEC, 30).coerceIn(5, 120)
+
+    fun setSeekStepSec(ctx: Context, sec: Int) {
+        prefs(ctx).edit().putInt(KEY_SEEK_STEP_SEC, sec.coerceIn(5, 120)).apply()
+    }
+
+    fun isAutoPipEnabled(ctx: Context): Boolean =
+        prefs(ctx).getBoolean(KEY_AUTO_PIP, false)
+
+    fun setAutoPipEnabled(ctx: Context, enabled: Boolean) {
+        prefs(ctx).edit().putBoolean(KEY_AUTO_PIP, enabled).apply()
+    }
+}
