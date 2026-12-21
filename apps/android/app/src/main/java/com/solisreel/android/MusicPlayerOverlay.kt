@@ -116,6 +116,8 @@ import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -1711,6 +1713,12 @@ fun MusicHubScreen(
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var categories by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var selectedCategoryId by remember { mutableStateOf("") }
+    var selectedLineId by remember { mutableStateOf("") }
+    var lineBoards by remember { mutableStateOf<List<MusicTrackCard>>(emptyList()) }
+    var lineBoardsLoading by remember { mutableStateOf(false) }
+    var showSourceMenu by remember { mutableStateOf(false) }
+    var showLineMenu by remember { mutableStateOf(false) }
+    var activeQuickTag by remember { mutableStateOf("") }
     var activeArtist by remember { mutableStateOf("") }
     var currentPage by remember { mutableStateOf(1) }
     var loadingMore by remember { mutableStateOf(false) }
@@ -1850,14 +1858,41 @@ fun MusicHubScreen(
             }.getOrDefault(emptyList<Pair<String, String>>() to emptyList())
         }
         categories = clsList
+        val lineCandidates = clsList.filter { it.first != "singers:hot" }
+        val defaultLine = lineCandidates.firstOrNull()?.first ?: clsList.firstOrNull()?.first.orEmpty()
+        selectedLineId = defaultLine
+        lineBoards = emptyList()
+        activeQuickTag = ""
         tracks = list
         loading = false
-        if (list.isEmpty() && clsList.isNotEmpty()) {
-            val firstCat = clsList.first().first
-            selectedCategoryId = firstCat
-            loadCategory(firstCat, 1, false)
-        } else if (list.isEmpty()) {
-            statusMsg = "可在上方搜索歌曲、歌手或点选歌手分类"
+        if (defaultLine.isBlank() && list.isEmpty()) {
+            statusMsg = "请在左上角选择音源或右上角导入音乐音源"
+        }
+    }
+
+    LaunchedEffect(selectedSourceId, selectedLineId) {
+        if (selectedSourceId.isBlank() || selectedLineId.isBlank()) return@LaunchedEffect
+        lineBoardsLoading = true
+        val boards = withContext(Dispatchers.IO) {
+            runCatching {
+                val res = SolisNative.call("cms_category", JSONObject().apply {
+                    put("sourceKey", selectedSourceId)
+                    put("source_id", selectedSourceId)
+                    put("typeId", selectedLineId)
+                    put("type_id", selectedLineId)
+                    put("t", selectedLineId)
+                    put("page", 1)
+                    put("pg", 1)
+                })
+                parseMusicListFromAny(res, selectedSourceId)
+            }.getOrDefault(emptyList())
+        }
+        lineBoards = boards
+        lineBoardsLoading = false
+        if (activeQuickTag.isBlank()) {
+            selectedCategoryId = ""
+            tracks = boards
+            statusMsg = if (boards.isEmpty()) "该线路暂无分类榜单" else null
         }
     }
 
@@ -3126,50 +3161,213 @@ fun MusicHubScreen(
                     }
                 }
             } else {
-                // 2-pane split layout matching SearchScreen: Left vertical music source sidebar + Right content pane
+                // 顶部双胶囊对齐行：左侧「音源 ▼」选择独立音乐源，右侧「线路 ▼」选择平台线路（酷狗/酷我/QQ/网易/咪咕...）
+                val currentSourceName = musicSources.firstOrNull { it.id == selectedSourceId }?.name ?: "选择音源"
+                val lineOptions = categories.filter { it.first != "singers:hot" }
+                val currentLineName = lineOptions.firstOrNull { it.first == selectedLineId }?.second
+                    ?: categories.firstOrNull { it.first == selectedLineId }?.second
+                    ?: "选择线路"
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0x20FFFFFF),
+                            border = BorderStroke(1.dp, Color(0x45F3B848)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(38.dp)
+                                .clickable { showSourceMenu = true }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = currentSourceName,
+                                    color = Color(0xFFF5C463),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "切换音源",
+                                    tint = Color(0xFFF5C463),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showSourceMenu,
+                            onDismissRequest = { showSourceMenu = false },
+                            modifier = Modifier.background(Color(0xFF1F1914))
+                        ) {
+                            musicSources.forEach { src ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = src.name,
+                                            color = if (src.id == selectedSourceId) Color(0xFFF5C463) else Color.White,
+                                            fontWeight = if (src.id == selectedSourceId) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = {
+                                        showSourceMenu = false
+                                        selectedSourceId = src.id
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.weight(1f)) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0x20FFFFFF),
+                            border = BorderStroke(1.dp, Color(0x45F3B848)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(38.dp)
+                                .clickable(enabled = lineOptions.isNotEmpty()) { showLineMenu = true }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = currentLineName,
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "切换线路",
+                                    tint = Color(0xCCF5C463),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showLineMenu,
+                            onDismissRequest = { showLineMenu = false },
+                            modifier = Modifier.background(Color(0xFF1F1914))
+                        ) {
+                            lineOptions.forEach { (lid, lname) ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = lname,
+                                            color = if (lid == selectedLineId) Color(0xFFF5C463) else Color.White,
+                                            fontWeight = if (lid == selectedLineId) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = {
+                                        showLineMenu = false
+                                        activeQuickTag = ""
+                                        selectedLineId = lid
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 下方双栏：左列竖排自动加载当前线路分类/榜单（如 TOP500），右列快捷胶囊 + 搜索框 + 内容列表
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
-                    // Left sidebar: Music sources / routes
+                    // 左列：当前音源线路自动加载的竖列分类列表（榜单 / TOP500 / 飙升榜...）
                     LazyColumn(
                         modifier = Modifier
-                            .width(86.dp)
+                            .width(92.dp)
                             .fillMaxHeight(),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
-                        contentPadding = PaddingValues(bottom = 84.dp)
+                        contentPadding = PaddingValues(bottom = 148.dp)
                     ) {
-                        items(musicSources) { src ->
-                            val active = src.id == selectedSourceId
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (active) Color(0x2EF3B848) else Color(0x10FFFFFF),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { selectedSourceId = src.id }
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(end = 6.dp, top = 10.dp, bottom = 10.dp)
+                        if (lineBoardsLoading) {
+                            item {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 24.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(3.dp)
-                                            .height(18.dp)
-                                            .clip(RoundedCornerShape(2.dp))
-                                            .background(if (active) Color(0xFFF3B848) else Color.Transparent)
+                                    CircularProgressIndicator(
+                                        color = Color(0xFFF3B848),
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(20.dp)
                                     )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = src.name,
-                                        color = if (active) Color(0xFFF5C463) else Color(0xCCFFFFFF),
-                                        fontSize = 12.sp,
-                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                }
+                            }
+                        } else if (lineBoards.isEmpty()) {
+                            item {
+                                Text(
+                                    text = "暂无分类",
+                                    color = Color(0x66FFFFFF),
+                                    fontSize = 11.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 16.dp)
+                                )
+                            }
+                        } else {
+                            items(lineBoards) { board ->
+                                val active = selectedCategoryId == board.id
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (active) Color(0x2EF3B848) else Color(0x10FFFFFF),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            activeQuickTag = ""
+                                            selectedCategoryId = board.id
+                                            openTrackDetail(board)
+                                        }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(end = 6.dp, top = 9.dp, bottom = 9.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(3.dp)
+                                                .height(18.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(if (active) Color(0xFFF3B848) else Color.Transparent)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = board.title,
+                                            color = if (active) Color(0xFFF5C463) else Color(0xCCFFFFFF),
+                                            fontSize = 11.sp,
+                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3184,71 +3382,100 @@ fun MusicHubScreen(
                     )
                     Spacer(Modifier.width(8.dp))
 
-                    // Right content pane: Categories + Artist presets + Search + Track list
+                    // 右列：5 个功能小胶囊 + 搜索框 + 内容列表
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
                     ) {
-
-                // Level 1b: Source categories (榜单 / 歌手 / 歌单...)
-                if (categories.isNotEmpty()) {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 6.dp)
-                    ) {
-                        items(categories) { (cid, cname) ->
-                            val active = cid == selectedCategoryId
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (active) Color(0x38F3B848) else Color(0x14FFFFFF),
-                                modifier = Modifier.clickable {
-                                    selectedCategoryId = cid
-                                    activeArtist = ""
-                                    loadCategory(cid, 1, false)
-                                }
-                            ) {
-                                Text(
-                                    text = cname,
-                                    color = if (active) Color(0xFFF5C463) else Color(0xCCFFFFFF),
-                                    fontSize = 12.sp,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Level 1c: Artist / Genre quick bar
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp)
-                ) {
-                    items(artistPresets) { artist ->
-                        val active = artist == activeArtist
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (active) Color(0x38F3B848) else Color(0x10FFFFFF),
-                            modifier = Modifier.clickable {
-                                activeArtist = artist
-                                searchQuery = artist
-                                doSearch(artist)
-                            }
+                        val quickTags = listOf("随机听歌", "每日推荐", "猜你喜欢", "新歌推荐", "歌手")
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
                         ) {
-                            Text(
-                                text = artist,
-                                color = if (active) Color(0xFFF5C463) else Color(0xAAFFFFFF),
-                                fontSize = 11.sp,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
+                            items(quickTags) { tag ->
+                                val active = activeQuickTag == tag
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (active) Color(0xFFF3B848) else Color(0x18FFFFFF),
+                                    modifier = Modifier.clickable {
+                                        activeQuickTag = tag
+                                        when (tag) {
+                                            "随机听歌" -> {
+                                                val pick = lineBoards.randomOrNull()
+                                                if (pick != null) {
+                                                    selectedCategoryId = pick.id
+                                                    openTrackDetail(pick)
+                                                } else {
+                                                    val kw = artistPresets.random()
+                                                    searchQuery = kw
+                                                    doSearch(kw)
+                                                }
+                                            }
+                                            "每日推荐" -> {
+                                                val pick = lineBoards.firstOrNull {
+                                                    it.title.contains("热") || it.title.contains("飙") || it.title.contains("推荐") || it.title.contains("TOP")
+                                                } ?: lineBoards.firstOrNull()
+                                                if (pick != null) {
+                                                    selectedCategoryId = pick.id
+                                                    openTrackDetail(pick)
+                                                } else {
+                                                    doSearch("热门")
+                                                }
+                                            }
+                                            "猜你喜欢" -> {
+                                                val favSeed = libState.favorites.firstOrNull()?.artist?.takeIf { it.isNotBlank() }
+                                                    ?: libState.favorites.firstOrNull()?.name?.takeIf { it.isNotBlank() }
+                                                if (!favSeed.isNullOrBlank()) {
+                                                    searchQuery = favSeed
+                                                    doSearch(favSeed)
+                                                } else {
+                                                    val pick = lineBoards.firstOrNull {
+                                                        it.title.contains("流行") || it.title.contains("精选") || it.title.contains("华语")
+                                                    } ?: lineBoards.getOrNull(1) ?: lineBoards.firstOrNull()
+                                                    if (pick != null) {
+                                                        selectedCategoryId = pick.id
+                                                        openTrackDetail(pick)
+                                                    } else {
+                                                        doSearch("流行")
+                                                    }
+                                                }
+                                            }
+                                            "新歌推荐" -> {
+                                                val pick = lineBoards.firstOrNull {
+                                                    it.title.contains("新歌") || it.title.contains("新") || it.title.contains("原创")
+                                                } ?: lineBoards.firstOrNull()
+                                                if (pick != null) {
+                                                    selectedCategoryId = pick.id
+                                                    openTrackDetail(pick)
+                                                } else {
+                                                    doSearch("新歌")
+                                                }
+                                            }
+                                            "歌手" -> {
+                                                val hasHotSingers = categories.any { it.first == "singers:hot" }
+                                                if (hasHotSingers) {
+                                                    selectedCategoryId = "singers:hot"
+                                                    loadCategory("singers:hot", 1, false)
+                                                } else {
+                                                    doSearch("周杰伦")
+                                                }
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        text = tag,
+                                        color = if (active) Color(0xFF1A140E) else Color(0xDDFFFFFF),
+                                        fontSize = 11.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
                         }
-                    }
-                }
 
                 // Search bar
                 Row(
