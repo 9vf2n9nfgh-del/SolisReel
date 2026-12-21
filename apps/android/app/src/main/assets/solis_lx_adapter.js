@@ -176,6 +176,24 @@
       }));
   }
 
+  function normalizeKuwoPic(raw) {
+    let u = String(raw || '').trim();
+    if (!u) return '';
+    if (u.startsWith('//')) u = 'http:' + u;
+    // kwcdn.kuwo.cn returns HTTP 503 on HTTPS, must stay HTTP
+    if (/^https:\/\/[^/]*kwcdn\.kuwo\.cn\//i.test(u)) {
+      u = u.replace(/^https:\/\//i, 'http://');
+    }
+    return u;
+  }
+
+  function normalizeMiguPic(raw) {
+    let u = String(raw || '').trim();
+    if (!u) return '';
+    if (u.startsWith('//')) u = 'https:' + u;
+    return u.replace(/^http:\/\//i, 'https://');
+  }
+
   async function fetchKuwoBoards() {
     const url = 'http://qukudata.kuwo.cn/q.k?op=query&cont=tree&node=2&pn=0&rn=40&fmt=json&level=2';
     const resp = await httpAsync(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
@@ -187,7 +205,7 @@
         platform: 'kw',
         boardId: String(b.sourceid),
         name: String(b.name).trim(),
-        pic: String(b.pic2 || b.pic5 || b.pic || '').replace(/^http:\/\//i, 'https://'),
+        pic: normalizeKuwoPic(b.pic2 || b.pic5 || b.pic || ''),
         remarks: b.info ? ('[酷我] ' + b.info) : '[酷我] 官方榜单',
         intro: String(b.intro || b.info || '').trim(),
       }));
@@ -237,14 +255,11 @@
   }
 
   const MIGU_BOARDS = [
-    { platform: 'mg', boardId: '27553319', name: '尖叫新歌榜', pic: '', remarks: '[咪咕] 每日更新', intro: '咪咕音乐尖叫新歌榜' },
-    { platform: 'mg', boardId: '27186466', name: '尖叫热歌榜', pic: '', remarks: '[咪咕] 每日更新', intro: '咪咕音乐尖叫热歌榜' },
-    { platform: 'mg', boardId: '27553408', name: '尖叫原创榜', pic: '', remarks: '[咪咕] 每日更新', intro: '咪咕音乐尖叫原创榜' },
-    { platform: 'mg', boardId: '23189800', name: '内地榜', pic: '', remarks: '[咪咕] 官方榜单', intro: '咪咕音乐内地榜' },
-    { platform: 'mg', boardId: '23189813', name: '港台榜', pic: '', remarks: '[咪咕] 官方榜单', intro: '咪咕音乐港台榜' },
-    { platform: 'mg', boardId: '23189814', name: '欧美榜', pic: '', remarks: '[咪咕] 官方榜单', intro: '咪咕音乐欧美榜' },
-    { platform: 'mg', boardId: '23189399', name: '彩铃分贝榜', pic: '', remarks: '[咪咕] 官方榜单', intro: '咪咕音乐彩铃分贝榜' },
-    { platform: 'mg', boardId: '19190036', name: '国风金曲榜', pic: '', remarks: '[咪咕] 官方榜单', intro: '咪咕音乐国风金曲榜' },
+    { platform: 'mg', boardId: '27553319', name: '尖叫新歌榜', pic: 'https://d.musicapp.migu.cn/data/oss/column/00/1w/gm/aec4c67bd2b34d90916566e9aeccf92d.webp', remarks: '[咪咕] 每日更新', intro: '咪咕音乐尖叫新歌榜' },
+    { platform: 'mg', boardId: '27186466', name: '尖叫热歌榜', pic: 'https://d.musicapp.migu.cn/data/oss/column/00/1w/gg/da9ef1c5bd5449bca14598a2b1612d80.webp', remarks: '[咪咕] 每日更新', intro: '咪咕音乐尖叫热歌榜' },
+    { platform: 'mg', boardId: '23189399', name: '内地榜', pic: 'https://d.musicapp.migu.cn/data/oss/column/00/1w/gk/9a8e2695878f46b8861eb977653b597c.webp', remarks: '[咪咕] 官方榜单', intro: '咪咕音乐内地榜' },
+    { platform: 'mg', boardId: '23189800', name: '港台榜', pic: 'https://d.musicapp.migu.cn/data/oss/column/00/1w/go/6c65b4a087dd45c3b5c960c40fa54150.webp', remarks: '[咪咕] 官方榜单', intro: '咪咕音乐港台榜' },
+    { platform: 'mg', boardId: '27553408', name: '尖叫原创榜', pic: 'https://d.musicapp.migu.cn/data/oss/column/00/1w/gm/aec4c67bd2b34d90916566e9aeccf92d.webp', remarks: '[咪咕] 每日更新', intro: '咪咕音乐尖叫原创榜' },
   ];
 
   async function fetchMiguRankTracks(columnId, limit) {
@@ -260,7 +275,7 @@
         : String(item.singer || item.singerName || '').trim();
       const imgs = item.albumImgs || [];
       const imgItem = imgs.find((x) => x.imgSizeType === '02') || imgs[0];
-      const pic = String((imgItem && imgItem.img) || item.img || '').replace(/^http:\/\//i, 'https://');
+      const pic = normalizeMiguPic((imgItem && (imgItem.img || imgItem.webpImg)) || item.img || item.picUrl || '');
       return {
         platform: 'mg',
         id: cid,
@@ -360,7 +375,7 @@
       const id = String(item.id || '').trim();
       const secs = Number(item.duration || 0);
       const interval = secs > 0 ? String(Math.floor(secs / 60)).padStart(2, '0') + ':' + String(secs % 60).padStart(2, '0') : '';
-      const pic = item.pic ? String(item.pic).replace(/^http:\/\//i, 'https://') : '';
+      const pic = normalizeKuwoPic(item.pic || item.albumpic || '');
       return {
         platform: 'kw',
         id,
@@ -387,8 +402,8 @@
       const secs = Number(item.DURATION || 0);
       const interval = secs > 0 ? String(Math.floor(secs / 60)).padStart(2, '0') + ':' + String(secs % 60).padStart(2, '0') : '';
       const pic = item.web_albumpic_short
-        ? 'https://img4.kuwo.cn/star/albumcover/' + String(item.web_albumpic_short).replace(/^120\//, '300/')
-        : '';
+        ? normalizeKuwoPic('http://img4.kwcdn.kuwo.cn/star/albumcover/' + String(item.web_albumpic_short).replace(/^120\//, '300/'))
+        : normalizeKuwoPic(item.hts_MVPIC || item.pic || '');
       return {
         platform: 'kw',
         id,
