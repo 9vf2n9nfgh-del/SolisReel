@@ -986,6 +986,39 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                             false to (t.message ?: "订阅解析失败")
                         }
                     },
+                    onPushBackup = { rawJson ->
+                        try {
+                            val res = kotlinx.coroutines.runBlocking {
+                                SolisNative.call("import_backup", JSONObject().apply {
+                                    put("raw_json", rawJson)
+                                    put("data", rawJson)
+                                })
+                            }
+                            runCatching {
+                                val cookieRes = kotlinx.coroutines.runBlocking { SolisNative.call("get_drive_cookies") } as? JSONObject
+                                if (cookieRes != null) {
+                                    val synced = mutableMapOf<String, String>()
+                                    val keys = cookieRes.keys()
+                                    while (keys.hasNext()) {
+                                        val k = keys.next()
+                                        val v = cookieRes.optString(k, "")
+                                        if (v.isNotBlank()) synced[k] = v
+                                    }
+                                    if (synced.isNotEmpty()) AndroidSpiderBridge.writeDriveCookiesToDisk(context, synced)
+                                }
+                            }
+                            val summary = (res as? JSONObject)?.optString("message")?.takeIf { it.isNotBlank() }
+                                ?: (res as? String)?.takeIf { it.isNotBlank() }
+                                ?: "配置与网盘 Cookie 已恢复"
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                homeRefreshTick++
+                                Toast.makeText(context, "扫码恢复备份成功：$summary", Toast.LENGTH_LONG).show()
+                            }
+                            true to summary
+                        } catch (t: Throwable) {
+                            false to (t.message ?: "备份 JSON 格式无效或恢复失败")
+                        }
+                    },
                     onDismiss = { showTvQrPushDialog = false }
                 )
             }
@@ -4238,7 +4271,23 @@ showDriveWebDialog = false
                                     "import_backup",
                                     JSONObject().apply { put("raw_json", backupJson); put("data", backupJson) }
                                 )
-                                Toast.makeText(context, "配置备份已恢复", Toast.LENGTH_SHORT).show()
+                                runCatching {
+                                    val cookieRes = SolisNative.call("get_drive_cookies") as? JSONObject
+                                    if (cookieRes != null) {
+                                        val synced = mutableMapOf<String, String>()
+                                        val keys = cookieRes.keys()
+                                        while (keys.hasNext()) {
+                                            val k = keys.next()
+                                            val v = cookieRes.optString(k, "")
+                                            if (v.isNotBlank()) synced[k] = v
+                                        }
+                                        if (synced.isNotEmpty()) {
+                                            driveCookiesMap = synced
+                                            AndroidSpiderBridge.writeDriveCookiesToDisk(context, synced)
+                                        }
+                                    }
+                                }
+                                Toast.makeText(context, "配置备份与网盘 Cookie 已恢复", Toast.LENGTH_SHORT).show()
                                 showBackupDialog = false; managerRefreshKey++; onSourcesUpdated()
                             }.onFailure {
                                 Toast.makeText(context, "恢复失败: ${it.message}", Toast.LENGTH_SHORT).show()
