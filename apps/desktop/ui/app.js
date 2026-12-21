@@ -7045,8 +7045,20 @@ const _musicHubState = {
 };
 
 function _isMusicSourceItem(src) {
-  const hay = `${src?.name || ''} ${src?.group || ''} ${src?.id || ''}`.toLowerCase();
-  return /音乐|酷狗|酷我|网易|qq音乐|歌单|听歌|听书|电台|dj|mv|music|audio|kugou|kuwo|netease|flac|hires/.test(hay);
+  const t = String(src?.source_type || src?.type || '').trim().toLowerCase();
+  const id = String(src?.id || '').trim().toLowerCase();
+  const api = String(src?.api || '').trim().toLowerCase();
+  const rawG = String(src?.group_name || src?.group || '').trim().toLowerCase();
+  const cleanG = rawG.replace(/^\[[^\]]+\]\s*/, '').trim();
+  if (t.includes('lx') || t === 'music' || t === 'audio' ||
+      id.startsWith('lx_') || id.includes('_lx_') || id.includes('lx_music') || id.includes('solis_lx') ||
+      api.includes('solis_lx_')) {
+    return true;
+  }
+  if (cleanG === '音乐音源' || cleanG.startsWith('音乐·') || cleanG.startsWith('music·') || cleanG.includes('洛雪')) {
+    return true;
+  }
+  return false;
 }
 
 async function loadMusicHub(forceReload = false) {
@@ -7062,17 +7074,21 @@ async function loadMusicHub(forceReload = false) {
   }
   const allSources = Array.isArray(state.sources) ? state.sources : [];
   const musicOnly = allSources.filter(_isMusicSourceItem);
-  const pool = musicOnly.length > 0 ? musicOnly : allSources;
+  const pool = musicOnly;
   _musicHubState.sources = pool;
 
   if (statusEl) {
     statusEl.textContent = musicOnly.length > 0
-      ? `已自动识别 ${musicOnly.length} 个音乐/音频线路`
-      : `暂未识别到专用音乐线路，已展示全部 ${allSources.length} 个线路`;
+      ? `已加载 ${musicOnly.length} 个独立音乐音源`
+      : '暂未导入独立音乐音源（请点击导入洛雪 .js 音源）';
   }
 
+  let savedId = '';
+  try { savedId = localStorage.getItem('solis_desktop_music_source_id') || ''; } catch {}
   if (!_musicHubState.selectedSourceId || !pool.some((s) => s.id === _musicHubState.selectedSourceId)) {
-    _musicHubState.selectedSourceId = pool[0]?.id || '';
+    _musicHubState.selectedSourceId = (savedId && pool.some((s) => s.id === savedId))
+      ? savedId
+      : (pool[0]?.id || '');
   }
 
   srcBar.innerHTML = '';
@@ -7083,6 +7099,7 @@ async function loadMusicHub(forceReload = false) {
     btn.textContent = s.name || s.id;
     btn.onclick = () => {
       _musicHubState.selectedSourceId = s.id;
+      try { localStorage.setItem('solis_desktop_music_source_id', s.id); } catch {}
       srcBar.querySelectorAll('.music-src-pill').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
       loadMusicHubFeed(s.id, s.name || s.id);
