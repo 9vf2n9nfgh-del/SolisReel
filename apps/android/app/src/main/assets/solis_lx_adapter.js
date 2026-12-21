@@ -534,6 +534,58 @@
     }).filter((x) => x.id && x.name);
   }
 
+
+  const QISHUI_BOARDS = [
+    { platform: 'qs', boardId: 'hot', name: '汽水热歌榜', query: '抖音热歌', pic: '', remarks: '[汽水] 热门榜单', intro: '汽水音乐热门流行热歌' },
+    { platform: 'qs', boardId: 'soar', name: '汽水飙升榜', query: '热门飙升', pic: '', remarks: '[汽水] 热门榜单', intro: '近期热度飙升单曲' },
+    { platform: 'qs', boardId: 'new', name: '汽水新歌榜', query: '2026新歌', pic: '', remarks: '[汽水] 官方榜单', intro: '汽水音乐最新发行单曲' },
+    { platform: 'qs', boardId: 'douyin', name: '抖音热榜', query: '抖音神曲', pic: '', remarks: '[汽水] 抖音同款', intro: '抖音爆火BGM与热歌' },
+    { platform: 'qs', boardId: 'classic', name: '汽水怀旧金曲', query: '经典老歌', pic: '', remarks: '[汽水] 经典合集', intro: '华语经典怀旧金曲' },
+    { platform: 'qs', boardId: 'rap', name: '汽水说唱榜', query: '中文说唱', pic: '', remarks: '[汽水] 风格榜单', intro: '热门中文说唱与节奏' },
+    { platform: 'qs', boardId: 'western', name: '汽水欧美榜', query: '欧美流行', pic: '', remarks: '[汽水] 风格榜单', intro: '欧美流行热歌精选' },
+    { platform: 'qs', boardId: 'chill', name: '汽水治愈轻音', query: '治愈 民谣', pic: '', remarks: '[汽水] 氛围歌单', intro: '放松助眠与治愈民谣' },
+  ];
+
+  async function searchQishuiTracks(keyword, limit) {
+    const url = 'https://api-vehicle.volcengine.com/v2/search/type?keyword=' +
+      encodeURIComponent(keyword) + '&search_type=music&limit=' + (limit || 30) + '&real_offset=0&search_source=qishui';
+    const resp = await httpAsync(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      },
+    });
+    const json = parseJsonSafe(resp.content);
+    const items = (json && json.data && json.data.list) || [];
+    return items.slice(0, limit || 30).map((s) => {
+      const id = String(s.item_id || '').trim();
+      const name = String(s.title || '').trim();
+      const singer = String((s.author_info && s.author_info.name) || '').trim();
+      const pic = String(s.cover_url || '').replace(/^http:\/\//i, 'https://');
+      const dur = Number(s.duration || 0);
+      const secs = dur > 10000 ? Math.floor(dur / 1000) : Math.floor(dur);
+      const interval = secs > 0 ? String(Math.floor(secs / 60)).padStart(2, '0') + ':' + String(secs % 60).padStart(2, '0') : '';
+      return {
+        platform: 'qs',
+        id,
+        songmid: id,
+        name,
+        singer,
+        albumName: String(s.collection_name || '').trim(),
+        pic,
+        interval,
+      };
+    }).filter((x) => x.id && x.name);
+  }
+
+  async function fetchQishuiBoards() {
+    return QISHUI_BOARDS.map((b) => Object.assign({}, b));
+  }
+
+  async function fetchQishuiRankTracks(boardId, limit) {
+    const found = QISHUI_BOARDS.find((b) => b.boardId === boardId) || QISHUI_BOARDS[0];
+    return searchQishuiTracks(found.query, Math.min(limit || 50, 50));
+  }
+
   window.__solisTryLoadLxSpider = async function (scriptCode) {
     if (!isLxMusicScript(scriptCode)) return null;
 
@@ -603,7 +655,7 @@
       EVENT_NAMES,
       version: '2.0.0',
       env: { platform: 'android', version: '2.9.0' },
-      currentScriptInfo: meta,
+      currentScriptInfo: Object.assign({}, meta, { rawScript: scriptCode }),
       request: lxRequest,
       on(eventName, handler) {
         if (eventName === EVENT_NAMES.request && typeof handler === 'function') {
@@ -659,9 +711,13 @@
 
     await Promise.race([initPromise, new Promise((r) => setTimeout(r, 2500))]);
 
-    const PLATFORM_TAG = { wy: '网易', kg: '酷狗', kw: '酷我', tx: 'QQ', mg: '咪咕' };
+    const PLATFORM_TAG = { wy: '网易', kg: '酷狗', kw: '酷我', tx: 'QQ', mg: '咪咕', qs: '汽水' };
     const supportedKeys = Object.keys(initedSources || {});
-    const hasPlatform = (p) => supportedKeys.length === 0 || supportedKeys.includes(p);
+    const qishuiSourceKey = supportedKeys.find((k) => k === 'qs' || k === 'qsvip' || k === 'qishui') || null;
+    const hasPlatform = (p) => {
+      if (p === 'qs') return Boolean(qishuiSourceKey);
+      return supportedKeys.length === 0 || supportedKeys.includes(p);
+    };
 
     const trackCache = new Map();
     const listTracksMap = new Map();
@@ -698,6 +754,7 @@
       { plat: 'tx', type_id: 'plat:tx', type_name: '企鹅音乐' },
       { plat: 'wy', type_id: 'plat:wy', type_name: '网易音乐' },
       { plat: 'mg', type_id: 'plat:mg', type_name: '咪咕音乐' },
+      { plat: 'qs', type_id: 'plat:qs', type_name: '汽水音乐' },
     ];
     const CATEGORIES = PLATFORM_CATEGORIES
       .filter((c) => hasPlatform(c.plat))
@@ -786,6 +843,7 @@
       else if (plat === 'tx') boards = await fetchQQBoards();
       else if (plat === 'wy') boards = await fetchNeteaseBoards();
       else if (plat === 'mg') boards = MIGU_BOARDS;
+      else if (plat === 'qs') boards = await fetchQishuiBoards();
       if (boards.length > 0) {
         boardListCache.set(plat, { at: Date.now(), boards });
       }
@@ -804,6 +862,7 @@
       else if (plat === 'kw') tracks = await fetchKuwoRankTracks(boardId, 500);
       else if (plat === 'tx') tracks = await fetchQQRankTracks(boardId, 500);
       else if (plat === 'mg') tracks = await fetchMiguRankTracks(boardId, 500);
+      else if (plat === 'qs') tracks = await fetchQishuiRankTracks(boardId, 50);
       else tracks = await fetchNeteasePlaylistTracks(boardId, 500);
       if (tracks.length > 0) {
         playlistCache.set(key, { at: Date.now(), tracks });
@@ -820,7 +879,8 @@
     };
 
     const getAvailableQualities = (plat) => {
-      const raw = (initedSources && initedSources[plat] && initedSources[plat].qualitys) ||
+      const realKey = (plat === 'qs' && qishuiSourceKey) ? qishuiSourceKey : plat;
+      const raw = (initedSources && initedSources[realKey] && initedSources[realKey].qualitys) ||
         (initedSources && initedSources.wy && initedSources.wy.qualitys) ||
         ['flac', '320k', '128k'];
       const pref = ['hires', 'flac', '320k', '128k'];
@@ -911,6 +971,7 @@
         if (hasPlatform('kg')) tasks.push(searchKugouTracks(kw, 10).catch(() => []));
         if (hasPlatform('kw')) tasks.push(searchKuwoTracks(kw, 10).catch(() => []));
         if (hasPlatform('tx')) tasks.push(searchQQTracks(kw, 10).catch(() => []));
+        if (hasPlatform('qs')) tasks.push(searchQishuiTracks(kw, 10).catch(() => []));
         const settled = await Promise.all(tasks);
         const merged = [];
         const maxLen = Math.max(0, ...settled.map((a) => a.length));
@@ -1041,7 +1102,8 @@
         const rawId = String(idArg || '');
         const b64 = rawId.replace(/^lxplay:\/\//, '').trim();
         const spec = JSON.parse(SolisBuffer.from(b64, 'base64url').toString('utf8'));
-        const src = spec.source || 'wy';
+        const rawSrc = spec.source || 'wy';
+        const src = (rawSrc === 'qs' && qishuiSourceKey) ? qishuiSourceKey : rawSrc;
         const musicInfo = spec.musicInfo || {};
         const prefOrder = [spec.quality, 'flac', '320k', '128k'].filter((v, i, a) => v && a.indexOf(v) === i);
         let lastErr = null;
