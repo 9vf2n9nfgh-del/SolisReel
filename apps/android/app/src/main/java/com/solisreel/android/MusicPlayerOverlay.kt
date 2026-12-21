@@ -1854,9 +1854,14 @@ fun MusicHubScreen(
 
     LaunchedEffect(selectedSourceId) {
         if (selectedSourceId.isBlank()) return@LaunchedEffect
+        hubPrefs.edit().putString("last_source_id", selectedSourceId).apply()
         detailCard = null
         detailRoutes = emptyList()
         selectedCategoryId = ""
+        selectedLineId = ""
+        lineBoards = emptyList()
+        lineBoardsLoading = true
+        activeQuickTag = ""
         activeArtist = ""
         currentPage = 1
         hasMore = false
@@ -1883,13 +1888,15 @@ fun MusicHubScreen(
         } else {
             lineCandidates.firstOrNull()?.first ?: clsList.firstOrNull()?.first.orEmpty()
         }
-        selectedLineId = defaultLine
-        lineBoards = emptyList()
-        activeQuickTag = ""
         tracks = list
         loading = false
-        if (defaultLine.isBlank() && list.isEmpty()) {
-            statusMsg = if (!loadErr.isNullOrBlank()) "音源加载失败：$loadErr" else "该音源暂未返回线路，请切换其他音源试试"
+        if (defaultLine.isNotBlank()) {
+            selectedLineId = defaultLine
+        } else {
+            lineBoardsLoading = false
+            if (list.isEmpty()) {
+                statusMsg = if (!loadErr.isNullOrBlank()) "音源加载失败：$loadErr" else "该音源暂未返回线路，请切换其他音源试试"
+            }
         }
     }
 
