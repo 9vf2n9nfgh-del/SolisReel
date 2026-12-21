@@ -298,10 +298,12 @@
                       <div id="music-song-artist" class="music-song-artist">--</div>
                       <div id="music-song-badge" class="music-song-badge">音频模式</div>
                       <div class="music-mode-pills">
+                        <button id="btn-music-fav" class="music-pill-btn" type="button" title="收藏 / 取消收藏当前曲目">♡ 收藏</button>
                         <button id="btn-music-play-mode" class="music-pill-btn" type="button" title="切换播放顺序（顺序 / 单曲 / 随机）">顺序</button>
                         <button id="btn-music-quality" class="music-pill-btn hidden" type="button" title="切换音质 / 线路">音质</button>
                         <button id="btn-music-viz-toggle" class="music-pill-btn active" type="button" title="切换动态频谱特效">频谱·律动</button>
                         <button id="btn-music-queue" class="music-pill-btn" type="button" title="展开/收起完整播放列表">列表</button>
+                        <button id="btn-music-minimize" class="music-pill-btn" type="button" title="收起到后台迷你播放条继续听歌">收起后台</button>
                       </div>
                     </div>
                     <div class="music-transport-controls">
@@ -561,14 +563,22 @@
             <div class="setting-row"><div><strong>默认音量（0–200%）</strong><p>新建播放会话时的初始音量百分比（支持 200% 音量增益）</p></div><input id="set-default-volume" type="number" min="0" max="200" step="5" value="100" class="mini-input" /></div><div class="setting-row"><div><strong>默认倍速（0.5–4.0x）</strong><p>起播时自动应用的播放倍速</p></div><input id="set-default-speed" type="number" min="0.5" max="4.0" step="0.25" value="1.0" class="mini-input" /></div><div class="setting-row"><div><strong>聚合搜索超时（秒）</strong><p>多源聚合检索单源最长等待时间（2–20 秒）</p></div><input id="set-search-timeout" type="number" min="2" max="20" step="1" value="8" class="mini-input" /></div><div class="setting-row"><div><strong>自动续播上次进度</strong><p>再次打开影片时自动跳转至历史播放位置</p></div><input id="set-auto-resume" type="checkbox" checked /></div><div class="setting-row"><div><strong>默认画面比例</strong><p>起播时自动应用的画面比例模式</p></div><select id="set-default-aspect" class="pill-select pill-select-sm"><option value="auto">原始比例</option><option value="fill">裁切铺满</option><option value="stretch">拉伸铺满</option><option value="16:9">16:9</option><option value="4:3">4:3</option><option value="2.35:1">2.35:1 影院</option></select></div><div class="setting-row"><div><strong>播放时阻止系统休眠与息屏</strong><p>视频播放期间保持屏幕常亮，暂停或停止后自动恢复</p></div><input id="set-prevent-sleep" type="checkbox" checked /></div><div class="setting-row setting-row-col"><div><strong>外部播放器路径（PotPlayer / mpv / VLC / MPC-HC）</strong><p>留空将自动检测本机常见播放器，也可手动选择任意可执行文件</p></div><div class="inline-form-row" style="width:100%;"><input id="set-external-player" type="text" class="input-pill" placeholder="例如 C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe" /><button id="btn-pick-external-player" type="button" class="btn-glass btn-sm">浏览...</button></div></div><div class="setting-row setting-row-col"><div><strong>第三方下载软件路径（IDM / 迅雷 / Motrix / FDM / NDM）</strong><p>留空将自动检测本机常见下载软件，也可手动选择任意 .exe 添加多个并设为默认</p></div><div class="inline-form-row" style="width:100%;"><input id="set-external-downloader" type="text" class="input-pill" placeholder="例如 C:\Program Files (x86)\Internet Download Manager\IDMan.exe" /><button id="btn-pick-external-downloader" type="button" class="btn-glass btn-sm">浏览...</button></div></div><div class="setting-row setting-row-col"><div><strong>播放界面快捷按钮显示</strong><p>自定义播放器控制栏展示的功能按钮</p></div><div class="player-btn-grid"><label class="player-btn-opt"><input type="checkbox" data-player-btn="prev_next" checked /><span>上/下一集</span></label><label class="player-btn-opt"><input type="checkbox" data-player-btn="skip_intro_outro" checked /><span>跳过片头片尾</span></label><label class="player-btn-opt"><input type="checkbox" data-player-btn="speed" checked /><span>倍速调节</span></label><label class="player-btn-opt"><input type="checkbox" data-player-btn="volume_boost" checked /><span>音量增强</span></label><label class="player-btn-opt"><input type="checkbox" data-player-btn="tracks" checked /><span>音轨/字幕</span></label><label class="player-btn-opt"><input type="checkbox" data-player-btn="drawer" checked /><span>选集抽屉</span></label><label class="player-btn-opt"><input type="checkbox" data-player-btn="telemetry" checked /><span>性能遥测</span></label><label class="player-btn-opt"><input type="checkbox" data-player-btn="fullscreen" checked /><span>全屏切换</span></label><label class="player-btn-opt"><input type="checkbox" data-player-btn="clean_hud" checked /><span>纯净模式</span></label></div></div><div class="setting-row setting-row-col"><div><strong>快捷键说明</strong><p>播放界面常用键盘快捷键</p></div><div class="hotkey-pills"><span class="hotkey-pill"><kbd>Space</kbd> 播放/暂停</span><span class="hotkey-pill"><kbd>←/→</kbd> 快退/快进</span><span class="hotkey-pill"><kbd>长按 →</kbd> 2x 临时倍速</span><span class="hotkey-pill"><kbd>↑/↓</kbd> 音量增减</span><span class="hotkey-pill"><kbd>F</kbd> 全屏</span><span class="hotkey-pill"><kbd>Esc</kbd> 退出全屏</span></div></div><div class="setting-actions"><button id="btn-save-settings" class="btn-gold">保存设置</button></div>
           </div>
 
-          </div><div class="settings-pane" data-settings-pane="sources"><div class="glass-card settings-card"><h3>TVBox 在线接口 / 本地源 / MacCMS / 直播源管理</h3>
+          </div><div class="settings-pane" data-settings-pane="sources"><div class="glass-card settings-card">
+            <div class="source-scope-header">
+              <h3 id="settings-sources-heading">影视订阅源管理</h3>
+              <div id="settings-source-scope-tabs" class="source-scope-tabs">
+                <button type="button" class="source-scope-pill active" data-source-scope="video">🎬 影视订阅源 <span id="scope-count-video" class="scope-badge">0</span></button>
+                <button type="button" class="source-scope-pill" data-source-scope="music">♪ 音乐音源 <span id="scope-count-music" class="scope-badge">0</span></button>
+              </div>
+            </div>
+            <p id="settings-source-scope-desc" class="section-sub" style="margin:-4px 0 12px;">管理 TVBox / MacCMS / 爬虫 / 直播源，与独立音乐音源完全隔离。</p>
             <div class="import-box">
               <div class="inline-form-row">
                 <input id="sub-name-input" type="text" class="input-pill" placeholder="可选源名称（单源时使用）" />
                 <button id="btn-import-sub" class="btn-gold">导入订阅源</button>
               </div>
               <textarea id="sub-url-input" rows="3" class="textarea-pill" placeholder="粘贴 TVBox 在线接口（T4 / 多仓 / lives / parses）、MacCMS JSON/XML、M3U/TXT 链接，或本地文件路径（.json / .txt / .m3u / .js / .py / .jar / .zip)..."></textarea>
-              <div class="btn-row">
+              <div id="sub-local-btns-video" class="btn-row">
                 <button type="button" class="btn-glass btn-sm" data-local-source-kind="json">本地 JSON/配置</button>
                 <button type="button" class="btn-glass btn-sm" data-local-source-kind="zip">本地 ZIP 压缩包</button>
                 <button type="button" class="btn-glass btn-sm" data-local-source-kind="live">本地直播 M3U/TXT</button>
@@ -577,9 +587,13 @@
                 <button type="button" class="btn-glass btn-sm" data-local-source-kind="jar">本地 JAR 爬虫</button>
                 <button type="button" class="btn-glass btn-sm" data-local-source-kind="all">任意本地源文件</button>
               </div>
+              <div id="sub-local-btns-music" class="btn-row hidden">
+                <button type="button" class="btn-glass btn-sm" data-local-source-kind="js" data-music-import="1">选择本地洛雪 .js 音源</button>
+                <span class="site-count-sub">支持一行一条批量粘贴在线洛雪 .js 链接（自动归入「音乐音源」，不混入影视列表）</span>
+              </div>
               <div id="import-diag-banner" class="import-diag-banner hidden"></div>
             </div>
-            <h4 class="sub-list-title">点播源列表 <span id="settings-sources-count" class="site-count-sub"></span></h4>
+            <h4 class="sub-list-title"><span id="settings-sources-list-title">影视点播源列表</span> <span id="settings-sources-count" class="site-count-sub"></span></h4>
             <div class="site-filter-bar">
               <div id="settings-source-type-tabs" class="source-type-tabs"></div>
               <div id="settings-source-groups" class="site-group-pills"></div>
@@ -680,23 +694,80 @@
         <div class="music-hub-header">
           <div class="music-hub-title-row">
             <div>
-              <h2 class="music-hub-title">音乐专区</h2>
-              <p class="music-hub-sub" id="music-hub-status">自动聚合订阅中的音乐与听书线路</p>
+              <h2 class="music-hub-title">曜影音乐</h2>
+              <p class="music-hub-sub" id="music-hub-status">独立音乐音源中心（与影视订阅彻底隔离）</p>
             </div>
-            <div class="music-hub-search-row">
-              <input id="music-hub-search-input" type="text" class="input-pill" placeholder="搜索歌名、歌手或专辑..." autocomplete="off" />
-              <button id="btn-music-hub-search" type="button" class="btn-gold btn-sm">搜歌</button>
+            <div class="music-hub-actions-row">
+              <div id="music-hub-tabs" class="music-hub-tabs">
+                <button type="button" class="music-hub-tab active" data-music-tab="discover">发现</button>
+                <button type="button" class="music-hub-tab" data-music-tab="search">搜歌</button>
+                <button type="button" class="music-hub-tab" data-music-tab="favorites">我的收藏</button>
+                <button type="button" class="music-hub-tab" data-music-tab="sources">音源管理</button>
+              </div>
+              <button id="btn-music-hub-import" type="button" class="btn-gold btn-sm">+ 导入音源</button>
               <button id="btn-music-hub-refresh" type="button" class="btn-glass btn-sm">刷新</button>
             </div>
           </div>
-          <div id="music-hub-sources" class="music-hub-sources"></div>
-          <div id="music-hub-categories" class="music-hub-subbar hidden"></div>
-          <div id="music-hub-artists" class="music-hub-subbar"></div>
-          <div id="music-hub-breadcrumb" class="music-hub-breadcrumb hidden"></div>
+
+          <!-- 发现页控制条：音源行 + 平台线路行 + 面包屑 -->
+          <div id="music-pane-discover-controls">
+            <div id="music-hub-sources" class="music-hub-sources"></div>
+            <div id="music-hub-categories" class="music-hub-subbar hidden"></div>
+            <div id="music-hub-breadcrumb" class="music-hub-breadcrumb hidden"></div>
+          </div>
+
+          <!-- 搜歌页控制条：搜索栏 + 范围切换 + 热门歌手 -->
+          <div id="music-pane-search-controls" class="hidden">
+            <div class="music-hub-search-row" style="margin-top:4px;">
+              <input id="music-hub-search-input" type="text" class="input-pill" placeholder="搜索歌名、歌手或专辑..." autocomplete="off" />
+              <select id="music-search-scope" class="pill-select pill-select-sm" title="选择搜索范围">
+                <option value="current">仅当前音源</option>
+                <option value="all">全部音乐音源</option>
+              </select>
+              <button id="btn-music-hub-search" type="button" class="btn-gold btn-sm">搜歌</button>
+            </div>
+            <div id="music-hub-artists" class="music-hub-subbar" style="margin-top:8px;"></div>
+          </div>
         </div>
+
+        <!-- 发现 / 搜歌 共用曲目与榜单列表 -->
         <div id="music-hub-grid" class="music-tree-list"></div>
         <div class="music-hub-footer">
           <button id="btn-music-hub-more" type="button" class="btn-glass btn-sm hidden">加载更多</button>
+        </div>
+
+        <!-- 我的收藏视图 -->
+        <div id="music-pane-favorites" class="hidden">
+          <div class="music-fav-hero">
+            <div class="music-fav-hero-icon">♥</div>
+            <div class="music-fav-hero-meta">
+              <h3>我喜欢的音乐</h3>
+              <p id="music-fav-count-label">已收藏 0 首曲目</p>
+            </div>
+            <button id="btn-music-fav-play-all" type="button" class="btn-gold btn-sm">▶ 播放全部</button>
+          </div>
+          <div id="music-fav-list" class="music-tree-list"></div>
+        </div>
+
+        <!-- 独立音乐音源管理视图 -->
+        <div id="music-pane-sources" class="hidden">
+          <div class="glass-card music-sources-manager">
+            <div class="music-sources-manager-head">
+              <div>
+                <h3>导入独立音乐音源（洛雪 LX Music .js）</h3>
+                <p class="section-sub" style="margin:2px 0 0;">支持一行一条批量粘贴在线 .js 链接（自动走 GitHub 镜像加速），或直接导入本地 .js 音源文件，与影视源完全隔离。</p>
+              </div>
+            </div>
+            <div class="inline-form-row" style="margin-top:10px;">
+              <input id="music-import-name" type="text" class="input-pill" placeholder="可选音源名称（留空自动识别 @name）" />
+              <button id="btn-music-import-submit" type="button" class="btn-gold btn-sm">导入音源</button>
+              <button id="btn-music-import-local" type="button" class="btn-glass btn-sm">选择本地 .js</button>
+            </div>
+            <textarea id="music-import-url" rows="3" class="textarea-pill" style="margin-top:8px;" placeholder="粘贴一个或多个在线洛雪音源 .js 链接（每行一条），例如 https://gh-proxy.org/https://raw.githubusercontent.com/..."></textarea>
+            <div id="music-import-status" class="import-diag-banner hidden" style="margin-top:8px;"></div>
+            <h4 class="sub-list-title" style="margin-top:14px;">已导入音乐音源 <span id="music-sources-mgr-count" class="site-count-sub"></span></h4>
+            <div id="music-sources-mgr-list" class="music-tree-list"></div>
+          </div>
         </div>
       </section>
 
@@ -780,6 +851,25 @@
         <button id="btn-drive-qr-fallback" type="button" class="btn-glass btn-sm">改为网页登录</button>
         <button id="btn-drive-qr-refresh" type="button" class="btn-gold btn-sm">刷新二维码</button>
       </div>
+    </div>
+  </div>
+
+  <!-- 悬浮后台迷你音乐播放条 -->
+  <div id="music-mini-bar" class="music-mini-bar hidden" aria-label="后台音乐播放条">
+    <div id="music-mini-progress" class="music-mini-progress"><div id="music-mini-progress-fill" class="music-mini-progress-fill"></div></div>
+    <div id="music-mini-open" class="music-mini-left" title="点击展开全屏音乐播放器">
+      <img id="music-mini-cover" class="music-mini-cover" alt="" />
+      <div class="music-mini-meta">
+        <div id="music-mini-title" class="music-mini-title">曜影音乐</div>
+        <div id="music-mini-artist" class="music-mini-artist">--</div>
+      </div>
+    </div>
+    <div class="music-mini-controls">
+      <button id="music-mini-fav" type="button" class="music-mini-btn" title="收藏 / 取消收藏">♡</button>
+      <button id="music-mini-prev" type="button" class="music-mini-btn" title="上一曲">⏮</button>
+      <button id="music-mini-toggle" type="button" class="music-mini-btn primary" title="播放 / 暂停">⏸</button>
+      <button id="music-mini-next" type="button" class="music-mini-btn" title="下一曲">⏭</button>
+      <button id="music-mini-close" type="button" class="music-mini-btn close" title="停止并关闭音乐">✕</button>
     </div>
   </div>
 

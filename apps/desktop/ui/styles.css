@@ -4267,3 +4267,290 @@ html[data-motion="off"] .btn-gold::after { display: none; }
   flex-wrap: wrap;
   margin-top: 8px;
 }
+
+
+/* === 订阅源分离（影视 vs 音乐）与独立音乐中心完整样式 === */
+.source-scope-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.source-scope-header h3 {
+  margin: 0;
+}
+.source-scope-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+}
+.source-scope-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: all 0.18s ease;
+}
+.source-scope-pill:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.08);
+}
+.source-scope-pill.active {
+  opacity: 1;
+  background: linear-gradient(135deg, rgba(217, 173, 99, 0.92), rgba(244, 208, 134, 0.92));
+  color: #16181f;
+  box-shadow: 0 4px 14px rgba(217, 173, 99, 0.28);
+}
+.scope-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(0, 0, 0, 0.18);
+}
+.source-scope-pill.active .scope-badge {
+  background: rgba(22, 24, 31, 0.18);
+  color: #16181f;
+}
+
+.music-hub-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.music-hub-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+}
+.music-hub-tab {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  opacity: 0.76;
+  transition: all 0.16s ease;
+}
+.music-hub-tab:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.08);
+}
+.music-hub-tab.active {
+  opacity: 1;
+  background: linear-gradient(135deg, #38bdf8, #818cf8);
+  color: #0b1020;
+  box-shadow: 0 4px 14px rgba(56, 189, 248, 0.30);
+}
+
+.music-fav-hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 18px 20px;
+  margin-bottom: 14px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.32), rgba(56, 189, 248, 0.24));
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.music-fav-hero-icon {
+  width: 54px;
+  height: 54px;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26px;
+  color: #fff;
+  background: linear-gradient(135deg, #ec4899, #8b5cf6);
+  box-shadow: 0 8px 22px rgba(236, 72, 153, 0.32);
+  flex-shrink: 0;
+}
+.music-fav-hero-meta {
+  flex: 1;
+  min-width: 0;
+}
+.music-fav-hero-meta h3 {
+  margin: 0 0 4px;
+  font-size: 18px;
+}
+.music-fav-hero-meta p {
+  margin: 0;
+  font-size: 13px;
+  opacity: 0.78;
+}
+
+.music-row-fav-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 15px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+.music-row-fav-btn:hover {
+  background: rgba(236, 72, 153, 0.18);
+  color: #f472b6;
+  border-color: rgba(244, 114, 182, 0.45);
+}
+.music-row-fav-btn.active {
+  color: #f43f5e;
+  background: rgba(244, 63, 94, 0.18);
+  border-color: rgba(244, 63, 94, 0.45);
+}
+
+.music-sources-manager {
+  padding: 18px 20px;
+}
+.music-sources-manager-head h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.music-mini-bar {
+  position: fixed;
+  left: 96px;
+  right: 24px;
+  bottom: 16px;
+  z-index: 880;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 16px;
+  border-radius: 16px;
+  background: rgba(16, 22, 34, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  overflow: hidden;
+  color: #f8fafc;
+}
+.music-mini-bar.hidden {
+  display: none !important;
+}
+.music-mini-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2.5px;
+  background: rgba(255, 255, 255, 0.10);
+}
+.music-mini-progress-fill {
+  width: 0%;
+  height: 100%;
+  background: linear-gradient(90deg, #38bdf8, #a78bfa);
+  transition: width 0.25s linear;
+}
+.music-mini-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+.music-mini-cover {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  object-fit: cover;
+  background: rgba(255, 255, 255, 0.08);
+  flex-shrink: 0;
+}
+.music-mini-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.music-mini-title {
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.music-mini-artist {
+  font-size: 12px;
+  opacity: 0.72;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.music-mini-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.music-mini-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f8fafc;
+  font-size: 14px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s ease;
+}
+.music-mini-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+.music-mini-btn.primary {
+  width: 38px;
+  height: 38px;
+  background: linear-gradient(135deg, #38bdf8, #818cf8);
+  color: #0b1020;
+  border: none;
+  font-weight: 700;
+}
+.music-mini-btn.active {
+  color: #f43f5e;
+  border-color: rgba(244, 63, 94, 0.5);
+  background: rgba(244, 63, 94, 0.16);
+}
+.music-mini-btn.close:hover {
+  background: rgba(239, 68, 68, 0.25);
+  color: #fca5a5;
+}
