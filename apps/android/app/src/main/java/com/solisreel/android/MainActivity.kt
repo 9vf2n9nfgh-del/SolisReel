@@ -5471,6 +5471,22 @@ fun Media3PlayerOverlay(
     }
 
     BackHandler {
+        if (activeBottomPanel.isNotEmpty()) {
+            activeBottomPanel = ""
+            return@BackHandler
+        }
+        if (showEpisodePicker || showSettingsSheet || showSleepDialog || showSubtitleDialog || showCastDialog) {
+            showEpisodePicker = false
+            showSettingsSheet = false
+            showSleepDialog = false
+            showSubtitleDialog = false
+            showCastDialog = false
+            return@BackHandler
+        }
+        if (isTvDevice && showControls) {
+            showControls = false
+            return@BackHandler
+        }
         applySystemBars(false)
         activity?.requestedOrientation = if (isTvDevice) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         onClose()
@@ -5769,12 +5785,48 @@ fun Media3PlayerOverlay(
     }
 
     val tvPlayerMode = remember { TvMode.isTv(context) }
+    val playerRootFocusRequester = remember { FocusRequester() }
+    val centerPlayFocusRequester = remember { FocusRequester() }
+    val bottomFirstFocusRequester = remember { FocusRequester() }
+    var tvControlsFocusTarget by remember { mutableStateOf("center") }
+    var tvControlInteractionNonce by remember { mutableIntStateOf(0) }
+    LaunchedEffect(tvPlayerMode, session.directUrl) {
+        if (tvPlayerMode) {
+            kotlinx.coroutines.delay(140L)
+            if (showControls && !isLocked && !resolving && playErrorMsg == null) {
+                runCatching { centerPlayFocusRequester.requestFocus() }
+            } else {
+                runCatching { playerRootFocusRequester.requestFocus() }
+            }
+        }
+    }
+    LaunchedEffect(tvPlayerMode, showControls, isLocked, resolving, playErrorMsg, tvControlsFocusTarget) {
+        if (!tvPlayerMode) return@LaunchedEffect
+        if (showControls && !isLocked) {
+            kotlinx.coroutines.delay(120L)
+            val ok = when (tvControlsFocusTarget) {
+                "bottom" -> runCatching { bottomFirstFocusRequester.requestFocus(); true }.getOrDefault(false)
+                else -> runCatching { centerPlayFocusRequester.requestFocus(); true }.getOrDefault(false)
+            }
+            if (!ok) {
+                runCatching { bottomFirstFocusRequester.requestFocus() }
+            }
+        } else if (!showControls && !showEpisodePicker && !showSettingsSheet && !showSleepDialog && !showSubtitleDialog && !showCastDialog) {
+            kotlinx.coroutines.delay(80L)
+            runCatching { playerRootFocusRequester.requestFocus() }
+        }
+    }
     Surface(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .focusRequester(playerRootFocusRequester)
+            .focusable()
             .onPreviewKeyEvent { ev ->
                 if (ev.type == KeyEventType.KeyDown) {
+                    if (showControls) {
+                        tvControlInteractionNonce += 1
+                    }
                     when (ev.key) {
                         Key.MediaPlayPause -> {
                             engineTogglePlay()
@@ -5806,59 +5858,60 @@ fun Media3PlayerOverlay(
                     }
                 }
                 if (!tvPlayerMode || ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                val hasOverlay = showEpisodePicker || showSettingsSheet || showSleepDialog || activeBottomPanel.isNotEmpty()
+                val hasOverlay = showEpisodePicker || showSettingsSheet || showSleepDialog || showSubtitleDialog || showCastDialog || activeBottomPanel.isNotEmpty()
+                if (ev.key == Key.Menu) {
+                    if (showEpisodePicker || showSettingsSheet) {
+                        showEpisodePicker = false
+                        showSettingsSheet = false
+                    } else {
+                        showControls = true
+                        showEpisodePicker = true
+                    }
+                    return@onPreviewKeyEvent true
+                }
+                // 控制栏展开或有弹窗时完全放行方向键与确定键，让顶部/中间/底部全部悬浮按钮自由遥控选择与操作
+                if (showControls || hasOverlay) {
+                    return@onPreviewKeyEvent false
+                }
                 when (ev.key) {
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.MediaPlayPause -> {
-                        if (!hasOverlay) {
-                            engineTogglePlay()
-                            showControls = true
-                            true
-                        } else false
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        tvControlsFocusTarget = "center"
+                        showControls = true
+                        true
                     }
                     Key.DirectionLeft -> {
-                        if (!hasOverlay && !session.isLive) {
+                        if (!session.isLive) {
                             val target = (engineCurrentPosMs() - 10_000L).coerceAtLeast(0L)
                             engineSeekTo(target)
+                            tvControlsFocusTarget = "center"
                             showControls = true
                             true
                         } else false
                     }
                     Key.DirectionRight -> {
-                        if (!hasOverlay && !session.isLive) {
+                        if (!session.isLive) {
                             val dur = engineDurationMs()
                             val target = (engineCurrentPosMs() + 10_000L).let { if (dur > 0L) it.coerceAtMost(dur) else it }
                             engineSeekTo(target)
+                            tvControlsFocusTarget = "center"
                             showControls = true
                             true
                         } else false
                     }
                     Key.DirectionUp -> {
-                        if (!hasOverlay) {
-                            if (session.isLive && session.currentIndex > 0) {
-                                onSwitchEpisode(session.currentIndex - 1)
-                            } else {
-                                showEpisodePicker = true
-                            }
-                            true
-                        } else false
+                        if (session.isLive && session.currentIndex > 0) {
+                            onSwitchEpisode(session.currentIndex - 1)
+                        } else {
+                            showEpisodePicker = true
+                        }
+                        true
                     }
                     Key.DirectionDown -> {
-                        if (!hasOverlay) {
-                            if (session.isLive && session.currentIndex + 1 < session.episodes.size) {
-                                onSwitchEpisode(session.currentIndex + 1)
-                            } else {
-                                showControls = !showControls
-                            }
-                            true
-                        } else false
-                    }
-                    Key.Menu -> {
-                        if (showEpisodePicker || showSettingsSheet) {
-                            showEpisodePicker = false
-                            showSettingsSheet = false
+                        if (session.isLive && session.currentIndex + 1 < session.episodes.size) {
+                            onSwitchEpisode(session.currentIndex + 1)
                         } else {
+                            tvControlsFocusTarget = "bottom"
                             showControls = true
-                            showEpisodePicker = true
                         }
                         true
                     }
@@ -6103,9 +6156,9 @@ fun Media3PlayerOverlay(
             }
 
             // 2. 全屏手势层（单击唤醒/隐藏悬浮控件、双击暂停/播放、长按2x倍速、左右滑动快进、上下滑动亮度/音量）
-            LaunchedEffect(isLocked, showControls, activeBottomPanel) {
-                if (showControls && activeBottomPanel.isEmpty() && !showEpisodePicker && !showSettingsSheet && !showSleepDialog) {
-                    kotlinx.coroutines.delay(if (isLocked) 3000L else 5000L)
+            LaunchedEffect(isLocked, showControls, activeBottomPanel, tvControlInteractionNonce) {
+                if (showControls && activeBottomPanel.isEmpty() && !showEpisodePicker && !showSettingsSheet && !showSleepDialog && !showSubtitleDialog && !showCastDialog) {
+                    kotlinx.coroutines.delay(if (isLocked) 3000L else if (tvPlayerMode) 8000L else 5000L)
                     showControls = false
                 }
             }
@@ -6274,8 +6327,8 @@ fun Media3PlayerOverlay(
                 }
             }
 
-            // 左侧锁屏图标
-            if (showControls) {
+            // 左侧锁屏图标（仅触屏手机/平板显示，TV 遥控模式隐藏避免误触）
+            if (showControls && !tvPlayerMode) {
                 IconButton(
                     onClick = { isLocked = !isLocked },
                     modifier = Modifier.align(Alignment.CenterStart).padding(start = 12.dp)
@@ -6432,19 +6485,15 @@ if (showDownloaderPickerDialog) {
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
+                    TvPlayerIconButton(
+                        icon = androidx.compose.material.icons.Icons.Filled.ArrowBack,
+                        contentDescription = "返回",
                         onClick = {
                             applySystemBars(false)
                             activity?.requestedOrientation = if (isTvDevice) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                             onClose()
                         }
-                    ) {
-                        Icon(
-                            androidx.compose.material.icons.Icons.Filled.ArrowBack,
-                            contentDescription = "返回",
-                            tint = Color.White
-                        )
-                    }
+                    )
                     Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                         Text(
                             text = mainTitle,
@@ -6497,21 +6546,19 @@ if (showDownloaderPickerDialog) {
                         )
                     }
                     // 顶部右上角 1：睡眠定时（月亮图标）
-                    IconButton(onClick = { showSleepDialog = true }) {
-                        Icon(
-                            androidx.compose.material.icons.Icons.Filled.DarkMode,
-                            contentDescription = "睡眠定时",
-                            tint = if (sleepMinutes != 0) Color(0xFFF6C453) else Color.White
-                        )
-                    }
+                    TvPlayerIconButton(
+                        icon = androidx.compose.material.icons.Icons.Filled.DarkMode,
+                        contentDescription = "睡眠定时",
+                        tint = if (sleepMinutes != 0) Color(0xFFF6C453) else Color.White,
+                        onClick = { showSleepDialog = true }
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
                     // 顶部右上角 2：选集（列表图标）
-                    IconButton(onClick = { showEpisodePicker = true }) {
-                        Icon(
-                            androidx.compose.material.icons.Icons.Filled.FormatListBulleted,
-                            contentDescription = "选集",
-                            tint = Color.White
-                        )
-                    }
+                    TvPlayerIconButton(
+                        icon = androidx.compose.material.icons.Icons.Filled.FormatListBulleted,
+                        contentDescription = "选集",
+                        onClick = { showEpisodePicker = true }
+                    )
                 }
             }
 
@@ -6522,46 +6569,34 @@ if (showDownloaderPickerDialog) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val prevEnabled = !session.isLive && session.episodes.size > 1 && session.currentIndex > 0
-                    IconButton(
+                    TvPlayerIconButton(
+                        icon = Icons.Default.SkipPrevious,
+                        contentDescription = "上一集",
                         enabled = prevEnabled,
-                        onClick = { onSwitchEpisode(session.currentIndex - 1) },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .background(Color.Black.copy(alpha = 0.48f), CircleShape)
-                    ) {
-                        Icon(
-                            Icons.Default.SkipPrevious,
-                            contentDescription = "上一集",
-                            tint = if (prevEnabled) Color.White else Color.White.copy(alpha = 0.35f)
-                        )
-                    }
-                    IconButton(
-                        onClick = { engineTogglePlay() },
-                        modifier = Modifier
-                            .size(62.dp)
-                            .background(Color.Black.copy(alpha = 0.56f), CircleShape)
-                    ) {
-                        Icon(
-                            if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (isPlaying) "暂停" else "播放",
-                            tint = Color.White,
-                            modifier = Modifier.size(34.dp)
-                        )
-                    }
+                        buttonSize = 52.dp,
+                        iconSize = 26.dp,
+                        bgAlpha = 0.52f,
+                        onClick = { onSwitchEpisode(session.currentIndex - 1) }
+                    )
+                    TvPlayerIconButton(
+                        icon = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (isPlaying) "暂停" else "播放",
+                        buttonSize = 66.dp,
+                        iconSize = 36.dp,
+                        bgAlpha = 0.62f,
+                        modifier = Modifier.focusRequester(centerPlayFocusRequester),
+                        onClick = { engineTogglePlay() }
+                    )
                     val nextEnabled = !session.isLive && session.episodes.size > 1 && session.currentIndex < session.episodes.lastIndex
-                    IconButton(
+                    TvPlayerIconButton(
+                        icon = Icons.Default.SkipNext,
+                        contentDescription = "下一集",
                         enabled = nextEnabled,
-                        onClick = { onSwitchEpisode(session.currentIndex + 1) },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .background(Color.Black.copy(alpha = 0.48f), CircleShape)
-                    ) {
-                        Icon(
-                            Icons.Default.SkipNext,
-                            contentDescription = "下一集",
-                            tint = if (nextEnabled) Color.White else Color.White.copy(alpha = 0.35f)
-                        )
-                    }
+                        buttonSize = 52.dp,
+                        iconSize = 26.dp,
+                        bgAlpha = 0.52f,
+                        onClick = { onSwitchEpisode(session.currentIndex + 1) }
+                    )
                 }
             }
 
@@ -6752,13 +6787,46 @@ if (showDownloaderPickerDialog) {
                                     isSeeking = false
                                 },
                                 valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat(),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .then(if (tvPlayerMode) Modifier.focusProperties { canFocus = false } else Modifier)
                             )
                             Text(formatTimeMs(durationMs), color = Color.White, style = MaterialTheme.typography.labelMedium)
                         }
                     }
 
-                   LazyRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) { item { BottomBarIcon(Icons.Filled.Refresh, "刷新") { val cur = engineCurrentPosMs().coerceAtLeast(currentPosMs); if (cur > 0L) { pendingRefreshResumeMs = cur; if (!incognitoPlay && !session.isLive && session.vodId.isNotBlank() && durationMs > 0L) { val epName = session.episodes.getOrNull(session.currentIndex)?.name.orEmpty(); val epKey = PlayerPrefs.buildEpisodeProgressKey(session.sourceKey, session.vodId, session.title, epName, session.currentIndex); PlayerPrefs.updateWatchProgress(context, session.sourceKey, session.vodId, cur, durationMs); PlayerPrefs.saveEpisodeProgress(context, epKey, cur, durationMs) } }; resolving = true; if (useMpv) mpvViewRef?.stop() else { exoPlayer.stop(); exoPlayer.clearMediaItems() }; reloadNonce += 1; Toast.makeText(context, "正在刷新播放流...", Toast.LENGTH_SHORT).show() } }; item { BottomBarIcon(Icons.Filled.Memory, if (useMpv) "MPV" else "Exo", active = useMpv) { switchPlayerEngine(if (useMpv) "exo" else "mpv") } }; if (useMpv) { item { BottomBarIcon(Icons.Filled.Tune, if (mpvDecodeMode == "sw") "软解" else "硬解", active = mpvDecodeMode == "sw") { val next = mpvViewRef?.cycleDecodeMode() ?: if (mpvDecodeMode == "sw") "hw" else "sw"; mpvDecodeMode = next; Toast.makeText(context, if (next == "sw") "MPV 已切软解（杜比视界原色映射）" else "MPV 已切硬解（省电流畅）", Toast.LENGTH_SHORT).show() } } }; item { BottomBarIcon(if (loudnessPercent <= 1f) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, "音量", active = activeBottomPanel == "volume") { activeBottomPanel = if (activeBottomPanel == "volume") "" else "volume" } }; item { BottomBarIcon(Icons.Filled.ChatBubbleOutline, "弹幕", active = danmakuEnabled) { danmakuEnabled = !danmakuEnabled; PlayerPrefs.setDanmakuEnabled(context, danmakuEnabled); val tip = if (!danmakuEnabled) "已关闭弹幕" else if (danmakuItems.isNotEmpty()) "已开启弹幕（${danmakuSource.ifBlank { "在线" }} · ${danmakuItems.size}条）" else "已开启弹幕（当前片源暂未匹配到弹幕，可在设置配置弹幕API）"; Toast.makeText(context, tip, Toast.LENGTH_SHORT).show() } }; item { BottomBarIcon(Icons.Filled.Subtitles, "字幕", active = showSubtitleDialog) { showSubtitleDialog = true } }; item { BottomBarIcon(Icons.Filled.SkipPrevious, if (skipIntroSec > 0) "片头${skipIntroSec}s" else "片头", active = skipIntroSec > 0, onLongClick = { if (skipIntroSec > 0) { skipIntroSec = 0; PlayerPrefs.setIntroSkipSec(context, skipSeriesKey, 0); Toast.makeText(context, "已取消本剧跳过片头记录", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "当前未设置片头跳过", Toast.LENGTH_SHORT).show() } }) { val livePosSec = (engineCurrentPosMs() / 1000L).toInt(); if (livePosSec > 0) { skipIntroSec = livePosSec; PlayerPrefs.setIntroSkipSec(context, skipSeriesKey, livePosSec); Toast.makeText(context, "已记录本剧跳过片头 ${formatTimeMs(livePosSec * 1000L)}（长按取消）", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "请先播放到片头结束位置再点击", Toast.LENGTH_SHORT).show() } } }; item { BottomBarIcon(Icons.Filled.SkipNext, if (skipOutroSec > 0) "片尾${skipOutroSec}s" else "片尾", active = skipOutroSec > 0, onLongClick = { if (skipOutroSec > 0) { skipOutroSec = 0; PlayerPrefs.setOutroSkipSec(context, skipSeriesKey, 0); Toast.makeText(context, "已取消本剧跳过片尾记录", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "当前未设置片尾跳过", Toast.LENGTH_SHORT).show() } }) { val livePosSec = (engineCurrentPosMs() / 1000L).toInt(); val liveDurSec = (engineDurationMs() / 1000L).toInt(); val remSec = (liveDurSec - livePosSec).coerceAtLeast(0); if (liveDurSec > 0 && remSec > 0) { skipOutroSec = remSec; PlayerPrefs.setOutroSkipSec(context, skipSeriesKey, remSec); Toast.makeText(context, "已记录本剧跳过片尾：最后 ${formatTimeMs(remSec * 1000L)}（长按取消）", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "请先播放到片尾开始位置再点击", Toast.LENGTH_SHORT).show() } } }; item { BottomBarIcon(Icons.Filled.BarChart, "详情", active = activeBottomPanel == "info") { activeBottomPanel = if (activeBottomPanel == "info") "" else "info" } }; item { BottomBarIcon(Icons.Filled.AspectRatio, "比例", active = activeBottomPanel == "aspect") { activeBottomPanel = if (activeBottomPanel == "aspect") "" else "aspect" } }; item { BottomBarIcon(Icons.Filled.Audiotrack, "音轨", active = activeBottomPanel == "audio") { activeBottomPanel = if (activeBottomPanel == "audio") "" else "audio" } }; item { BottomBarIcon(Icons.Filled.Download, "下载") { triggerExternalDownload() } }; item { BottomBarIcon(Icons.Filled.VisibilityOff, "无痕", active = incognitoPlay) { incognitoPlay = !incognitoPlay; Toast.makeText(context, if (incognitoPlay) "已开启无痕播放" else "已关闭无痕播放", Toast.LENGTH_SHORT).show() } }; item { BottomBarIcon(Icons.Filled.Speed, if (speed == 1.0f) "倍速" else "${speed}x", active = activeBottomPanel == "speed" || speed != 1.0f) { activeBottomPanel = if (activeBottomPanel == "speed") "" else "speed" } }; item { BottomBarIcon(Icons.Filled.Cast, "投屏", active = showCastDialog) { showCastDialog = true; if (!dlnaScanning && dlnaDevices.isEmpty()) { dlnaScanning = true; playerScope.launch { val arr = runCatching { SolisNative.call("dlna_discover") as? JSONArray }.getOrNull(); val list = mutableListOf<JSONObject>(); if (arr != null) for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { list.add(it) }; dlnaDevices = list; dlnaScanning = false } } } }; item { BottomBarIcon(Icons.Filled.ScreenRotation, if (isLandscape) "竖屏" else "横屏", active = isLandscape) { manualOrientation = true; isLandscape = !isLandscape; activity?.requestedOrientation = if (isLandscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT } }; item { BottomBarIcon(Icons.Filled.OpenInNew, "外置") { val playLink = resolvedUrl.orEmpty().ifBlank { session.directUrl }; if (playLink.isNotBlank()) { enginePause(); runCatching { val intent = Intent(Intent.ACTION_VIEW).apply { setDataAndType(Uri.parse(playLink), "video/*") }; context.startActivity(Intent.createChooser(intent, "选择外部播放器")) } } else { Toast.makeText(context, "当前没有可播放的视频直链", Toast.LENGTH_SHORT).show() } } } }
+                   Row(
+                       modifier = Modifier
+                           .fillMaxWidth()
+                           .horizontalScroll(rememberScrollState())
+                           .padding(vertical = 4.dp),
+                       horizontalArrangement = Arrangement.spacedBy(6.dp),
+                       verticalAlignment = Alignment.CenterVertically
+                   ) {
+                       BottomBarIcon(Icons.Filled.Refresh, "刷新", modifier = if (tvPlayerMode) Modifier.focusRequester(bottomFirstFocusRequester) else Modifier) { val cur = engineCurrentPosMs().coerceAtLeast(currentPosMs); if (cur > 0L) { pendingRefreshResumeMs = cur; if (!incognitoPlay && !session.isLive && session.vodId.isNotBlank() && durationMs > 0L) { val epName = session.episodes.getOrNull(session.currentIndex)?.name.orEmpty(); val epKey = PlayerPrefs.buildEpisodeProgressKey(session.sourceKey, session.vodId, session.title, epName, session.currentIndex); PlayerPrefs.updateWatchProgress(context, session.sourceKey, session.vodId, cur, durationMs); PlayerPrefs.saveEpisodeProgress(context, epKey, cur, durationMs) } }; resolving = true; if (useMpv) mpvViewRef?.stop() else { exoPlayer.stop(); exoPlayer.clearMediaItems() }; reloadNonce += 1; Toast.makeText(context, "正在刷新播放流...", Toast.LENGTH_SHORT).show() }
+                       BottomBarIcon(Icons.Filled.Memory, if (useMpv) "MPV" else "Exo", active = useMpv) { switchPlayerEngine(if (useMpv) "exo" else "mpv") }
+                       if (useMpv) {
+                           BottomBarIcon(Icons.Filled.Tune, if (mpvDecodeMode == "sw") "软解" else "硬解", active = mpvDecodeMode == "sw") { val next = mpvViewRef?.cycleDecodeMode() ?: if (mpvDecodeMode == "sw") "hw" else "sw"; mpvDecodeMode = next; Toast.makeText(context, if (next == "sw") "MPV 已切软解（杜比视界原色映射）" else "MPV 已切硬解（省电流畅）", Toast.LENGTH_SHORT).show() }
+                       }
+                       BottomBarIcon(if (loudnessPercent <= 1f) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, "音量", active = activeBottomPanel == "volume") { activeBottomPanel = if (activeBottomPanel == "volume") "" else "volume" }
+                       BottomBarIcon(Icons.Filled.ChatBubbleOutline, "弹幕", active = danmakuEnabled) { danmakuEnabled = !danmakuEnabled; PlayerPrefs.setDanmakuEnabled(context, danmakuEnabled); val tip = if (!danmakuEnabled) "已关闭弹幕" else if (danmakuItems.isNotEmpty()) "已开启弹幕（${danmakuSource.ifBlank { "在线" }} · ${danmakuItems.size}条）" else "已开启弹幕（当前片源暂未匹配到弹幕，可在设置配置弹幕API）"; Toast.makeText(context, tip, Toast.LENGTH_SHORT).show() }
+                       BottomBarIcon(Icons.Filled.Subtitles, "字幕", active = showSubtitleDialog) { showSubtitleDialog = true }
+                       BottomBarIcon(Icons.Filled.SkipPrevious, if (skipIntroSec > 0) "片头${skipIntroSec}s" else "片头", active = skipIntroSec > 0, onLongClick = { if (skipIntroSec > 0) { skipIntroSec = 0; PlayerPrefs.setIntroSkipSec(context, skipSeriesKey, 0); Toast.makeText(context, "已取消本剧跳过片头记录", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "当前未设置片头跳过", Toast.LENGTH_SHORT).show() } }) { val livePosSec = (engineCurrentPosMs() / 1000L).toInt(); if (livePosSec > 0) { skipIntroSec = livePosSec; PlayerPrefs.setIntroSkipSec(context, skipSeriesKey, livePosSec); Toast.makeText(context, "已记录本剧跳过片头 ${formatTimeMs(livePosSec * 1000L)}（长按取消）", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "请先播放到片头结束位置再点击", Toast.LENGTH_SHORT).show() } }
+                       BottomBarIcon(Icons.Filled.SkipNext, if (skipOutroSec > 0) "片尾${skipOutroSec}s" else "片尾", active = skipOutroSec > 0, onLongClick = { if (skipOutroSec > 0) { skipOutroSec = 0; PlayerPrefs.setOutroSkipSec(context, skipSeriesKey, 0); Toast.makeText(context, "已取消本剧跳过片尾记录", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "当前未设置片尾跳过", Toast.LENGTH_SHORT).show() } }) { val livePosSec = (engineCurrentPosMs() / 1000L).toInt(); val liveDurSec = (engineDurationMs() / 1000L).toInt(); val remSec = (liveDurSec - livePosSec).coerceAtLeast(0); if (liveDurSec > 0 && remSec > 0) { skipOutroSec = remSec; PlayerPrefs.setOutroSkipSec(context, skipSeriesKey, remSec); Toast.makeText(context, "已记录本剧跳过片尾：最后 ${formatTimeMs(remSec * 1000L)}（长按取消）", Toast.LENGTH_SHORT).show() } else { Toast.makeText(context, "请先播放到片尾开始位置再点击", Toast.LENGTH_SHORT).show() } }
+                       BottomBarIcon(Icons.Filled.BarChart, "详情", active = activeBottomPanel == "info") { activeBottomPanel = if (activeBottomPanel == "info") "" else "info" }
+                       BottomBarIcon(Icons.Filled.AspectRatio, "比例", active = activeBottomPanel == "aspect") { activeBottomPanel = if (activeBottomPanel == "aspect") "" else "aspect" }
+                       BottomBarIcon(Icons.Filled.Audiotrack, "音轨", active = activeBottomPanel == "audio") { activeBottomPanel = if (activeBottomPanel == "audio") "" else "audio" }
+                       if (!tvPlayerMode) {
+                           BottomBarIcon(Icons.Filled.Download, "下载") { triggerExternalDownload() }
+                       }
+                       BottomBarIcon(Icons.Filled.VisibilityOff, "无痕", active = incognitoPlay) { incognitoPlay = !incognitoPlay; Toast.makeText(context, if (incognitoPlay) "已开启无痕播放" else "已关闭无痕播放", Toast.LENGTH_SHORT).show() }
+                       BottomBarIcon(Icons.Filled.Speed, if (speed == 1.0f) "倍速" else "${speed}x", active = activeBottomPanel == "speed" || speed != 1.0f) { activeBottomPanel = if (activeBottomPanel == "speed") "" else "speed" }
+                       BottomBarIcon(Icons.Filled.Cast, "投屏", active = showCastDialog) { showCastDialog = true; if (!dlnaScanning && dlnaDevices.isEmpty()) { dlnaScanning = true; playerScope.launch { val arr = runCatching { SolisNative.call("dlna_discover") as? JSONArray }.getOrNull(); val list = mutableListOf<JSONObject>(); if (arr != null) for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { list.add(it) }; dlnaDevices = list; dlnaScanning = false } } }
+                       if (!tvPlayerMode) {
+                           BottomBarIcon(Icons.Filled.ScreenRotation, if (isLandscape) "竖屏" else "横屏", active = isLandscape) { manualOrientation = true; isLandscape = !isLandscape; activity?.requestedOrientation = if (isLandscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT }
+                       }
+                       BottomBarIcon(Icons.Filled.OpenInNew, "外置") { val playLink = resolvedUrl.orEmpty().ifBlank { session.directUrl }; if (playLink.isNotBlank()) { enginePause(); runCatching { val intent = Intent(Intent.ACTION_VIEW).apply { setDataAndType(Uri.parse(playLink), "video/*") }; context.startActivity(Intent.createChooser(intent, "选择外部播放器")) } } else { Toast.makeText(context, "当前没有可播放的视频直链", Toast.LENGTH_SHORT).show() } }
+                   }
                 }
             }
 
