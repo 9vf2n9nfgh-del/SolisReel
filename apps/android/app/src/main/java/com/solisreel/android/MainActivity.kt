@@ -691,6 +691,52 @@ fun SolisMainApp(
     var quickSubName by remember { mutableStateOf("") }
     var quickSubUrl by remember { mutableStateOf("") }
     var importingQuickSub by remember { mutableStateOf(false) }
+    var showMusicImportDialog by remember { mutableStateOf(false) }
+    var musicImportName by remember { mutableStateOf("") }
+    var musicImportUrl by remember { mutableStateOf("") }
+    var importingMusicSub by remember { mutableStateOf(false) }
+    var musicRefreshTick by remember { mutableIntStateOf(0) }
+    val musicLocalPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                importingMusicSub = true
+                runCatching {
+                    var displayName = "music_${System.currentTimeMillis()}.js"
+                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) {
+                                val n = cursor.getString(idx)
+                                if (!n.isNullOrBlank()) displayName = n
+                            }
+                        }
+                    }
+                    val resolvedPath = resolveLocalImportPath(context, uri, displayName)
+                    val groupLabel = musicImportName.trim().let {
+                        if (it.isBlank()) "音乐音源" else if (isAudioMusicSource(it)) it else "音乐·$it"
+                    }
+                    val res = withContext(Dispatchers.IO) {
+                        SolisNative.call("import_subscription", JSONObject().apply {
+                            put("url", resolvedPath)
+                            put("name", groupLabel)
+                        }) as? JSONObject
+                    }
+                    val cnt = res?.optInt("source_count", res.optInt("sources_added", 0)) ?: 0
+                    Toast.makeText(context, "音源导入成功：共 $cnt 条（归入 $groupLabel）", Toast.LENGTH_LONG).show()
+                    musicImportName = ""
+                    musicImportUrl = ""
+                    showMusicImportDialog = false
+                    musicRefreshTick++
+                    homeRefreshTick++
+                }.onFailure {
+                    Toast.makeText(context, "本地音源导入失败: ${it.message}", Toast.LENGTH_SHORT).show()
+                }
+                importingMusicSub = false
+            }
+        }
+    }
     var homeRefreshTick by remember { mutableIntStateOf(0) }
     var quickPendingLocal by remember { mutableStateOf<Pair<String, String>?>(null) }
     var quickExistingGroups by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -1209,7 +1255,7 @@ quickPendingLocal = Pair(displayName, resolvedPath)
         if (showQuickSubDialog) {
         AlertDialog(
             onDismissRequest = { if (!importingQuickSub) showQuickSubDialog = false },
-            title = { Text("添加订阅") },
+            title = { Text("添加视频订阅") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -1428,12 +1474,87 @@ quickPendingLocal = Pair(displayName, resolvedPath)
         MusicHubScreen(
             onBack = { showMusicHub = false },
             onOpenImport = {
-                showMusicHub = false
-                showQuickSubDialog = true
+                showMusicImportDialog = true
             },
             onStartMusicSession = {
                 showMusicHub = false
                 showMusicPlayer = true
+            },
+            refreshKey = musicRefreshTick
+        )
+    }
+    if (showMusicImportDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!importingMusicSub) showMusicImportDialog = false },
+            title = { Text("导入音乐音源") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "仅用于音乐中心（支持洛雪音源 .js 链接或本地 .js 文件，与视频源彻底隔离）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = musicImportName,
+                        onValueChange = { musicImportName = it },
+                        label = { Text("音源分组名称（可选，默认：音乐音源）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = musicImportUrl,
+                        onValueChange = { musicImportUrl = it },
+                        label = { Text("在线音源链接（.js / 音乐订阅地址）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        enabled = !importingMusicSub,
+                        onClick = { musicLocalPicker.launch(arrayOf("*/*")) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("从本地文件导入洛雪音源 (.js / .json)")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !importingMusicSub && musicImportUrl.isNotBlank(),
+                    onClick = {
+                        val urlText = musicImportUrl.trim()
+                        val groupLabel = musicImportName.trim().let {
+                            if (it.isBlank()) "音乐音源" else if (isAudioMusicSource(it)) it else "音乐·$it"
+                        }
+                        scope.launch {
+                            importingMusicSub = true
+                            runCatching {
+                                val res = withContext(Dispatchers.IO) {
+                                    SolisNative.call("import_subscription", JSONObject().apply {
+                                        put("url", urlText)
+                                        put("name", groupLabel)
+                                    }) as? JSONObject
+                                }
+                                val cnt = res?.optInt("source_count", res.optInt("sources_added", 0)) ?: 0
+                                Toast.makeText(context, "音源导入成功：共 $cnt 条", Toast.LENGTH_SHORT).show()
+                                musicImportName = ""
+                                musicImportUrl = ""
+                                showMusicImportDialog = false
+                                musicRefreshTick++
+                                homeRefreshTick++
+                            }.onFailure {
+                                Toast.makeText(context, "音源导入失败: ${it.message}", Toast.LENGTH_SHORT).show()
+                            }
+                            importingMusicSub = false
+                        }
+                    }
+                ) {
+                    Text(if (importingMusicSub) "导入中..." else "导入在线音源")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !importingMusicSub, onClick = { showMusicImportDialog = false }) {
+                    Text("取消")
+                }
             }
         )
     }
@@ -3893,66 +4014,196 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
         }
                     }
             1 -> {
-        Text("订阅与源", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        OutlinedTextField(
-            value = subscriptionName,
-            onValueChange = { subscriptionName = it },
-            label = { Text("订阅名称（可选）") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true
-        )
-        OutlinedTextField(
-            value = subscriptionUrl,
-            onValueChange = { subscriptionUrl = it },
-            label = { Text("订阅配置地址（在线接口 / 本地文件）") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true
-        )
-        Button(
-            onClick = {
-                if (subscriptionUrl.isBlank()) return@Button
+        var sourceSubTab by remember { mutableIntStateOf(0) } // 0=视频源, 1=音乐音源
+        var musicSubName by remember { mutableStateOf("") }
+        var musicSubUrl by remember { mutableStateOf("") }
+        val settingsMusicLocalLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            if (uri != null) {
                 scope.launch {
                     runCatching {
-                        val res = SolisNative.call(
-                            "import_subscription",
-                            JSONObject().apply {
-                                put("url", subscriptionUrl.trim())
-                                if (subscriptionName.isNotBlank()) {
-                                    put("name", subscriptionName.trim())
+                        var displayName = "music_${System.currentTimeMillis()}.js"
+                        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (idx >= 0) {
+                                    val n = cursor.getString(idx)
+                                    if (!n.isNullOrBlank()) displayName = n
                                 }
                             }
-                        ) as? JSONObject
-                        val obj = res ?: JSONObject(); val totalSources = obj.optInt("source_count", obj.optInt("sources_added", 0))
-                        val spiders = obj.optInt("spider_jar_count", 0) + obj.optInt("spider_js_count", 0) + obj.optInt("spider_py_count", 0)
-                        val lives = obj.optInt("live_count", obj.optInt("lives_added", 0))
-                        Toast.makeText(
-                            context,
-                            "导入成功：点播 $totalSources（含蜘蛛 $spiders）/ 直播 $lives",
-                            Toast.LENGTH_LONG
-                        ).show(); managerRefreshKey++; onSourcesUpdated()
+                        }
+                        val resolvedPath = resolveLocalImportPath(context, uri, displayName)
+                        val groupLabel = musicSubName.trim().let {
+                            if (it.isBlank()) "音乐音源" else if (isAudioMusicSource(it)) it else "音乐·$it"
+                        }
+                        val res = withContext(Dispatchers.IO) {
+                            SolisNative.call("import_subscription", JSONObject().apply {
+                                put("url", resolvedPath)
+                                put("name", groupLabel)
+                            }) as? JSONObject
+                        }
+                        val cnt = res?.optInt("source_count", res.optInt("sources_added", 0)) ?: 0
+                        Toast.makeText(context, "音源导入成功：共 $cnt 条（归入 $groupLabel）", Toast.LENGTH_LONG).show()
+                        musicSubName = ""
+                        musicSubUrl = ""
+                        managerRefreshKey++
+                        onSourcesUpdated()
                     }.onFailure {
-                        Toast.makeText(context, "订阅导入失败: ${it.message}", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "本地音源导入失败: ${it.message}", Toast.LENGTH_SHORT).show()
                     }
                 }
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("导入订阅")
+            }
         }
-        OutlinedButton(
-            onClick = { localSourceLauncher.launch(arrayOf("*/*")) },
-            modifier = Modifier.fillMaxWidth()
+        Text("订阅与源（视频源 / 音源独立管理）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("从本地文件导入")
+            listOf("视频源管理", "音乐音源管理").forEachIndexed { idx, label ->
+                val active = sourceSubTab == idx
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { sourceSubTab = idx }
+                ) {
+                    Text(
+                        text = label,
+                        color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 10.dp)
+                    )
+                }
+            }
         }
-HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-SubscriptionManagerSection(
-refreshKey = managerRefreshKey,
-onSourcesChanged = {
-managerRefreshKey++
-onSourcesUpdated()
-}
-)
+        if (sourceSubTab == 0) {
+            OutlinedTextField(
+                value = subscriptionName,
+                onValueChange = { subscriptionName = it },
+                label = { Text("视频订阅名称（可选）") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = subscriptionUrl,
+                onValueChange = { subscriptionUrl = it },
+                label = { Text("视频订阅地址（TVBox 在线接口 / 多仓 / M3U）") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            Button(
+                onClick = {
+                    if (subscriptionUrl.isBlank()) return@Button
+                    scope.launch {
+                        runCatching {
+                            val res = SolisNative.call(
+                                "import_subscription",
+                                JSONObject().apply {
+                                    put("url", subscriptionUrl.trim())
+                                    if (subscriptionName.isNotBlank()) {
+                                        put("name", subscriptionName.trim())
+                                    }
+                                }
+                            ) as? JSONObject
+                            val obj = res ?: JSONObject(); val totalSources = obj.optInt("source_count", obj.optInt("sources_added", 0))
+                            val spiders = obj.optInt("spider_jar_count", 0) + obj.optInt("spider_js_count", 0) + obj.optInt("spider_py_count", 0)
+                            val lives = obj.optInt("live_count", obj.optInt("lives_added", 0))
+                            Toast.makeText(
+                                context,
+                                "视频源导入成功：点播 $totalSources（含蜘蛛 $spiders）/ 直播 $lives",
+                                Toast.LENGTH_LONG
+                            ).show(); managerRefreshKey++; onSourcesUpdated()
+                        }.onFailure {
+                            Toast.makeText(context, "视频订阅导入失败: ${it.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("导入视频订阅")
+            }
+            OutlinedButton(
+                onClick = { localSourceLauncher.launch(arrayOf("*/*")) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("从本地文件导入视频源")
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            SubscriptionManagerSection(
+                refreshKey = managerRefreshKey,
+                onSourcesChanged = {
+                    managerRefreshKey++
+                    onSourcesUpdated()
+                },
+                filterMode = SourceFilterMode.VIDEO
+            )
+        } else {
+            OutlinedTextField(
+                value = musicSubName,
+                onValueChange = { musicSubName = it },
+                label = { Text("音源分组名称（可选，默认：音乐音源）") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            OutlinedTextField(
+                value = musicSubUrl,
+                onValueChange = { musicSubUrl = it },
+                label = { Text("音乐音源地址（洛雪 .js 链接 / 音乐订阅）") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+            Button(
+                onClick = {
+                    if (musicSubUrl.isBlank()) return@Button
+                    val groupLabel = musicSubName.trim().let {
+                        if (it.isBlank()) "音乐音源" else if (isAudioMusicSource(it)) it else "音乐·$it"
+                    }
+                    scope.launch {
+                        runCatching {
+                            val res = withContext(Dispatchers.IO) {
+                                SolisNative.call(
+                                    "import_subscription",
+                                    JSONObject().apply {
+                                        put("url", musicSubUrl.trim())
+                                        put("name", groupLabel)
+                                    }
+                                ) as? JSONObject
+                            }
+                            val cnt = res?.optInt("source_count", res.optInt("sources_added", 0)) ?: 0
+                            Toast.makeText(context, "音乐音源导入成功：共 $cnt 条（归入 $groupLabel）", Toast.LENGTH_LONG).show()
+                            musicSubName = ""
+                            musicSubUrl = ""
+                            managerRefreshKey++
+                            onSourcesUpdated()
+                        }.onFailure {
+                            Toast.makeText(context, "音乐音源导入失败: ${it.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("导入在线音源")
+            }
+            OutlinedButton(
+                onClick = { settingsMusicLocalLauncher.launch(arrayOf("*/*")) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("从本地文件导入洛雪音源 (.js / .json)")
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            SubscriptionManagerSection(
+                refreshKey = managerRefreshKey,
+                onSourcesChanged = {
+                    managerRefreshKey++
+                    onSourcesUpdated()
+                },
+                filterMode = SourceFilterMode.MUSIC
+            )
+        }
 
             }
             2 -> {
@@ -6842,6 +7093,7 @@ private suspend fun loadVodSources(): List<VodSource> {
                val type = obj.optString("source_type").ifBlank { obj.optString("type") }
                 val baseUrl = obj.optString("base_url")
                 val group = obj.optString("group_name").trim().ifBlank { extractSourceGroup(baseUrl) }
+                if (isAudioMusicSource(name, group, key, type)) continue
                 sourceTypeByKey[key] = type; add(VodSource(key = key, name = name, type = type, group = group))
             }
         }
