@@ -116,6 +116,16 @@ private data class ParsedLxMeta(
     val songId: String
 )
 
+private fun normalizeMusicCoverUrl(raw: String): String {
+    var u = raw.trim()
+    if (u.isEmpty()) return ""
+    if (u.startsWith("//")) u = "https:$u"
+    if (u.startsWith("https://", ignoreCase = true) && u.contains("kwcdn.kuwo.cn", ignoreCase = true)) {
+        u = "http://" + u.substring("https://".length)
+    }
+    return u
+}
+
 private fun parseLxPlayMetadata(rawUrl: String, fallbackTitle: String, fallbackCover: String, routeName: String): ParsedLxMeta {
     val trimmed = rawUrl.trim()
     if (trimmed.startsWith("lxplay://", ignoreCase = true)) {
@@ -127,7 +137,7 @@ private fun parseLxPlayMetadata(rawUrl: String, fallbackTitle: String, fallbackC
             val name = info.optString("name").ifBlank { fallbackTitle }
             val singer = info.optString("singer").ifBlank { info.optString("artist") }
             val album = info.optString("albumName").ifBlank { info.optString("album") }
-            val pic = info.optString("pic").ifBlank { fallbackCover }
+            val pic = normalizeMusicCoverUrl(info.optString("pic").ifBlank { fallbackCover })
             val quality = spec.optString("quality").uppercase().ifBlank { routeName }
             val platform = spec.optString("source").ifBlank { info.optString("source") }
             val songId = info.optString("songmid").ifBlank { info.optString("id") }
@@ -149,7 +159,7 @@ private fun parseLxPlayMetadata(rawUrl: String, fallbackTitle: String, fallbackC
         title = guessedTitle.ifBlank { "未知曲目" },
         artist = guessedArtist,
         album = "",
-        coverUrl = fallbackCover,
+        coverUrl = normalizeMusicCoverUrl(fallbackCover),
         quality = routeName.ifBlank { "音频" },
         platform = "",
         songId = ""
@@ -505,6 +515,28 @@ object MusicPlaybackManager {
         }
         onServiceUpdate?.invoke()
         loadCoverAsync(meta.coverUrl)
+        if (meta.platform.equals("kw", ignoreCase = true) && meta.songId.isNotBlank()) {
+            scope.launch {
+                val resolved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val conn = URL("http://artistpicserver.kuwo.cn/pic.web?corp=kuwo&type=rid_pic&pictype=500&size=500&rid=${URLEncoder.encode(meta.songId, "UTF-8")}").openConnection() as HttpURLConnection
+                        conn.connectTimeout = 5000
+                        conn.readTimeout = 5000
+                        conn.setRequestProperty("User-Agent", "Mozilla/5.0")
+                        if (conn.responseCode == 200) {
+                            conn.inputStream.bufferedReader().use { it.readText() }.trim()
+                        } else ""
+                    }.getOrDefault("")
+                }
+                val clean = normalizeMusicCoverUrl(resolved)
+                if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+                    if (_state.value.currentIndex == safeIdx) {
+                        _state.update { it.copy(coverUrl = clean) }
+                        loadCoverAsync(clean)
+                    }
+                }
+            }
+        }
         loadLyricsAsync(meta)
 
         resolveJob?.cancel()
