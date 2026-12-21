@@ -689,7 +689,7 @@ fun SolisAmbientBackdrop(
                     .background(theme.scheme.background.copy(alpha = bgAlpha.coerceIn(0.42f, 0.94f)))
             )
         } else {
-            val motionOn = SolisMotionPrefs.enabled
+            val motionOn = SolisMotionPrefs.enabled && !com.solisreel.android.tv.TvMode.isTv(ctx)
             val phase16: Float
             val phase22: Float
             if (motionOn) {

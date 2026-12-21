@@ -1163,6 +1163,10 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                 androidx.compose.animation.AnimatedContent(
                     targetState = selectedTab,
                     transitionSpec = {
+                        if (isTvLayout) {
+                            androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(70))
+                                .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(50)))
+                        } else {
                         val dur = 260
                         when ((targetState + initialState + (System.currentTimeMillis() / 100L).toInt()).let { kotlin.math.abs(it) % 4 }) {
                             0 -> (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
@@ -1177,6 +1181,7 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                             else -> (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
                                 androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(dur)) { -it / 10 })
                                 .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)))
+                        }
                         }
                     },
                     label = "tab_random_fx"
@@ -3126,7 +3131,7 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
 shape = RoundedCornerShape(16.dp),
 border = if (cardFocused) BorderStroke(4.dp, Color.White) else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
 colors = CardDefaults.cardColors(containerColor = if (cardFocused) Color(0xFF00E5B0) else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)),
-                        elevation = CardDefaults.cardElevation(defaultElevation = if (cardFocused) 12.dp else 2.dp)
+                        elevation = CardDefaults.cardElevation(defaultElevation = if (isTvPosterWall) 0.dp else 2.dp)
                     ) {
                         Column {
                             val posterReq = remember(item.poster) { buildPosterRequest(context, item.poster) }
@@ -4074,6 +4079,7 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
         }
                 HorizontalDivider()
         MobilePlayerSettingsCard()
+        if (!TvMode.isTv(context)) {
                 HorizontalDivider()
         Text("第三方下载软件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text("配置后，在播放界面点击「下载」将直接调用手机上的下载软件（如 ADM / 1DM / 迅雷 / Aria2 等）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -4183,6 +4189,7 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
                 confirmButton = { TextButton(onClick = { showInstalledDlDialog = false }) { Text("关闭") } }
             )
         }
+        }
                     }
             1 -> {
         var sourceSubTab by remember { mutableIntStateOf(0) } // 0=视频源, 1=音乐音源
@@ -4251,7 +4258,9 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
                 }
             }
         }
+        val isTvSettingsSub = remember { TvMode.isTv(context) }
         if (sourceSubTab == 0) {
+            if (!isTvSettingsSub) {
             OutlinedTextField(
                 value = subscriptionName,
                 onValueChange = { subscriptionName = it },
@@ -4304,6 +4313,13 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
                 Text("从本地文件导入视频源")
             }
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+            } else {
+                Text(
+                    "电视端请使用左侧「扫码推源」添加视频订阅或恢复备份",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             SubscriptionManagerSection(
                 refreshKey = managerRefreshKey,
                 onSourcesChanged = {
@@ -4313,6 +4329,7 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
                 filterMode = SourceFilterMode.VIDEO
             )
         } else {
+            if (!isTvSettingsSub) {
             OutlinedTextField(
                 value = musicSubName,
                 onValueChange = { musicSubName = it },
@@ -4364,6 +4381,13 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("从本地文件导入洛雪音源 (.js / .json)")
+            }
+            } else {
+                Text(
+                    "电视端请使用左侧「扫码推源」导入音乐音源或恢复备份",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
             SubscriptionManagerSection(
@@ -7195,7 +7219,7 @@ if (showDownloaderPickerDialog) {
                 )
             }
 
-            // 选集弹窗
+            // 选集弹窗（TV 模式采用确定性 2D 行列遥控焦点控制器 + 弹跳高亮，自动定位当前集）
             if (showEpisodePicker && (session.episodes.isNotEmpty() || session.routes.isNotEmpty())) {
                 val availableRoutes = remember(session.routes, session.routeName, session.episodes) {
                     val base = session.routes.filter { it.episodes.isNotEmpty() }
@@ -7207,14 +7231,42 @@ if (showDownloaderPickerDialog) {
                 }
                 val selectedRoute = availableRoutes.firstOrNull { it.name == pickerRouteName } ?: availableRoutes.first()
                 val isCurrentRoute = selectedRoute.name == session.routeName || availableRoutes.size <= 1
+                val epCols = if (isLandscape || tvPlayerMode) 5 else 3
+                val epGridState = rememberLazyGridState()
+                val tvEpGridFocusRequester = remember { FocusRequester() }
+                var tvEpGridHasFocus by remember { mutableStateOf(false) }
+                var tvEpSelectedIdx by remember(showEpisodePicker, selectedRoute.name) {
+                    mutableIntStateOf(
+                        if (isCurrentRoute && session.currentIndex in selectedRoute.episodes.indices) session.currentIndex else 0
+                    )
+                }
+                LaunchedEffect(showEpisodePicker) {
+                    if (tvPlayerMode && showEpisodePicker) {
+                        kotlinx.coroutines.delay(90L)
+                        runCatching { tvEpGridFocusRequester.requestFocus() }
+                    }
+                }
+                LaunchedEffect(tvEpSelectedIdx, tvEpGridHasFocus, selectedRoute.episodes.size) {
+                    if (tvPlayerMode && selectedRoute.episodes.isNotEmpty()) {
+                        val safe = tvEpSelectedIdx.coerceIn(0, selectedRoute.episodes.lastIndex)
+                        if (safe != tvEpSelectedIdx) tvEpSelectedIdx = safe
+                        runCatching { epGridState.animateScrollToItem(safe) }
+                    }
+                }
                 Box(
-            modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable { showEpisodePicker = false },
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.55f))
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { showEpisodePicker = false })
+                },
             contentAlignment = Alignment.BottomCenter
         ) {
             Surface(
-                modifier = (if (isLandscape) Modifier.fillMaxWidth(0.86f) else Modifier.fillMaxWidth()).clickable {},
+                modifier = (if (isLandscape || tvPlayerMode) Modifier.fillMaxWidth(0.88f) else Modifier.fillMaxWidth())
+                    .pointerInput(Unit) { detectTapGestures(onTap = {}) },
                 shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -7243,27 +7295,48 @@ if (showDownloaderPickerDialog) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text("线路", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        LazyRow(
-                            modifier = Modifier.weight(1f),
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            items(availableRoutes) { route ->
+                            availableRoutes.forEach { route ->
                                 val isSelected = route.name == selectedRoute.name
+                                var rFocused by remember { mutableStateOf(false) }
+                                val rScale by animateFloatAsState(
+                                    targetValue = if (rFocused) 1.07f else 1f,
+                                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+                                    label = "ep_route_bounce"
+                                )
                                 Surface(
                                     shape = RoundedCornerShape(50),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                                    ),
-                                    modifier = Modifier.clickable { pickerRouteName = route.name }
+                                    color = when {
+                                        rFocused -> Color(0xFF00E5B0)
+                                        isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                                        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                    },
+                                    border = when {
+                                        rFocused -> BorderStroke(3.dp, Color.White)
+                                        isSelected -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
+                                        else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                    },
+                                    modifier = Modifier
+                                        .scale(rScale)
+                                        .clip(RoundedCornerShape(50))
+                                        .onFocusChanged { rFocused = it.isFocused || it.hasFocus }
+                                        .clickable { pickerRouteName = route.name }
                                 ) {
                                     Text(
                                         text = route.name.ifBlank { "默认线路" },
                                         style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = if (rFocused || isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        color = when {
+                                            rFocused -> Color(0xFF042219)
+                                            isSelected -> MaterialTheme.colorScheme.primary
+                                            else -> MaterialTheme.colorScheme.onSurface
+                                        },
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
@@ -7273,40 +7346,123 @@ if (showDownloaderPickerDialog) {
                         }
                     }
                     Spacer(modifier = Modifier.height(12.dp))
+                    val epGridMod = if (tvPlayerMode) {
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .focusRequester(tvEpGridFocusRequester)
+                            .onFocusChanged { st ->
+                                val f = st.isFocused || st.hasFocus
+                                tvEpGridHasFocus = f
+                                if (f && selectedRoute.episodes.isNotEmpty() && tvEpSelectedIdx !in selectedRoute.episodes.indices) {
+                                    tvEpSelectedIdx = 0
+                                }
+                            }
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type != KeyEventType.KeyDown || !tvEpGridHasFocus || selectedRoute.episodes.isEmpty()) return@onPreviewKeyEvent false
+                                val cur = tvEpSelectedIdx.coerceIn(0, selectedRoute.episodes.lastIndex)
+                                val row = cur / epCols
+                                val col = cur % epCols
+                                when (ev.key) {
+                                    Key.DirectionRight -> {
+                                        if (cur + 1 < selectedRoute.episodes.size && col + 1 < epCols) tvEpSelectedIdx = cur + 1
+                                        true
+                                    }
+                                    Key.DirectionLeft -> {
+                                        if (col > 0) tvEpSelectedIdx = cur - 1
+                                        true
+                                    }
+                                    Key.DirectionDown -> {
+                                        val next = (cur + epCols).coerceAtMost(selectedRoute.episodes.lastIndex)
+                                        if (next != cur) tvEpSelectedIdx = next
+                                        true
+                                    }
+                                    Key.DirectionUp -> {
+                                        if (row > 0) {
+                                            tvEpSelectedIdx = cur - epCols
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                                        showEpisodePicker = false
+                                        if (isCurrentRoute) onSwitchEpisode(cur) else onSwitchRoute(selectedRoute, cur)
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            }
+                            .focusable()
+                    } else {
+                        Modifier.fillMaxWidth().heightIn(max = if (isLandscape) 220.dp else 320.dp)
+                    }
+                    Box(modifier = epGridMod) {
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(if (isLandscape) 5 else 3),
-                        modifier = Modifier.fillMaxWidth().heightIn(max = if (isLandscape) 220.dp else 320.dp),
+                        columns = GridCells.Fixed(epCols),
+                        state = epGridState,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = if (tvPlayerMode) 260.dp else if (isLandscape) 220.dp else 320.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 8.dp)
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
                     ) {
                         itemsIndexed(selectedRoute.episodes) { idx, ep ->
                             val isCurrent = isCurrentRoute && idx == session.currentIndex
+                            val isEpFocused = tvPlayerMode && tvEpGridHasFocus && idx == tvEpSelectedIdx
+                            val epScale by animateFloatAsState(
+                                targetValue = if (isEpFocused) 1.06f else 1f,
+                                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+                                label = "tv_ep_bounce"
+                            )
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                border = if (isCurrent) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
-                                modifier = Modifier.fillMaxWidth().height(40.dp).clickable {
-                                    showEpisodePicker = false
-                                    if (isCurrentRoute) {
-                                        onSwitchEpisode(idx)
-                                    } else {
-                                        onSwitchRoute(selectedRoute, idx)
-                                    }
-                                }
+                                color = when {
+                                    isEpFocused -> Color(0xFF00E5B0)
+                                    isCurrent -> MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                },
+                                border = when {
+                                    isEpFocused -> BorderStroke(3.dp, Color.White)
+                                    isCurrent -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
+                                    else -> BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(42.dp)
+                                    .scale(epScale)
+                                    .then(
+                                        if (tvPlayerMode) {
+                                            Modifier.pointerInput(idx) {
+                                                detectTapGestures(onTap = {
+                                                    showEpisodePicker = false
+                                                    if (isCurrentRoute) onSwitchEpisode(idx) else onSwitchRoute(selectedRoute, idx)
+                                                })
+                                            }
+                                        } else {
+                                            Modifier.clickable {
+                                                showEpisodePicker = false
+                                                if (isCurrentRoute) onSwitchEpisode(idx) else onSwitchRoute(selectedRoute, idx)
+                                            }
+                                        }
+                                    )
                             ) {
                                 Box(modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
                                     Text(
                                         text = ep.name,
                                         style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = if (isEpFocused || isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                        color = when {
+                                            isEpFocused -> Color(0xFF042219)
+                                            isCurrent -> MaterialTheme.colorScheme.primary
+                                            else -> MaterialTheme.colorScheme.onSurface
+                                        },
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
