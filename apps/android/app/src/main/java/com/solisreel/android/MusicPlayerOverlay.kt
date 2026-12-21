@@ -1668,12 +1668,20 @@ private fun isLikelyMusicSourceName(name: String, group: String): Boolean {
 }
 
 private fun parseMusicListFromAny(raw: Any?, sourceId: String): List<MusicTrackCard> {
-    val obj = when (raw) {
-        is JSONObject -> raw
-        is String -> runCatching { JSONObject(raw) }.getOrNull()
-        else -> null
-    } ?: return emptyList()
-    val arr = obj.optJSONArray("list") ?: obj.optJSONArray("items") ?: JSONArray()
+    val arr: JSONArray = when (raw) {
+        is JSONArray -> raw
+        is JSONObject -> raw.optJSONArray("list") ?: raw.optJSONArray("items") ?: raw.optJSONArray("data") ?: JSONArray()
+        is String -> {
+            val t = raw.trim()
+            if (t.startsWith("[")) {
+                runCatching { JSONArray(t) }.getOrDefault(JSONArray())
+            } else {
+                val obj = runCatching { JSONObject(t) }.getOrNull()
+                obj?.optJSONArray("list") ?: obj?.optJSONArray("items") ?: obj?.optJSONArray("data") ?: JSONArray()
+            }
+        }
+        else -> JSONArray()
+    }
     val out = ArrayList<MusicTrackCard>(arr.length())
     for (i in 0 until arr.length()) {
         val it = arr.optJSONObject(i) ?: continue
@@ -1847,14 +1855,17 @@ fun MusicHubScreen(
         hasMore = false
         loading = true
         statusMsg = null
+        var loadErr: String? = null
         val (clsList, list) = withContext(Dispatchers.IO) {
             runCatching {
-                val res = SolisNative.call("cms_home", JSONObject().apply {
+                val res = SolisNative.call("cms_home_bundle", JSONObject().apply {
                     put("sourceKey", selectedSourceId)
                     put("source_id", selectedSourceId)
                     put("page", 1)
                 })
                 parseClassesFromAny(res) to parseMusicListFromAny(res, selectedSourceId)
+            }.onFailure { e ->
+                loadErr = e.message
             }.getOrDefault(emptyList<Pair<String, String>>() to emptyList())
         }
         categories = clsList
@@ -1866,7 +1877,7 @@ fun MusicHubScreen(
         tracks = list
         loading = false
         if (defaultLine.isBlank() && list.isEmpty()) {
-            statusMsg = "请在左上角选择音源或右上角导入音乐音源"
+            statusMsg = if (!loadErr.isNullOrBlank()) "音源加载失败：$loadErr" else "该音源暂未返回线路，请切换其他音源试试"
         }
     }
 
