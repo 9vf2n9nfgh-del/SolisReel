@@ -311,7 +311,68 @@ fun SearchScreen(
         results.filter { it.sourceName == selectedSourceFilter }
     }
 
+    val isTvSearch = remember { com.solisreel.android.tv.TvMode.isTv(context) }
+    val openTvSearchResult: (SearchVodItem) -> Unit = { item ->
+        scope.launch {
+            isLoadingDetail = true
+            errorMessage = null
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    SolisNative.call("cms_detail", JSONObject().apply {
+                        put("source_id", item.sourceKey)
+                        put("sourceKey", item.sourceKey)
+                        put("vod_id", item.id)
+                        put("id", item.id)
+                    })?.toString().orEmpty()
+                }
+                val detail = parseSearchDetail(raw, item)
+                if (detail.routes.isEmpty()) {
+                    errorMessage = "暂无可用播放线路"
+                } else {
+                    val constructedDetail = VodDetail(
+                        id = item.id,
+                        title = detail.title.ifBlank { item.title },
+                        poster = detail.poster.ifBlank { item.poster },
+                        description = detail.description,
+                        sourceKey = item.sourceKey,
+                        routes = detail.routes.map { VodRoute(it.name, it.episodes) }
+                    )
+                    if (onOpenDetail != null) onOpenDetail(constructedDetail) else detailData = constructedDetail
+                }
+            } catch (e: Throwable) {
+                errorMessage = "获取详情失败: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                isLoadingDetail = false
+            }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
+        if (isTvSearch) {
+            com.solisreel.android.tv.TvSearchScreen(
+                query = query,
+                onQueryChange = { query = it },
+                history = history,
+                onClearHistory = {
+                    history = emptyList()
+                    saveSearchHistory(context, emptyList())
+                },
+                results = results,
+                isSearching = isSearching,
+                searchDoneCount = searchDoneCount,
+                searchTotalCount = searchTotalCount,
+                searchAllGroups = searchAllGroups,
+                onToggleSearchAllGroups = {
+                    searchAllGroups = !searchAllGroups
+                    if (query.isNotBlank()) runSearch(query)
+                },
+                selectedSourceFilter = selectedSourceFilter,
+                onSelectSourceFilter = { selectedSourceFilter = it },
+                errorMessage = errorMessage,
+                onRunSearch = { kw -> runSearch(kw) },
+                onOpenResult = openTvSearchResult
+            )
+        } else {
         Column(modifier = Modifier.fillMaxSize()) {
             // 顶部搜索栏 + 状态条
             Column(
@@ -632,6 +693,7 @@ if (item.sourceName.isNotBlank()) {
                     }
                 }
             }
+        }
         }
         
         if (isSearching && results.isEmpty() || isLoadingDetail) {

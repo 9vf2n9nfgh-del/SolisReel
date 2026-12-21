@@ -1191,16 +1191,7 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                             onOpenDetail = { detail -> activeDetail = detail }, onDetailLoadingChange = { activeDetailLoadingRoutes = it }
                         )
                     }
-                    1 -> if (TvMode.isTv(context)) {
-                        com.solisreel.android.tv.TvSearchScreen(
-                            initialQuery = pendingSearchQuery,
-                            onConsumeInitialQuery = { pendingSearchQuery = null },
-                            onOpenDetail = { detail -> activeDetail = detail },
-                            onDetailLoadingChange = { activeDetailLoadingRoutes = it },
-                            onBack = { selectedTab = 0 }
-                        )
-                    } else {
-                        SearchScreen(
+                    1 -> SearchScreen(
                             posterColumns = posterColumns,
                             initialQuery = pendingSearchQuery,
                             onConsumeInitialQuery = { pendingSearchQuery = null },
@@ -1208,7 +1199,6 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                     isPlayerActive = (activePlayer != null),
                             onOpenDetail = { detail -> activeDetail = detail }
                         )
-                    }
                     2 -> LiveScreen(
                         onPlayChannel = { channel, backupChannels, globalLiveUa ->
                             val initialHeaders = when {
