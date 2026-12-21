@@ -3,7 +3,6 @@ package com.solisreel.android.tv
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,11 +44,14 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * TV 局域网扫码推源服务：
- * 在电视上打开二维码弹窗后，同一局域网下的手机浏览器扫码即可粘贴 TVBox/猫源/直播订阅链接推送到电视。
+ * TV 局域网扫码推源与备份恢复服务：
+ * 在电视上打开二维码弹窗后，同一局域网下的手机浏览器扫码即可：
+ * 1) 粘贴 TVBox / 猫源 / 直播订阅链接推送到电视；
+ * 2) 选择或粘贴四端通用 .json 备份文件一键推送到电视恢复。
  */
 class TvLanPushServer(
-    private val onPushSubscription: (name: String, url: String) -> Pair<Boolean, String>
+    private val onPushSubscription: (name: String, url: String) -> Pair<Boolean, String>,
+    private val onPushBackup: ((rawJson: String) -> Pair<Boolean, String>)? = null
 ) {
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
@@ -114,6 +116,18 @@ class TvLanPushServer(
         }.getOrNull()
     }
 
+    private fun readBody(input: BufferedInputStream, contentLength: Int, maxBytes: Int): String {
+        val target = contentLength.coerceIn(0, maxBytes)
+        val bodyBytes = ByteArray(target)
+        var off = 0
+        while (off < bodyBytes.size) {
+            val n = input.read(bodyBytes, off, bodyBytes.size - off)
+            if (n <= 0) break
+            off += n
+        }
+        return String(bodyBytes, 0, off, StandardCharsets.UTF_8)
+    }
+
     private fun handleClient(socket: Socket) {
         socket.use { client ->
             runCatching {
@@ -134,14 +148,7 @@ class TvLanPushServer(
                 }
                 val out = client.getOutputStream()
                 if (method == "POST" && path == "/api/push") {
-                    val bodyBytes = ByteArray(contentLength.coerceIn(0, 256 * 1024))
-                    var off = 0
-                    while (off < bodyBytes.size) {
-                        val n = input.read(bodyBytes, off, bodyBytes.size - off)
-                        if (n <= 0) break
-                        off += n
-                    }
-                    val body = String(bodyBytes, 0, off, StandardCharsets.UTF_8)
+                    val body = readBody(input, contentLength, 512 * 1024)
                     val obj = runCatching { JSONObject(body) }.getOrNull() ?: JSONObject()
                     val name = obj.optString("name", "").trim()
                     val url = obj.optString("url", "").trim()
@@ -149,6 +156,24 @@ class TvLanPushServer(
                         false to "订阅地址不能为空"
                     } else {
                         onPushSubscription(name, url)
+                    }
+                    val respJson = JSONObject().put("ok", ok).put("message", msg).toString()
+                    writeHttp(out, 200, "application/json; charset=utf-8", respJson)
+                } else if (method == "POST" && path == "/api/push_backup") {
+                    val body = readBody(input, contentLength, 10 * 1024 * 1024)
+                    val trimmed = body.trim()
+                    val rawJson = runCatching {
+                        val obj = JSONObject(trimmed)
+                        if (obj.has("raw_json") && obj.optString("raw_json").isNotBlank()) {
+                            obj.optString("raw_json")
+                        } else {
+                            trimmed
+                        }
+                    }.getOrElse { trimmed }
+                    val (ok, msg) = when {
+                        rawJson.isBlank() -> false to "备份 JSON 内容不能为空"
+                        onPushBackup == null -> false to "当前版本未启用扫码恢复备份"
+                        else -> onPushBackup.invoke(rawJson)
                     }
                     val respJson = JSONObject().put("ok", ok).put("message", msg).toString()
                     writeHttp(out, 200, "application/json; charset=utf-8", respJson)
@@ -197,35 +222,82 @@ class TvLanPushServer(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>SolisReel 曜影 TV · 扫码推送订阅</title>
+<title>SolisReel 曜影 TV · 扫码推送订阅与备份</title>
 <style>
-  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#09131a; color:#eef6fb; padding:22px; }
-  .card { max-width:480px; margin:20px auto; background:#10202b; border:1px solid rgba(255,255,255,0.12); border-radius:16px; padding:22px; box-shadow:0 16px 40px rgba(0,0,0,0.4); }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#09131a; color:#eef6fb; padding:18px; }
+  .card { max-width:500px; margin:16px auto; background:#10202b; border:1px solid rgba(255,255,255,0.12); border-radius:16px; padding:22px; box-shadow:0 16px 40px rgba(0,0,0,0.4); }
   h2 { margin:0 0 6px; font-size:20px; color:#6ee7b7; }
-  p { margin:0 0 16px; font-size:13px; color:#9eb7c7; line-height:1.5; }
+  p { margin:0 0 14px; font-size:13px; color:#9eb7c7; line-height:1.5; }
+  .tabs { display:flex; gap:8px; margin-bottom:16px; }
+  .tab { flex:1; padding:10px 8px; border-radius:10px; border:1px solid rgba(255,255,255,0.14); background:#09151d; color:#b6ccd9; font-size:14px; font-weight:600; cursor:pointer; text-align:center; }
+  .tab.active { background:#10b981; color:#042016; border-color:#34d399; }
+  .pane { display:none; }
+  .pane.active { display:block; }
   label { display:block; font-size:13px; margin:12px 0 6px; color:#cfe3ef; }
   input, textarea { width:100%; box-sizing:border-box; padding:11px 12px; border-radius:10px; border:1px solid rgba(255,255,255,0.16); background:#09151d; color:#fff; font-size:14px; }
-  textarea { min-height:84px; resize:vertical; }
-  button { margin-top:16px; width:100%; padding:12px; border:none; border-radius:10px; background:#10b981; color:#042016; font-size:15px; font-weight:700; cursor:pointer; }
-  button:disabled { opacity:0.6; }
-  #msg { margin-top:14px; font-size:13px; line-height:1.5; }
+  textarea { min-height:88px; resize:vertical; }
+  .file-box { border:1px dashed rgba(110,231,183,0.45); border-radius:10px; padding:12px; background:rgba(16,185,129,0.06); margin-bottom:10px; }
+  .file-box input[type=file] { border:none; background:transparent; padding:0; font-size:13px; }
+  button.primary { margin-top:14px; width:100%; padding:12px; border:none; border-radius:10px; background:#10b981; color:#042016; font-size:15px; font-weight:700; cursor:pointer; }
+  button.primary:disabled { opacity:0.6; }
+  .msg { margin-top:14px; font-size:13px; line-height:1.5; white-space:pre-wrap; }
 </style>
 </head>
 <body>
   <div class="card">
-    <h2>SolisReel 曜影 TV · 推送订阅</h2>
-    <p>粘贴 TVBox 单仓 / 多仓、猫源或直播源地址，点击推送后电视端将自动导入。</p>
-    <label>订阅名称（可选）</label>
-    <input id="name" placeholder="例如：王二小 / 饭太硬 / 猫源" />
-    <label>订阅地址（必填）</label>
-    <textarea id="url" placeholder="https://..."></textarea>
-    <button id="btn" onclick="pushSub()">推送到电视</button>
-    <div id="msg"></div>
+    <h2>SolisReel 曜影 TV · 扫码推送</h2>
+    <p>同一局域网下，可向电视推送订阅链接，或直接上传四端通用 .json 备份文件一键恢复配置与网盘 Cookie。</p>
+    <div class="tabs">
+      <button type="button" class="tab active" id="tab-sub" onclick="switchTab('sub')">推送订阅链接</button>
+      <button type="button" class="tab" id="tab-bak" onclick="switchTab('bak')">推送备份文件 (.json)</button>
+    </div>
+
+    <div id="pane-sub" class="pane active">
+      <label>订阅名称（可选）</label>
+      <input id="name" placeholder="例如：王二小 / 饭太硬 / 猫源" />
+      <label>订阅地址（必填）</label>
+      <textarea id="url" placeholder="https://..."></textarea>
+      <button class="primary" id="btn-sub" onclick="pushSub()">推送订阅到电视</button>
+      <div class="msg" id="msg-sub"></div>
+    </div>
+
+    <div id="pane-bak" class="pane">
+      <label>选择手机/电脑导出的备份文件 (.json)</label>
+      <div class="file-box">
+        <input type="file" id="bak-file" accept=".json,application/json,text/plain" onchange="loadBackupFile(event)" />
+      </div>
+      <label>或直接粘贴备份 JSON 内容</label>
+      <textarea id="bak-json" style="min-height:120px;" placeholder='{"schema":"solisreel-backup-v1", ...}'></textarea>
+      <button class="primary" id="btn-bak" onclick="pushBackup()">一键推送备份并恢复到电视</button>
+      <div class="msg" id="msg-bak"></div>
+    </div>
   </div>
 <script>
+function switchTab(t) {
+  document.getElementById('tab-sub').className = 'tab' + (t === 'sub' ? ' active' : '');
+  document.getElementById('tab-bak').className = 'tab' + (t === 'bak' ? ' active' : '');
+  document.getElementById('pane-sub').className = 'pane' + (t === 'sub' ? ' active' : '');
+  document.getElementById('pane-bak').className = 'pane' + (t === 'bak' ? ' active' : '');
+}
+function loadBackupFile(ev) {
+  var file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  var msg = document.getElementById('msg-bak');
+  var reader = new FileReader();
+  reader.onload = function() {
+    document.getElementById('bak-json').value = String(reader.result || '');
+    msg.style.color = '#6ee7b7';
+    msg.textContent = '已读取文件：' + file.name + '（' + Math.round(file.size / 1024) + ' KB），点击下方按钮即可推送恢复。';
+  };
+  reader.onerror = function() {
+    msg.style.color = '#f87171';
+    msg.textContent = '读取文件失败，请重试或手动粘贴 JSON。';
+  };
+  reader.readAsText(file, 'utf-8');
+}
 async function pushSub() {
-  var btn = document.getElementById('btn');
-  var msg = document.getElementById('msg');
+  var btn = document.getElementById('btn-sub');
+  var msg = document.getElementById('msg-sub');
   var name = document.getElementById('name').value.trim();
   var url = document.getElementById('url').value.trim();
   if (!url) { msg.style.color='#f87171'; msg.textContent='请先粘贴订阅地址'; return; }
@@ -239,7 +311,25 @@ async function pushSub() {
   } catch (e) {
     msg.style.color = '#f87171'; msg.textContent = '连接电视失败：' + e;
   } finally {
-    btn.disabled = false; btn.textContent = '推送到电视';
+    btn.disabled = false; btn.textContent = '推送订阅到电视';
+  }
+}
+async function pushBackup() {
+  var btn = document.getElementById('btn-bak');
+  var msg = document.getElementById('msg-bak');
+  var raw = document.getElementById('bak-json').value.trim();
+  if (!raw) { msg.style.color='#f87171'; msg.textContent='请先选择 .json 备份文件或粘贴 JSON 内容'; return; }
+  btn.disabled = true; btn.textContent = '正在推送并恢复备份...';
+  msg.style.color = '#9eb7c7'; msg.textContent = '';
+  try {
+    var r = await fetch('/api/push_backup', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ raw_json: raw }) });
+    var j = await r.json();
+    msg.style.color = j.ok ? '#34d399' : '#f87171';
+    msg.textContent = j.message || (j.ok ? '备份恢复成功！' : '备份恢复失败');
+  } catch (e) {
+    msg.style.color = '#f87171'; msg.textContent = '连接电视失败：' + e;
+  } finally {
+    btn.disabled = false; btn.textContent = '一键推送备份并恢复到电视';
   }
 }
 </script>
@@ -251,18 +341,26 @@ async function pushSub() {
 @Composable
 fun TvQrPushDialog(
     onPushSubscription: (name: String, url: String) -> Pair<Boolean, String>,
+    onPushBackup: ((rawJson: String) -> Pair<Boolean, String>)? = null,
     onDismiss: () -> Unit
 ) {
     var pushUrl by remember { mutableStateOf("正在启动局域网推源服务...") }
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var lastStatus by remember { mutableStateOf("请用手机扫描下方二维码，免遥控器输入订阅地址") }
+    var lastStatus by remember { mutableStateOf("支持手机扫码推送订阅链接，或直接上传 .json 备份文件一键恢复") }
 
     DisposableEffect(Unit) {
-        val server = TvLanPushServer { name, url ->
-            val res = onPushSubscription(name, url)
-            lastStatus = if (res.first) "已接收推送：${res.second}" else "导入失败：${res.second}"
-            res
-        }
+        val server = TvLanPushServer(
+            onPushSubscription = { name, url ->
+                val res = onPushSubscription(name, url)
+                lastStatus = if (res.first) "已接收订阅：${res.second}" else "订阅导入失败：${res.second}"
+                res
+            },
+            onPushBackup = if (onPushBackup != null) { rawJson ->
+                val res = onPushBackup(rawJson)
+                lastStatus = if (res.first) "已恢复备份：${res.second}" else "备份恢复失败：${res.second}"
+                res
+            } else null
+        )
         val startedUrl = runCatching { server.start() }.getOrElse { "启动失败：${it.message}" }
         pushUrl = startedUrl
         if (startedUrl.startsWith("http")) {
@@ -275,7 +373,7 @@ fun TvQrPushDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("手机扫码推送订阅到电视", fontWeight = FontWeight.Bold) },
+        title = { Text("手机扫码推送订阅 / 恢复备份", fontWeight = FontWeight.Bold) },
         text = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -309,7 +407,7 @@ fun TvQrPushDialog(
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
-                        text = "2. 手机微信或浏览器扫描二维码，或在浏览器输入：",
+                        text = "2. 手机扫码打开页面，可推订阅链接或上传四端通用 .json 备份文件：",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Surface(
