@@ -877,18 +877,20 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                     contentAlignment = Alignment.Center
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(28.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                        shadowElevation = 8.dp,
-                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                        shape = RoundedCornerShape(32.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                        shadowElevation = 14.dp,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        val navItems = listOf(
-                            "首页" to Icons.Default.Home,
-                            "搜索" to Icons.Default.Search,
-                            "直播" to Icons.Default.LiveTv,
-                            "历史" to Icons.Default.History,
-                            "设置" to Icons.Default.Settings
+                        val leftNav = listOf(
+                            Triple(0, "首页", Icons.Default.Home),
+                            Triple(1, "搜索", Icons.Default.Search)
+                        )
+                        val rightNav = listOf(
+                            Triple(2, "直播", Icons.Default.LiveTv),
+                            Triple(3, "历史", Icons.Default.History),
+                            Triple(4, "设置", Icons.Default.Settings)
                         )
                         Row(
                             modifier = Modifier
@@ -897,13 +899,14 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            navItems.forEachIndexed { index, (label, icon) ->
-                                val selected = selectedTab == index
+                            @Composable
+                            fun androidx.compose.foundation.layout.RowScope.NavSlot(tabIdx: Int, label: String, icon: androidx.compose.ui.graphics.vector.ImageVector) {
+                                val selected = selectedTab == tabIdx
                                 val motionOn = SolisMotionPrefs.enabled
                                 val pillAlpha by animateFloatAsState(
                                     targetValue = if (selected) 1f else 0f,
                                     animationSpec = if (motionOn) tween(240) else tween(0),
-                                    label = "nav_pill_alpha"
+                                    label = "nav_pill_alpha_$tabIdx"
                                 )
                                 val iconScale by animateFloatAsState(
                                     targetValue = if (selected && motionOn) 1.15f else 1.0f,
@@ -915,17 +918,17 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                                     } else {
                                         tween(0)
                                     },
-                                    label = "nav_icon_scale"
+                                    label = "nav_icon_scale_$tabIdx"
                                 )
                                 val pillModifier = if (pillAlpha > 0.01f) {
                                     Modifier.background(
                                         brush = Brush.horizontalGradient(
                                             listOf(
-                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.22f * pillAlpha),
-                                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f * pillAlpha)
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.24f * pillAlpha),
+                                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f * pillAlpha)
                                             )
                                         ),
-                                        shape = RoundedCornerShape(20.dp)
+                                        shape = RoundedCornerShape(22.dp)
                                     )
                                 } else {
                                     Modifier
@@ -933,8 +936,9 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
+                                        .clip(RoundedCornerShape(22.dp))
                                         .then(pillModifier)
-                                        .clickable { selectedTab = index }
+                                        .clickable { selectedTab = tabIdx }
                                         .padding(vertical = 6.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center
@@ -948,13 +952,43 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = label,
-                                        fontSize = 11.sp,
+                                        fontSize = 10.sp,
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1
                                     )
                                 }
                             }
+
+                            leftNav.forEach { (idx, label, icon) -> NavSlot(idx, label, icon) }
+
+                            // 中央悬浮渐变音乐中心主钮
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp)
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(
+                                                MaterialTheme.colorScheme.primary,
+                                                MaterialTheme.colorScheme.tertiary
+                                            )
+                                        )
+                                    )
+                                    .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                                    .clickable { showMusicHub = true },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MusicNote,
+                                    contentDescription = "音乐中心",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+
+                            rightNav.forEach { (idx, label, icon) -> NavSlot(idx, label, icon) }
                         }
                     }
                 }
@@ -2320,13 +2354,292 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
                 Text(if (inlineSearchActive && inlineQuery.trim().isNotEmpty()) "未在当前线路找到对应关键词" else "输入关键词搜索或切换点播源浏览")
             }
         } else {
+            val showImmersiveHero = remember(selectedTypeId, inlineSearchActive, folderStack.size, vodItems.size) {
+                !TvMode.isWideRailLayout(context) &&
+                    PlayerPrefs.isImmersiveHomeEnabled(context) &&
+                    selectedTypeId == null &&
+                    !inlineSearchActive &&
+                    folderStack.isEmpty() &&
+                    vodItems.size >= 4
+            }
+            val openVodFast: (VodItem) -> Unit = { targetItem ->
+                detailLoadJob?.cancel()
+                val detailCacheKey = "detail|${targetItem.sourceKey}|${targetItem.id}"
+                val cachedDetail = getCachedVodDetail(detailCacheKey)
+                if (cachedDetail != null) {
+                    detailLoadingRoutes = false
+                    if (onOpenDetail != null) onOpenDetail(cachedDetail) else { detailData = cachedDetail; selectedRouteIndex = 0 }
+                } else {
+                    if (onOpenDetail != null) {
+                        onDetailLoadingChange?.invoke(true)
+                        onOpenDetail(VodDetail(id = targetItem.id, title = targetItem.title, poster = targetItem.poster, description = "", sourceKey = targetItem.sourceKey, routes = emptyList()))
+                    } else {
+                        detailData = VodDetail(id = targetItem.id, title = targetItem.title, poster = targetItem.poster, description = "", sourceKey = targetItem.sourceKey, routes = emptyList())
+                        selectedRouteIndex = 0
+                        detailLoadingRoutes = true
+                    }
+                    detailLoadJob = scope.launch {
+                        runCatching {
+                            val res = withContext(Dispatchers.IO) {
+                                SolisNative.call("cms_detail", JSONObject().apply {
+                                    put("sourceKey", targetItem.sourceKey)
+                                    put("id", targetItem.id)
+                                    put("source_id", targetItem.sourceKey)
+                                    put("vod_id", targetItem.id)
+                                })
+                            }
+                            val parsed = parseVodDetail(res, targetItem)
+                            if (parsed.routes.isNotEmpty()) putCachedVodDetail(detailCacheKey, parsed)
+                            if (onOpenDetail != null) onOpenDetail(parsed) else { detailData = parsed; selectedRouteIndex = 0 }
+                        }
+                        detailLoadingRoutes = false
+                        onDetailLoadingChange?.invoke(false)
+                    }
+                }
+            }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(posterColumns),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize(),
-                    state = gridState
+                state = gridState
             ) {
+                if (showImmersiveHero) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "immersive_hero_banner") {
+                        val heroItems = remember(vodItems) { vodItems.take(5) }
+                        val pagerState = androidx.compose.foundation.pager.rememberPagerState(pageCount = { heroItems.size })
+                        LaunchedEffect(heroItems.size) {
+                            while (heroItems.size > 1) {
+                                kotlinx.coroutines.delay(4500L)
+                                if (!pagerState.isScrollInProgress) {
+                                    pagerState.animateScrollToPage((pagerState.currentPage + 1) % heroItems.size)
+                                }
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            androidx.compose.foundation.pager.HorizontalPager(
+                                state = pagerState,
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                pageSpacing = 10.dp,
+                                modifier = Modifier.fillMaxWidth().height(216.dp)
+                            ) { page ->
+                                val hItem = heroItems[page]
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
+                                        .clickable { openVodFast(hItem) }
+                                ) {
+                                    AsyncImage(
+                                        model = buildPosterRequest(context, hItem.poster),
+                                        contentDescription = hItem.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    listOf(
+                                                        Color.Black.copy(alpha = 0.08f),
+                                                        Color.Black.copy(alpha = 0.35f),
+                                                        Color.Black.copy(alpha = 0.88f)
+                                                    )
+                                                )
+                                            )
+                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = hItem.title,
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            if (hItem.remarks.isNotBlank()) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = Color.White.copy(alpha = 0.16f)
+                                                ) {
+                                                    Text(
+                                                        text = hItem.remarks,
+                                                        color = Color.White.copy(alpha = 0.92f),
+                                                        fontSize = 11.sp,
+                                                        maxLines = 1,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.weight(1f))
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(
+                                                        Brush.horizontalGradient(
+                                                            listOf(
+                                                                MaterialTheme.colorScheme.primary,
+                                                                MaterialTheme.colorScheme.tertiary
+                                                            )
+                                                        )
+                                                    )
+                                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.PlayArrow,
+                                                    contentDescription = "马上看",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = "马上看",
+                                                    color = Color.White,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                repeat(heroItems.size) { idx ->
+                                    val active = pagerState.currentPage == idx
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(horizontal = 3.dp)
+                                            .height(5.dp)
+                                            .width(if (active) 18.dp else 5.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (active) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                            )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (vodItems.size >= 8) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "immersive_hot_strip") {
+                            val hotList = remember(vodItems) { vodItems.drop(1).take(10) }
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(4.dp)
+                                            .height(16.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary)
+                                    )
+                                    Text(
+                                        text = "热播推荐",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 2.dp)
+                                ) {
+                                    items(hotList) { hot ->
+                                        Column(
+                                            modifier = Modifier
+                                                .width(104.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable { openVodFast(hot) }
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(0.72f)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                            ) {
+                                                AsyncImage(
+                                                    model = buildPosterRequest(context, hot.poster),
+                                                    contentDescription = hot.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                                if (hot.remarks.isNotBlank()) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = Color.Black.copy(alpha = 0.68f),
+                                                        modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = hot.remarks,
+                                                            color = Color.White,
+                                                            fontSize = 9.sp,
+                                                            maxLines = 1,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = hot.title,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "immersive_guess_header") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(4.dp)
+                                    .height(16.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.tertiary)
+                            )
+                            Text(
+                                text = "猜你想看",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
                 itemsIndexed(vodItems, key = { idx, item -> "${item.sourceKey}_${item.id}_$idx" }, contentType = { _, _ -> "vod_card" }) { _, item ->
                     Card(
                         modifier = Modifier
@@ -2942,6 +3255,60 @@ fun HistoryScreen(
                 Text("暂无播放历史", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
+            val latest = history.firstOrNull()
+            if (latest != null) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable {
+                            onResumeVod(LibraryEntry(id = latest.vodId, title = latest.title, poster = latest.poster, sourceKey = latest.sourceKey, episodeName = latest.episodeName, playUrl = latest.episodeUrl, positionMs = latest.positionMs))
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = "继续观看", tint = Color.White, modifier = Modifier.size(22.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "继续观看 · ${latest.title}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val resumeSub = buildString {
+                                if (latest.episodeName.isNotBlank()) append(latest.episodeName)
+                                if (latest.positionMs > 0L) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append("看到 ${formatTimeMs(latest.positionMs)}")
+                                }
+                            }.ifBlank { "点击立即续播" }
+                            Text(
+                                text = resumeSub,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -3314,6 +3681,56 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
                     selected = posterColumns == cols,
                     onClick = { onPosterColumnsChange(cols) },
                     label = { Text("${cols}列") }
+                )
+            }
+        }
+
+        var immersiveHome by remember { mutableStateOf(PlayerPrefs.isImmersiveHomeEnabled(context)) }
+        var longPressSpd by remember { mutableStateOf(PlayerPrefs.getLongPressSpeed(context)) }
+        var seekStepSec by remember { mutableStateOf(PlayerPrefs.getSeekStepSec(context)) }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("沉浸式首页轮播", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text("首页顶部显示 Hero 轮播大卡与热播推荐条", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(
+                checked = immersiveHome,
+                onCheckedChange = {
+                    immersiveHome = it
+                    PlayerPrefs.setImmersiveHomeEnabled(context, it)
+                }
+            )
+        }
+
+        Text("长按倍速: ${longPressSpd}x", style = MaterialTheme.typography.labelLarge)
+        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(1.5f, 2.0f, 2.5f, 3.0f).forEach { spd ->
+                FilterChip(
+                    selected = kotlin.math.abs(longPressSpd - spd) < 0.05f,
+                    onClick = {
+                        longPressSpd = spd
+                        PlayerPrefs.setLongPressSpeed(context, spd)
+                    },
+                    label = { Text("${spd}x") }
+                )
+            }
+        }
+
+        Text("滑动快进/快退步长: ${seekStepSec} 秒", style = MaterialTheme.typography.labelLarge)
+        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(15, 30, 60, 120).forEach { sec ->
+                FilterChip(
+                    selected = seekStepSec == sec,
+                    onClick = {
+                        seekStepSec = sec
+                        PlayerPrefs.setSeekStepSec(context, sec)
+                    },
+                    label = { Text("${sec}秒") }
                 )
             }
         }
@@ -5601,6 +6018,38 @@ if (showDownloaderPickerDialog) {
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+                    var liveSpeedLabel by remember { mutableStateOf("") }
+                    LaunchedEffect(Unit) {
+                        val uid = android.os.Process.myUid()
+                        var prevRx = android.net.TrafficStats.getUidRxBytes(uid)
+                        while (true) {
+                            kotlinx.coroutines.delay(1000L)
+                            val curRx = android.net.TrafficStats.getUidRxBytes(uid)
+                            if (prevRx >= 0L && curRx >= prevRx) {
+                                val bps = curRx - prevRx
+                                liveSpeedLabel = when {
+                                    bps >= 1024L * 1024L -> String.format("%.1f MB/s", bps / (1024.0 * 1024.0))
+                                    bps >= 1024L -> "${bps / 1024L} KB/s"
+                                    else -> ""
+                                }
+                            }
+                            prevRx = curRx
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.Black.copy(alpha = 0.45f),
+                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.22f)),
+                        modifier = Modifier.padding(end = 4.dp)
+                    ) {
+                        Text(
+                            text = if (liveSpeedLabel.isNotBlank()) "${if (useMpv) "MPV" else "Exo"} · $liveSpeedLabel" else if (useMpv) "MPV" else "Exo",
+                            color = Color(0xFF6EE7B7),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
                     }
                     // 顶部右上角 1：睡眠定时（月亮图标）
                     IconButton(onClick = { showSleepDialog = true }) {
