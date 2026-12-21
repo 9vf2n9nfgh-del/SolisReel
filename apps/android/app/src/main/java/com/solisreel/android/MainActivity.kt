@@ -87,6 +87,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -861,51 +862,69 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(10.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = "SolisReel 曜影",
-                                    fontWeight = FontWeight.Bold
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         },
                         actions = {
-                            if (selectedTab == 0) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(end = 12.dp)
+                            ) {
                                 Box(
                                     modifier = Modifier
-                                        .padding(end = 8.dp)
+                                        .height(34.dp)
+                                        .widthIn(min = 76.dp)
                                         .clip(CircleShape)
-                                        .background(colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.12f))
-                                        .clickable { showMusicHub = true }
-                                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "音乐",
-                                        color = colorScheme.primary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .padding(end = 12.dp)
-                                        .clip(CircleShape)
-                                        .background(colorScheme.primary.copy(alpha = if (isDark) 0.22f else 0.12f))
+                                        .background(colorScheme.primary.copy(alpha = if (isDark) 0.20f else 0.12f))
                                         .border(
                                             width = 1.dp,
                                             color = colorScheme.primary.copy(alpha = if (isDark) 0.45f else 0.32f),
                                             shape = CircleShape
                                         )
-                                        .clickable { showQuickSubDialog = true }
-                                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                                        .clickable { showMusicHub = true }
+                                        .padding(horizontal = 12.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = "+ 添加订阅",
+                                        text = "♪ 音乐",
                                         color = colorScheme.primary,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        style = MaterialTheme.typography.labelLarge
+                                        maxLines = 1
                                     )
+                                }
+                                if (selectedTab == 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .height(34.dp)
+                                            .widthIn(min = 76.dp)
+                                            .clip(CircleShape)
+                                            .background(colorScheme.primary.copy(alpha = if (isDark) 0.20f else 0.12f))
+                                            .border(
+                                                width = 1.dp,
+                                                color = colorScheme.primary.copy(alpha = if (isDark) 0.45f else 0.32f),
+                                                shape = CircleShape
+                                            )
+                                            .clickable { showQuickSubDialog = true }
+                                            .padding(horizontal = 12.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "+ 订阅",
+                                            color = colorScheme.primary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1006,48 +1025,8 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                                 }
                             }
 
+                            // 影视空间独立 5 栏底部导航（首页 / 搜索 / 直播 / 历史 / 设置）
                             leftNav.forEach { (idx, label, icon) -> NavSlot(idx, label, icon) }
-
-                            // 音乐中心入口（与底部导航统一比例、轻强调色胶囊，视觉更协调）
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .background(
-                                        brush = Brush.horizontalGradient(
-                                            listOf(
-                                                MaterialTheme.colorScheme.primary.copy(alpha = if (showMusicHub) 0.28f else 0.12f),
-                                                MaterialTheme.colorScheme.tertiary.copy(alpha = if (showMusicHub) 0.20f else 0.08f)
-                                            )
-                                        ),
-                                        shape = RoundedCornerShape(22.dp)
-                                    )
-                                    .border(
-                                        width = 0.8.dp,
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = if (showMusicHub) 0.45f else 0.22f),
-                                        shape = RoundedCornerShape(22.dp)
-                                    )
-                                    .clickable { showMusicHub = true }
-                                    .padding(vertical = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.MusicNote,
-                                    contentDescription = "音乐",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "音乐",
-                                    fontSize = 10.sp,
-                                    fontWeight = if (showMusicHub) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1
-                                )
-                            }
-
                             rightNav.forEach { (idx, label, icon) -> NavSlot(idx, label, icon) }
                         }
                     }
@@ -1477,8 +1456,14 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                 showMusicImportDialog = true
             },
             onStartMusicSession = {
-                showMusicHub = false
                 showMusicPlayer = true
+            },
+            onOpenMiniPlayer = {
+                showMusicPlayer = true
+            },
+            onSourcesChanged = {
+                musicRefreshTick++
+                homeRefreshTick++
             },
             refreshKey = musicRefreshTick
         )
