@@ -395,7 +395,7 @@ fun SubscriptionManagerSection(
     var sources by remember { mutableStateOf<List<ManagedSourceItem>>(emptyList()) }
     var lives by remember { mutableStateOf<List<ManagedLiveItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
-    var expandedGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var collapsedGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
     var renameTargetGroup by remember { mutableStateOf<String?>(null) }
     var renameInput by remember { mutableStateOf("") }
     var deleteGroupTarget by remember { mutableStateOf<String?>(null) }
@@ -448,7 +448,7 @@ fun SubscriptionManagerSection(
             )
         } else {
             groupedSources.forEach { (groupName, groupItems) ->
-                val isExpanded = expandedGroups.contains(groupName)
+                val isExpanded = !collapsedGroups.contains(groupName)
                 val enabledCount = groupItems.count { it.enabled }
 
                 Card(
@@ -466,10 +466,10 @@ fun SubscriptionManagerSection(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clickable {
-                                        expandedGroups = if (isExpanded) {
-                                            expandedGroups - groupName
+                                        collapsedGroups = if (isExpanded) {
+                                            collapsedGroups + groupName
                                         } else {
-                                            expandedGroups + groupName
+                                            collapsedGroups - groupName
                                         }
                                     }
                             ) {
@@ -511,10 +511,10 @@ fun SubscriptionManagerSection(
 
                             IconButton(
                                 onClick = {
-                                    expandedGroups = if (isExpanded) {
-                                        expandedGroups - groupName
+                                    collapsedGroups = if (isExpanded) {
+                                        collapsedGroups + groupName
                                     } else {
-                                        expandedGroups + groupName
+                                        collapsedGroups - groupName
                                     }
                                 }
                             ) {
@@ -705,8 +705,8 @@ fun SubscriptionManagerSection(
                                     .put("old_name", oldGroup)
                                     .put("new_name", trimmed)
                             )
-                            if (expandedGroups.contains(oldGroup)) {
-                                expandedGroups = (expandedGroups - oldGroup) + trimmed
+                            if (collapsedGroups.contains(oldGroup)) {
+                                collapsedGroups = (collapsedGroups - oldGroup) + trimmed
                             }
                             reloadAll()
                             onSourcesChanged()
@@ -739,7 +739,7 @@ fun SubscriptionManagerSection(
                                 "remove_source_group",
                                 JSONObject().put("group_name", groupToDelete)
                             )
-                            expandedGroups = expandedGroups - groupToDelete
+                            collapsedGroups = collapsedGroups - groupToDelete
                             reloadAll()
                             onSourcesChanged()
                         }
