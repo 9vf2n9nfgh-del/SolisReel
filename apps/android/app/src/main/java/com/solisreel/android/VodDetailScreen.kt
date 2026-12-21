@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.scale
@@ -203,14 +204,13 @@ val displaySynopsis = remember(cleanSynopsis, detail.description, scrapedMeta) {
             isFavorite = isFavorite,
             onToggleFavorite = {
                 isFavorite = PlayerPrefs.toggleFavorite(
-                    context = context,
-                    item = FavoriteVod(
-                        sourceKey = detail.sourceKey,
+                    context,
+                    FavoriteVod(
                         id = detail.id,
+                        sourceKey = detail.sourceKey,
                         title = detail.title,
                         poster = detail.poster,
-                        remarks = detail.remarks,
-                        sourceName = detail.sourceName
+                        savedAt = System.currentTimeMillis()
                     )
                 )
             },
