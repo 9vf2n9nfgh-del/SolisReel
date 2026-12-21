@@ -555,7 +555,7 @@ val defaultCols = if (TvMode.isCarFlavor) 5 else 3
                     if (settingsObj != null) {
                         if (!mobilePrefs.contains("theme_name")) themeName = settingsObj.optString("theme", "dark").ifBlank { "dark" }
                         if (!mobilePrefs.contains("font_scale")) fontScale = settingsObj.optDouble("fontScale", 1.0).toFloat().coerceIn(0.85f, 1.4f)
-                        if (!mobilePrefs.contains("poster_columns")) posterColumns = settingsObj.optInt("posterColumns", 3).coerceIn(2, 6)
+                        if (!mobilePrefs.contains("poster_columns") && !TvMode.isCarFlavor && !TvMode.isTvFlavor) posterColumns = settingsObj.optInt("posterColumns", defaultCols).coerceIn(2, 6)
                     }
                     initialized = true
                 } catch (e: Throwable) {
@@ -1803,13 +1803,13 @@ Icon(Icons.Filled.Search, contentDescription = "搜索", modifier = Modifier.siz
                             color = MaterialTheme.colorScheme.surface,
                             tonalElevation = 6.dp,
                             modifier = Modifier
-                                .fillMaxWidth(0.93f)
-                                .fillMaxHeight(0.84f)
+                                .fillMaxWidth(0.94f)
+                                .fillMaxHeight(0.94f)
                         ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
                                 // 1. 顶部标题栏 + 数量徽标 + 关闭按钮
                                 Row(
@@ -4543,7 +4543,7 @@ fun Media3PlayerOverlay(
         ).show()
     }
 
-    val isTvDevice = remember { TvMode.isTv(context) }
+    val isTvDevice = remember { TvMode.isWideRailLayout(context) }
 
     fun applySystemBars(hide: Boolean) {
         val win = activity?.window ?: return
