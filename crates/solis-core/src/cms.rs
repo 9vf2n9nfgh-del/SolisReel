@@ -896,25 +896,97 @@ pub fn parse_subscription_json(raw: &str) -> Result<Vec<SourceSite>> {
     Ok(parse_subscription_bundle(raw)?.sources)
 }
 
-async fn fetch_text_tvbox(client: &Client, url: &str) -> Result<String> {
-   let req = if let Ok(mut parsed) = reqwest::Url::parse(url) {
-       let user = parsed.username().to_string();
-if !user.is_empty() {
-let pass = parsed.password().map(|p| p.to_string());
-let _ = parsed.set_username("");
-let _ = parsed.set_password(None);
-client.get(parsed.as_str()).basic_auth(user, pass)
-} else {
-    client.get(url)
-}
-} else {
-    client.get(url)
-};
-    let url_no_query = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
-    let timeout_secs = if url_no_query.ends_with(".js") || url_no_query.ends_with(".js.md5") {
-        60
+fn normalize_subscription_url(input: &str) -> String {
+    let trimmed = input.trim();
+    let lowered_scheme = if let Some(rest) = trimmed
+        .get(..8)
+        .filter(|p| p.eq_ignore_ascii_case("https://"))
+        .and_then(|_| trimmed.get(8..))
+    {
+        format!("https://{rest}")
+    } else if let Some(rest) = trimmed
+        .get(..7)
+        .filter(|p| p.eq_ignore_ascii_case("http://"))
+        .and_then(|_| trimmed.get(7..))
+    {
+        format!("http://{rest}")
     } else {
-        20
+        trimmed.to_string()
+    };
+    // 将 github.com/<owner>/<repo>/blob/<branch>/<path> 自动转换为 raw.githubusercontent.com
+    if let Some(rest) = lowered_scheme.strip_prefix("https://github.com/") {
+        let parts: Vec<&str> = rest.splitn(5, '/').collect();
+        if parts.len() == 5 && parts[2] == "blob" {
+            return format!(
+                "https://raw.githubusercontent.com/{}/{}/{}/{}",
+                parts[0], parts[1], parts[3], parts[4]
+            );
+        }
+    }
+    lowered_scheme
+}
+
+fn is_lx_music_script(text: &str) -> bool {
+    if text.len() < 40 {
+        return false;
+    }
+    text.contains("globalThis.lx")
+        || text.contains("window.lx")
+        || text.contains("EVENT_NAMES.inited")
+        || text.contains("globalThis['SERVER_SCRIPT_CONFIG']")
+        || text.contains("globalThis[\"SERVER_SCRIPT_CONFIG\"]")
+        || (text.contains("lx.on(") && text.contains("lx.send("))
+}
+
+fn extract_lx_script_name(text: &str) -> Option<String> {
+    for line in text.lines().take(40) {
+        if let Some(pos) = line.find("@name") {
+            let after = &line[pos + 5..];
+            if after.is_empty() || after.starts_with(char::is_whitespace) || after.starts_with(':') {
+                let cleaned = after.trim_start_matches(|c: char| c.is_whitespace() || c == ':').trim();
+                let cleaned = cleaned.trim_end_matches("*/").trim();
+                if !cleaned.is_empty() {
+                    return Some(cleaned.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn build_github_raw_candidates(url: &str) -> Vec<String> {
+    let mut candidates = vec![url.to_string()];
+    if let Some(rest) = url.strip_prefix("https://raw.githubusercontent.com/") {
+        candidates.push(format!("https://ghfast.top/{url}"));
+        candidates.push(format!("https://gh-proxy.com/{url}"));
+        candidates.push(format!("https://raw.gitmirror.com/{rest}"));
+        let parts: Vec<&str> = rest.splitn(4, '/').collect();
+        if parts.len() == 4 {
+            candidates.push(format!(
+                "https://cdn.jsdelivr.net/gh/{}/{}@{}/{}",
+                parts[0], parts[1], parts[2], parts[3]
+            ));
+        }
+    } else if url.starts_with("https://github.com/") {
+        candidates.push(format!("https://ghfast.top/{url}"));
+        candidates.push(format!("https://gh-proxy.com/{url}"));
+    }
+    candidates
+}
+
+async fn fetch_text_single(client: &Client, url: &str, timeout_secs: u64, expect_js: bool) -> Result<String> {
+    let req = if let Ok(mut parsed) = reqwest::Url::parse(url) {
+        let user = parsed.username().to_string();
+        if !user.is_empty() {
+            let pass = parsed.password().map(|p| p.to_string());
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            client.get(parsed.as_str()).basic_auth(user, pass)
+        } else {
+            client.get(url)
+        }
+    } else {
+        client.get(url)
     };
     let resp = req
         .header("User-Agent", TVBOX_USER_AGENT)
@@ -926,7 +998,36 @@ client.get(parsed.as_str()).basic_auth(user, pass)
         return Err(anyhow!("请求在线订阅返回状态码 {}", resp.status()));
     }
     let bytes = resp.bytes().await?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if expect_js {
+        let head = text.trim_start().get(..64).unwrap_or(text.trim_start()).to_ascii_lowercase();
+        if head.starts_with("<!doctype html") || head.starts_with("<html") {
+            return Err(anyhow!("镜像返回了 HTML 错误页而非 JS 脚本"));
+        }
+    }
+    Ok(text)
+}
+
+async fn fetch_text_tvbox(client: &Client, url: &str) -> Result<String> {
+    let url_no_query = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+    let is_js = url_no_query.ends_with(".js") || url_no_query.ends_with(".js.md5");
+    let candidates = build_github_raw_candidates(url);
+    let timeout_secs = if candidates.len() > 1 {
+        15
+    } else if is_js {
+        60
+    } else {
+        20
+    };
+    let mut last_err: Option<anyhow::Error> = None;
+    for candidate in candidates {
+        match fetch_text_single(client, &candidate, timeout_secs, is_js).await {
+            Ok(text) if !text.trim().is_empty() => return Ok(text),
+            Ok(_) => last_err = Some(anyhow!("在线订阅返回内容为空")),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow!("请求在线订阅失败")))
 }
 
 fn try_resolve_local_path(input: &str) -> Option<std::path::PathBuf> {
@@ -954,11 +1055,12 @@ None
 
 /// 智能导入在线订阅（支持 TVBox 单仓/多仓、T4 远程源、MacCMS JSON/XML、M3U/TXT 直播源）
 pub async fn import_subscription_bundle(
-        client: &Client,
+    client: &Client,
     input: &str,
     custom_name: Option<&str>,
 ) -> Result<ParsedBundle> {
-    let trimmed = input.trim();
+    let normalized = normalize_subscription_url(input);
+    let trimmed = normalized.as_str();
     let resolved_group = custom_name
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -974,7 +1076,7 @@ pub async fn import_subscription_bundle(
                 .and_then(|u| u.host_str().map(str::to_string))
                 .filter(|s| !s.is_empty())
         });
-    let mut bundle = import_subscription_bundle_inner(client, input, custom_name).await?;
+    let mut bundle = import_subscription_bundle_inner(client, trimmed, custom_name).await?;
     let sub_prefix = (!trimmed.is_empty()).then(|| stable_id("sub", trimmed));
     let url_no_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed).to_ascii_lowercase();
     let is_catvod_url = url_no_query.ends_with(".js.md5") || url_no_query.ends_with(".js");
@@ -987,27 +1089,43 @@ pub async fn import_subscription_bundle(
             .iter()
             .all(|s| s.source_type == "spider_js" || s.source_type == "spider_catvod");
     let all_hiker_sources = !bundle.sources.is_empty() && bundle.sources.iter().all(|s| s.api.to_ascii_lowercase().ends_with(".hiker"));
+    let is_music_group_name = resolved_group.as_deref().is_some_and(|g| {
+        let gl = g.trim().to_ascii_lowercase();
+        gl == "音乐音源" || gl.starts_with("音乐·") || gl.starts_with("music·") || gl.contains("洛雪")
+    });
+    let all_lx_music_sources = !bundle.sources.is_empty()
+        && bundle.sources.iter().all(|s| {
+            s.id.starts_with("lx_")
+                || s.api.contains("solis_lx_")
+                || s.group_name.as_deref() == Some("音乐音源")
+        });
     let type_prefix = if all_hiker_sources {
         "[海阔] "
     } else if is_catvod_url || all_js_sources {
         "[猫影视] "
-        } else if all_py_sources {
+    } else if all_py_sources {
         "[PY源] "
     } else if !bundle.sub_repo_urls.is_empty() {
         "[多仓] "
     } else {
         "[单仓] "
     };
-    let resolved_group = if all_py_sources && bundle.sources.len() == 1 && !has_custom_name {
+    let resolved_group = if all_lx_music_sources || is_music_group_name {
+        Some(
+            resolved_group
+                .filter(|g| !g.trim().is_empty())
+                .unwrap_or_else(|| "音乐音源".to_string()),
+        )
+    } else if all_py_sources && bundle.sources.len() == 1 && !has_custom_name {
         Some("Python 源".to_string())
-            } else {
+    } else {
         resolved_group.map(|g| {
-        if g.starts_with('[') {
-            g
-        } else {
-            format!("{}{}", type_prefix, g)
-        }
-    })
+            if g.starts_with('[') {
+                g
+            } else {
+                format!("{}{}", type_prefix, g)
+            }
+        })
     };
     for src in &mut bundle.sources {
         if let Some(ref group) = resolved_group {
@@ -1166,10 +1284,26 @@ spider_js_count: 1,
 });
 }
 "js" => {
+let js_content = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+let is_lx = is_lx_music_script(&js_content);
+let resolved_name = if is_lx {
+    let custom_trimmed = custom_name.map(str::trim).filter(|s| !s.is_empty() && *s != "音乐音源");
+    custom_trimmed
+        .map(str::to_string)
+        .or_else(|| extract_lx_script_name(&js_content))
+        .unwrap_or(name)
+} else {
+    name
+};
+let src_id = if is_lx {
+    format!("lx_{}", stable_id("src", &path_str))
+} else {
+    stable_id("src", &path_str)
+};
 return Ok(ParsedBundle {
 sources: vec![SourceSite {
-id: stable_id("src", &path_str),
-name,
+id: src_id,
+name: resolved_name,
 api: path_str,
 enabled: true,
 avg_latency_ms: 800,
@@ -1182,7 +1316,7 @@ jar_md5: None,
 searchable: true,
 quick_search: true,
 base_url: None,
-    group_name: None,
+group_name: if is_lx { Some("音乐音源".to_string()) } else { None },
 }],
 spider_js_count: 1,
 ..Default::default()
@@ -1300,6 +1434,50 @@ return parse_subscription_bundle_with_base(&content, base.as_deref());
     };
     let text = fetch_text_tvbox(client, &fetch_url).await?;
     let trimmed_text = text.trim();
+    if is_lx_music_script(&text) {
+        let temp_path = std::env::temp_dir().join(format!("solis_lx_{}.js", stable_id("lx", &fetch_url)));
+        let path_str = if tokio::fs::write(&temp_path, &text).await.is_ok() {
+            temp_path.display().to_string()
+        } else {
+            fetch_url.clone()
+        };
+        let file_stem = url::Url::parse(&fetch_url)
+            .ok()
+            .and_then(|u| {
+                u.path_segments()
+                    .and_then(|s| s.last())
+                    .map(|seg| seg.trim_end_matches(".js").trim_end_matches(".JS").to_string())
+            })
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("latest"));
+        let custom_trimmed = custom_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "音乐音源");
+        let name = extract_lx_script_name(&text)
+            .or_else(|| custom_trimmed.map(str::to_string))
+            .or(file_stem)
+            .unwrap_or_else(|| "洛雪音源".to_string());
+        return Ok(ParsedBundle {
+            sources: vec![SourceSite {
+                id: format!("lx_{}", stable_id("src", &fetch_url)),
+                name,
+                api: path_str,
+                enabled: true,
+                avg_latency_ms: 800,
+                failure_count: 0,
+                last_ok_at: None,
+                source_type: "spider_js".to_string(),
+                ext: None,
+                jar_url: None,
+                jar_md5: None,
+                searchable: true,
+                quick_search: true,
+                base_url: Some(fetch_url.clone()),
+                group_name: Some("音乐音源".to_string()),
+            }],
+            spider_js_count: 1,
+            ..Default::default()
+        });
+    }
     if is_catvod_js_url {
         if let Ok(bundle) = parse_subscription_bundle_with_base(&text, Some(&fetch_url)) {
             if !bundle.sources.is_empty() {
