@@ -465,15 +465,15 @@ fun SubscriptionManagerSection(
                                         kotlinx.coroutines.withTimeout(4500L) {
                                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                                 val res = SolisNative.call("cms_home", JSONObject().apply {
-                                                    put("source_id", item.key)
-                                                    put("sourceKey", item.key)
+                                                    put("source_id", item.id)
+                                                    put("sourceKey", item.id)
                                                 })
                                                 val raw = res?.toString().orEmpty()
                                                 raw.contains("list") || raw.contains("class") || raw.length > 60
                                             }
                                         }
                                     }.getOrDefault(false)
-                                    if (ok) alive++ else dead.add(item.key)
+                                    if (ok) alive++ else dead.add(item.id)
                                 }
                                 deadSourceKeys = dead
                                 healthProgress = "测活完成：可用 $alive / 异常 ${dead.size}"
@@ -509,8 +509,8 @@ fun SubscriptionManagerSection(
                             scope.launch {
                                 deadSourceKeys.forEach { k ->
                                     runCatching {
-                                        SolisNative.call("toggle_source", JSONObject().apply {
-                                            put("key", k)
+                                        SolisNative.call("set_source_enabled", JSONObject().apply {
+                                            put("id", k)
                                             put("enabled", false)
                                         })
                                     }
