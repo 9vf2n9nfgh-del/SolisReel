@@ -328,12 +328,39 @@ fun LocalImportModeDialog(
     )
 }
 
+enum class SourceFilterMode {
+    ALL,
+    VIDEO,
+    MUSIC
+}
+
+fun isAudioMusicSource(
+    name: String,
+    groupName: String = "",
+    key: String = "",
+    type: String = ""
+): Boolean {
+    val t = type.trim().lowercase()
+    val k = key.trim().lowercase()
+    if (t.contains("lx") || t.contains("music") || t.contains("audio") ||
+        k.startsWith("lx_") || k.contains("lx_music") || k.contains("music_")
+    ) return true
+    val combined = "$name $groupName".lowercase()
+    val keywords = listOf(
+        "音乐", "洛雪", "lx音乐", "lx ", "lx-", "music",
+        "听书", "畅听", "酷我", "酷狗", "网易云", "qq音乐",
+        "咪咕", "汽水", "播客", "gd音乐", "音频", "音源", "歌单", "k歌"
+    )
+    return keywords.any { combined.contains(it) }
+}
+
 private data class ManagedSourceItem(
     val id: String,
     val name: String,
     val groupName: String,
     val baseUrl: String,
-    val enabled: Boolean
+    val enabled: Boolean,
+    val sourceType: String = ""
 )
 
 private data class ManagedLiveItem(
@@ -367,7 +394,8 @@ private fun parseSourceItems(raw: Any?): List<ManagedSourceItem> {
                 name = name,
                 groupName = resolveSourceGroupName(rawGroup, baseUrl),
                 baseUrl = baseUrl,
-                enabled = enabled
+                enabled = enabled,
+                sourceType = obj.optString("source_type").ifBlank { obj.optString("type") }
             )
         )
     }
@@ -390,7 +418,8 @@ private fun parseLiveItems(raw: Any?): List<ManagedLiveItem> {
 @Composable
 fun SubscriptionManagerSection(
     refreshKey: Int = 0,
-    onSourcesChanged: () -> Unit
+    onSourcesChanged: () -> Unit,
+    filterMode: SourceFilterMode = SourceFilterMode.ALL
 ) {
     val scope = rememberCoroutineScope()
     var sources by remember { mutableStateOf<List<ManagedSourceItem>>(emptyList()) }
@@ -415,8 +444,15 @@ fun SubscriptionManagerSection(
         reloadAll()
     }
 
-    val groupedSources = remember(sources) {
-        sources.groupBy { it.groupName }
+    val visibleSources = remember(sources, filterMode) {
+        when (filterMode) {
+            SourceFilterMode.ALL -> sources
+            SourceFilterMode.VIDEO -> sources.filterNot { isAudioMusicSource(it.name, it.groupName, it.id, it.sourceType) }
+            SourceFilterMode.MUSIC -> sources.filter { isAudioMusicSource(it.name, it.groupName, it.id, it.sourceType) }
+        }
+    }
+    val groupedSources = remember(visibleSources) {
+        visibleSources.groupBy { it.groupName }
     }
 
     Column(
@@ -433,7 +469,11 @@ fun SubscriptionManagerSection(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "已导入订阅 (${groupedSources.size})",
+                text = when (filterMode) {
+                    SourceFilterMode.VIDEO -> "已导入视频源 (${groupedSources.size})"
+                    SourceFilterMode.MUSIC -> "已导入音乐音源 (${groupedSources.size})"
+                    SourceFilterMode.ALL -> "已导入订阅 (${groupedSources.size})"
+                },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )
@@ -456,7 +496,7 @@ fun SubscriptionManagerSection(
                             scope.launch {
                                 healthChecking = true
                                 deadSourceKeys = emptySet()
-                                val targets = sources.filter { it.enabled }.take(24)
+                                val targets = visibleSources.filter { it.enabled }.take(24)
                                 var alive = 0
                                 val dead = mutableSetOf<String>()
                                 targets.forEachIndexed { idx, item ->
@@ -530,7 +570,7 @@ fun SubscriptionManagerSection(
 
         if (groupedSources.isEmpty() && !isLoading) {
             Text(
-                text = "暂无已导入的视频源订阅",
+                text = if (filterMode == SourceFilterMode.MUSIC) "暂无已导入的音乐音源，请在上方导入洛雪音源 .js 或音乐链接" else "暂无已导入的视频源订阅",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -694,6 +734,7 @@ fun SubscriptionManagerSection(
             }
         }
 
+        if (filterMode != SourceFilterMode.MUSIC) {
         Spacer(modifier = Modifier.height(4.dp))
         HorizontalDivider()
         Spacer(modifier = Modifier.height(4.dp))
@@ -765,6 +806,7 @@ fun SubscriptionManagerSection(
                     }
                 }
             }
+        }
         }
     }
 
