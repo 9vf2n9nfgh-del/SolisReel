@@ -442,6 +442,35 @@ object MusicPlaybackManager {
         playIndex(idx)
     }
 
+    fun appendToQueue(context: Context, ep: VodEpisode, sourceKey: String = "", poster: String = ""): Boolean {
+        val current = _state.value
+        val existingSession = current.session
+        if (current.active && existingSession != null) {
+            val dup = existingSession.episodes.any { it.url == ep.url && ep.url.isNotBlank() }
+            if (dup) return false
+            val updated = existingSession.episodes + ep
+            _state.update {
+                it.copy(session = existingSession.copy(episodes = updated))
+            }
+            return true
+        }
+        startSession(
+            context = context,
+            session = PlayerSession(
+                title = ep.name,
+                isLive = false,
+                sourceKey = sourceKey,
+                routeName = "播放队列",
+                episodes = listOf(ep),
+                currentIndex = 0,
+                directUrl = ep.url,
+                poster = poster
+            ),
+            forceAudio = true
+        )
+        return true
+    }
+
     fun clearAutoSwitchToVideo() {
         _state.update { it.copy(autoSwitchToVideoSession = null) }
     }
