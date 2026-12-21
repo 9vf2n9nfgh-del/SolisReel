@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -105,7 +106,412 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import android.widget.Toast
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.UUID
 
+
+
+data class SavedMusicTrack(
+    val name: String,
+    val url: String,
+    val artist: String = "",
+    val coverUrl: String = "",
+    val sourceKey: String = "",
+    val vodId: String = "",
+    val routeName: String = ""
+)
+
+data class CustomMusicPlaylist(
+    val id: String,
+    val name: String,
+    val tracks: List<SavedMusicTrack>
+)
+
+data class MusicLibrarySnapshot(
+    val favorites: List<SavedMusicTrack> = emptyList(),
+    val playlists: List<CustomMusicPlaylist> = emptyList()
+)
+
+object MusicLibraryStore {
+    private const val PREF_NAME = "solis_music_library_v1"
+    private const val KEY_FAVORITES = "favorites_json"
+    private const val KEY_PLAYLISTS = "playlists_json"
+
+    private var loaded = false
+    private val _state = MutableStateFlow(MusicLibrarySnapshot())
+    val state: StateFlow<MusicLibrarySnapshot> = _state.asStateFlow()
+
+    @Synchronized
+    fun ensureLoaded(context: Context) {
+        if (loaded) return
+        loaded = true
+        val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val favs = parseTracks(prefs.getString(KEY_FAVORITES, "[]").orEmpty())
+        val pls = parsePlaylists(prefs.getString(KEY_PLAYLISTS, "[]").orEmpty())
+        _state.value = MusicLibrarySnapshot(favorites = favs, playlists = pls)
+    }
+
+    private fun save(context: Context, snapshot: MusicLibrarySnapshot) {
+        val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_FAVORITES, serializeTracks(snapshot.favorites).toString())
+            .putString(KEY_PLAYLISTS, serializePlaylists(snapshot.playlists).toString())
+            .apply()
+        _state.value = snapshot
+    }
+
+    fun isFavorite(url: String): Boolean {
+        val u = url.trim()
+        if (u.isEmpty()) return false
+        return _state.value.favorites.any { it.url == u }
+    }
+
+    fun toggleFavorite(context: Context, track: SavedMusicTrack): Boolean {
+        ensureLoaded(context)
+        val u = track.url.trim()
+        if (u.isEmpty()) return false
+        val cur = _state.value
+        val exists = cur.favorites.any { it.url == u }
+        val updated = if (exists) {
+            cur.favorites.filterNot { it.url == u }
+        } else {
+            listOf(track.copy(url = u)) + cur.favorites
+        }
+        save(context, cur.copy(favorites = updated))
+        return !exists
+    }
+
+    fun createPlaylist(context: Context, rawName: String): CustomMusicPlaylist? {
+        ensureLoaded(context)
+        val clean = rawName.trim()
+        if (clean.isEmpty()) return null
+        val cur = _state.value
+        val created = CustomMusicPlaylist(
+            id = UUID.randomUUID().toString(),
+            name = clean,
+            tracks = emptyList()
+        )
+        save(context, cur.copy(playlists = listOf(created) + cur.playlists))
+        return created
+    }
+
+    fun deletePlaylist(context: Context, playlistId: String) {
+        ensureLoaded(context)
+        val cur = _state.value
+        save(context, cur.copy(playlists = cur.playlists.filterNot { it.id == playlistId }))
+    }
+
+    fun addTrackToPlaylist(context: Context, playlistId: String, track: SavedMusicTrack): Boolean {
+        ensureLoaded(context)
+        val u = track.url.trim()
+        if (u.isEmpty()) return false
+        val cur = _state.value
+        var added = false
+        val updated = cur.playlists.map { pl ->
+            if (pl.id == playlistId) {
+                if (pl.tracks.any { it.url == u }) {
+                    pl
+                } else {
+                    added = true
+                    pl.copy(tracks = pl.tracks + track.copy(url = u))
+                }
+            } else {
+                pl
+            }
+        }
+        if (added) {
+            save(context, cur.copy(playlists = updated))
+        }
+        return added
+    }
+
+    fun removeTrackFromPlaylist(context: Context, playlistId: String, trackUrl: String) {
+        ensureLoaded(context)
+        val cur = _state.value
+        val updated = cur.playlists.map { pl ->
+            if (pl.id == playlistId) pl.copy(tracks = pl.tracks.filterNot { it.url == trackUrl }) else pl
+        }
+        save(context, cur.copy(playlists = updated))
+    }
+
+    fun toPlayerSession(title: String, tracks: List<SavedMusicTrack>, startIndex: Int): PlayerSession {
+        val safeIdx = startIndex.coerceIn(0, (tracks.size - 1).coerceAtLeast(0))
+        val first = tracks.getOrNull(safeIdx)
+        val episodes = tracks.map { t ->
+            val label = if (t.artist.isNotBlank() && !t.name.contains(t.artist)) "${t.name} - ${t.artist}" else t.name
+            VodEpisode(name = label, url = t.url)
+        }
+        return PlayerSession(
+            title = title,
+            isLive = false,
+            sourceKey = first?.sourceKey.orEmpty(),
+            vodId = first?.vodId.orEmpty(),
+            routeName = first?.routeName?.ifBlank { title } ?: title,
+            episodes = episodes,
+            currentIndex = safeIdx,
+            directUrl = first?.url.orEmpty(),
+            poster = first?.coverUrl.orEmpty()
+        )
+    }
+
+    private fun parseTracks(raw: String): List<SavedMusicTrack> {
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        val out = ArrayList<SavedMusicTrack>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val url = o.optString("url").trim()
+            if (url.isEmpty()) continue
+            out.add(
+                SavedMusicTrack(
+                    name = o.optString("name").ifBlank { "未知曲目" },
+                    url = url,
+                    artist = o.optString("artist"),
+                    coverUrl = o.optString("coverUrl"),
+                    sourceKey = o.optString("sourceKey"),
+                    vodId = o.optString("vodId"),
+                    routeName = o.optString("routeName")
+                )
+            )
+        }
+        return out
+    }
+
+    private fun serializeTracks(list: List<SavedMusicTrack>): JSONArray {
+        val arr = JSONArray()
+        list.forEach { t ->
+            arr.put(JSONObject().apply {
+                put("name", t.name)
+                put("url", t.url)
+                put("artist", t.artist)
+                put("coverUrl", t.coverUrl)
+                put("sourceKey", t.sourceKey)
+                put("vodId", t.vodId)
+                put("routeName", t.routeName)
+            })
+        }
+        return arr
+    }
+
+    private fun parsePlaylists(raw: String): List<CustomMusicPlaylist> {
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        val out = ArrayList<CustomMusicPlaylist>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id").trim()
+            val name = o.optString("name").trim()
+            if (id.isEmpty() || name.isEmpty()) continue
+            val tracksArr = o.optJSONArray("tracks")
+            val tracks = parseTracks(tracksArr?.toString() ?: "[]")
+            out.add(CustomMusicPlaylist(id = id, name = name, tracks = tracks))
+        }
+        return out
+    }
+
+    private fun serializePlaylists(list: List<CustomMusicPlaylist>): JSONArray {
+        val arr = JSONArray()
+        list.forEach { pl ->
+            arr.put(JSONObject().apply {
+                put("id", pl.id)
+                put("name", pl.name)
+                put("tracks", serializeTracks(pl.tracks))
+            })
+        }
+        return arr
+    }
+}
+
+@Composable
+private fun AddToPlaylistDialog(
+    track: SavedMusicTrack,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val lib by MusicLibraryStore.state.collectAsState()
+    var newListName by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF1E1813),
+        title = {
+            Text(
+                text = "添加到播放列表",
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = track.name,
+                    color = Color(0xCCF5C463),
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0x2AF3B848),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            val epLabel = if (track.artist.isNotBlank() && !track.name.contains(track.artist)) {
+                                "${track.name} - ${track.artist}"
+                            } else {
+                                track.name
+                            }
+                            val ok = MusicPlaybackManager.appendToQueue(
+                                context = context,
+                                ep = VodEpisode(name = epLabel, url = track.url),
+                                sourceKey = track.sourceKey,
+                                poster = track.coverUrl
+                            )
+                            Toast.makeText(
+                                context,
+                                if (ok) "已加入当前播放队列" else "该歌曲已在当前播放队列中",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            onDismiss()
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.QueueMusic,
+                            contentDescription = null,
+                            tint = Color(0xFFF5C463),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "加入当前播放队列",
+                            color = Color(0xFFF5C463),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = newListName,
+                        onValueChange = { newListName = it },
+                        singleLine = true,
+                        placeholder = { Text("新建歌单名称", color = Color(0x66FFFFFF), fontSize = 12.sp) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = Color(0xFFF3B848),
+                            unfocusedBorderColor = Color(0x33FFFFFF)
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            val pl = MusicLibraryStore.createPlaylist(context, newListName)
+                            if (pl != null) {
+                                MusicLibraryStore.addTrackToPlaylist(context, pl.id, track)
+                                Toast.makeText(context, "已创建「${pl.name}」并加入", Toast.LENGTH_SHORT).show()
+                                newListName = ""
+                                onDismiss()
+                            }
+                        },
+                        enabled = newListName.trim().isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFF3B848),
+                            contentColor = Color(0xFF1A140E)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text("新建", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                if (lib.playlists.isNotEmpty()) {
+                    Text("我的歌单", color = Color(0x99FFFFFF), fontSize = 12.sp)
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height((lib.playlists.size.coerceAtMost(4) * 48).dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(lib.playlists) { pl ->
+                            val exists = pl.tracks.any { it.url == track.url }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0x16FFFFFF),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val added = MusicLibraryStore.addTrackToPlaylist(context, pl.id, track)
+                                        Toast.makeText(
+                                            context,
+                                            if (added) "已加入歌单「${pl.name}」" else "已在歌单「${pl.name}」中",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        onDismiss()
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.LibraryMusic,
+                                        contentDescription = null,
+                                        tint = Color(0xFFF5C463),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "${pl.name} (${pl.tracks.size})",
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (exists) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "已添加",
+                                            tint = Color(0xFF66BB6A),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("关闭", color = Color(0xCCFFFFFF))
+            }
+        }
+    )
+}
 
 private fun formatMusicDuration(ms: Long): String {
     val totalSec = (ms / 1000L).coerceAtLeast(0L)
@@ -343,6 +749,23 @@ fun MusicPlayerScreen(
     var showFullLyrics by remember { mutableStateOf(false) }
     var vizStyle by remember { mutableStateOf(loadVisualizerStyle(context)) }
     var showQueueSheet by remember { mutableStateOf(false) }
+    var playlistPickerTrack by remember { mutableStateOf<SavedMusicTrack?>(null) }
+    val libState by MusicLibraryStore.state.collectAsState()
+    LaunchedEffect(Unit) { MusicLibraryStore.ensureLoaded(context) }
+    val currentEp = state.session?.episodes?.getOrNull(state.currentIndex)
+    val currentUrl = currentEp?.url?.ifBlank { state.session?.directUrl.orEmpty() } ?: state.session?.directUrl.orEmpty()
+    val currentSavedTrack = remember(currentUrl, state.trackTitle, state.artist, state.coverUrl, state.session) {
+        if (currentUrl.isBlank()) null else SavedMusicTrack(
+            name = state.trackTitle.ifBlank { currentEp?.name.orEmpty() }.ifBlank { "未知曲目" },
+            url = currentUrl,
+            artist = state.artist,
+            coverUrl = state.coverUrl.ifBlank { state.session?.poster.orEmpty() },
+            sourceKey = state.session?.sourceKey.orEmpty(),
+            vodId = state.session?.vodId.orEmpty(),
+            routeName = state.session?.routeName.orEmpty()
+        )
+    }
+    val isCurrentFav = currentUrl.isNotBlank() && libState.favorites.any { it.url == currentUrl }
     var showQualitySheet by remember { mutableStateOf(false) }
     var draggingSlider by remember { mutableStateOf(false) }
     var sliderDraftMs by remember { mutableFloatStateOf(0f) }
@@ -717,6 +1140,74 @@ fun MusicPlayerScreen(
                 }
             }
 
+            // Favorite & Playlist quick actions
+            if (currentSavedTrack != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isCurrentFav) Color(0x33FF5E7E) else Color(0x18FFFFFF),
+                        modifier = Modifier.clickable {
+                            val favNow = MusicLibraryStore.toggleFavorite(context, currentSavedTrack)
+                            Toast.makeText(
+                                context,
+                                if (favNow) "已收藏歌曲" else "已取消收藏",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isCurrentFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = "收藏",
+                                tint = if (isCurrentFav) Color(0xFFFF5E7E) else Color(0xDDFFFFFF),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = if (isCurrentFav) "已收藏" else "收藏",
+                                color = if (isCurrentFav) Color(0xFFFF8CA3) else Color(0xDDFFFFFF),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0x18FFFFFF),
+                        modifier = Modifier.clickable { playlistPickerTrack = currentSavedTrack }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlaylistAdd,
+                                contentDescription = "加入歌单",
+                                tint = Color(0xFFF5C463),
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "加入歌单",
+                                color = Color(0xDDFFFFFF),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+
             // Progress slider
             val durFloat = state.durationMs.coerceAtLeast(1L).toFloat()
             val curValue = if (draggingSlider) sliderDraftMs else state.positionMs.toFloat().coerceIn(0f, durFloat)
@@ -916,12 +1407,53 @@ fun MusicPlayerScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+                            val qTrack = SavedMusicTrack(
+                                name = ep.name,
+                                url = ep.url,
+                                coverUrl = state.session?.poster.orEmpty(),
+                                sourceKey = state.session?.sourceKey.orEmpty(),
+                                vodId = state.session?.vodId.orEmpty(),
+                                routeName = state.session?.routeName.orEmpty()
+                            )
+                            val qFav = libState.favorites.any { it.url == ep.url }
+                            IconButton(
+                                onClick = {
+                                    val favNow = MusicLibraryStore.toggleFavorite(context, qTrack)
+                                    Toast.makeText(context, if (favNow) "已收藏歌曲" else "已取消收藏", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (qFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = "收藏",
+                                    tint = if (qFav) Color(0xFFFF5E7E) else Color(0x88FFFFFF),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { playlistPickerTrack = qTrack },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlaylistAdd,
+                                    contentDescription = "加入歌单",
+                                    tint = Color(0xCCF5C463),
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
                         }
                     }
                 }
                 Spacer(Modifier.height(14.dp))
             }
         }
+    }
+
+    playlistPickerTrack?.let { target ->
+        AddToPlaylistDialog(
+            track = target,
+            onDismiss = { playlistPickerTrack = null }
+        )
     }
 
     if (showQualitySheet) {
@@ -1158,6 +1690,13 @@ fun MusicHubScreen(
     var detailPoster by remember { mutableStateOf("") }
     var detailRoutes by remember { mutableStateOf<List<VodRoute>>(emptyList()) }
     var detailRouteIdx by remember { mutableStateOf(0) }
+    var activeHubTab by remember { mutableStateOf(0) } // 0=发现, 1=收藏, 2=歌单
+    var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
+    var playlistPickerTrack by remember { mutableStateOf<SavedMusicTrack?>(null) }
+    var showNewPlaylistDialog by remember { mutableStateOf(false) }
+    var newPlaylistDraft by remember { mutableStateOf("") }
+    val libState by MusicLibraryStore.state.collectAsState()
+    LaunchedEffect(Unit) { MusicLibraryStore.ensureLoaded(context) }
 
     val artistPresets = remember {
         listOf("周杰伦", "林俊杰", "陈奕迅", "邓紫棋", "薛之谦", "毛不易", "张杰", "王菲", "华语", "粤语", "欧美", "日韩", "民谣", "DJ")
@@ -1448,6 +1987,8 @@ fun MusicHubScreen(
                         detailCard = null
                         detailRoutes = emptyList()
                         detailRouteIdx = 0
+                    } else if (selectedPlaylistId != null) {
+                        selectedPlaylistId = null
                     } else {
                         onBack()
                     }
@@ -1495,7 +2036,462 @@ fun MusicHubScreen(
                 }
             }
 
-            if (detailCard != null && detailRoutes.isNotEmpty()) {
+            if (detailCard == null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val hubTabs = listOf(
+                        "发现",
+                        "收藏 (${libState.favorites.size})",
+                        "歌单 (${libState.playlists.size})"
+                    )
+                    hubTabs.forEachIndexed { idx, label ->
+                        val active = activeHubTab == idx
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (active) Color(0xFFF3B848) else Color(0x18FFFFFF),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    activeHubTab = idx
+                                    if (idx != 2) selectedPlaylistId = null
+                                }
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) Color(0xFF1A140E) else Color(0xDDFFFFFF),
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                modifier = Modifier.padding(vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (detailCard == null && activeHubTab == 1) {
+                // 我的收藏列表
+                if (libState.favorites.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FavoriteBorder,
+                                contentDescription = null,
+                                tint = Color(0x88F5C463),
+                                modifier = Modifier.size(44.dp)
+                            )
+                            Text("还没有收藏的歌曲", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                "在曲目列表或播放页点击红心即可收藏，随时在这里一键播放",
+                                color = Color(0x88FFFFFF),
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 24.dp)
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "共收藏 ${libState.favorites.size} 首",
+                            color = Color(0xBBFFFFFF),
+                            fontSize = 12.sp
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xFFF3B848),
+                            modifier = Modifier.clickable {
+                                val session = MusicLibraryStore.toPlayerSession("我的收藏", libState.favorites, 0)
+                                MusicPlaybackManager.startSession(context, session, forceAudio = true)
+                                onStartMusicSession(session)
+                            }
+                        ) {
+                            Text(
+                                text = "播放全部",
+                                color = Color(0xFF1A140E),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(bottom = 84.dp)
+                    ) {
+                        itemsIndexed(libState.favorites) { idx, track ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0x16FFFFFF),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val session = MusicLibraryStore.toPlayerSession("我的收藏", libState.favorites, idx)
+                                        MusicPlaybackManager.startSession(context, session, forceAudio = true)
+                                        onStartMusicSession(session)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = String.format("%02d", idx + 1),
+                                        color = Color(0x99F5C463),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.width(30.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = track.name,
+                                            color = Color.White,
+                                            fontSize = 14.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (track.artist.isNotBlank()) {
+                                            Text(
+                                                text = track.artist,
+                                                color = Color(0x88FFFFFF),
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { playlistPickerTrack = track },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlaylistAdd,
+                                            contentDescription = "加入歌单",
+                                            tint = Color(0xCCF5C463),
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            MusicLibraryStore.toggleFavorite(context, track)
+                                            Toast.makeText(context, "已取消收藏", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Favorite,
+                                            contentDescription = "取消收藏",
+                                            tint = Color(0xFFFF5E7E),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (detailCard == null && activeHubTab == 2) {
+                // 自建歌单 / 播放列表
+                val activePl = libState.playlists.firstOrNull { it.id == selectedPlaylistId }
+                if (activePl != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = { selectedPlaylistId = null },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text("‹ 全部歌单", color = Color(0xFFF5C463), fontSize = 12.sp)
+                        }
+                        Text(
+                            text = "${activePl.name} (${activePl.tracks.size} 首)",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
+                        )
+                        if (activePl.tracks.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0xFFF3B848),
+                                modifier = Modifier.clickable {
+                                    val session = MusicLibraryStore.toPlayerSession(activePl.name, activePl.tracks, 0)
+                                    MusicPlaybackManager.startSession(context, session, forceAudio = true)
+                                    onStartMusicSession(session)
+                                }
+                            ) {
+                                Text(
+                                    text = "播放全部",
+                                    color = Color(0xFF1A140E),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (activePl.tracks.isEmpty()) {
+                        Box(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("歌单暂无歌曲，去「发现」或播放页点击 + 添加吧", color = Color(0x88FFFFFF), fontSize = 13.sp)
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            contentPadding = PaddingValues(bottom = 84.dp)
+                        ) {
+                            itemsIndexed(activePl.tracks) { idx, track ->
+                                val isFav = libState.favorites.any { it.url == track.url }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0x16FFFFFF),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val session = MusicLibraryStore.toPlayerSession(activePl.name, activePl.tracks, idx)
+                                            MusicPlaybackManager.startSession(context, session, forceAudio = true)
+                                            onStartMusicSession(session)
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = String.format("%02d", idx + 1),
+                                            color = Color(0x99F5C463),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.width(30.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = track.name,
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (track.artist.isNotBlank()) {
+                                                Text(
+                                                    text = track.artist,
+                                                    color = Color(0x88FFFFFF),
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { MusicLibraryStore.toggleFavorite(context, track) },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                                contentDescription = "收藏",
+                                                tint = if (isFav) Color(0xFFFF5E7E) else Color(0x88FFFFFF),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                MusicLibraryStore.removeTrackFromPlaylist(context, activePl.id, track.url)
+                                                Toast.makeText(context, "已从歌单移除", Toast.LENGTH_SHORT).show()
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Delete,
+                                                contentDescription = "移除",
+                                                tint = Color(0x88FF8A80),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "自建播放列表 (${libState.playlists.size})",
+                            color = Color(0xBBFFFFFF),
+                            fontSize = 12.sp
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0x2AF3B848),
+                            modifier = Modifier.clickable {
+                                newPlaylistDraft = ""
+                                showNewPlaylistDialog = true
+                            }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, tint = Color(0xFFF5C463), modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text("新建歌单", color = Color(0xFFF5C463), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                    if (libState.playlists.isEmpty()) {
+                        Box(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.LibraryMusic,
+                                    contentDescription = null,
+                                    tint = Color(0x88F5C463),
+                                    modifier = Modifier.size(44.dp)
+                                )
+                                Text("暂无自建歌单", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "点击右上角「新建歌单」，或在歌曲右侧点 + 自由添加播放列表",
+                                    color = Color(0x88FFFFFF),
+                                    fontSize = 12.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 24.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(bottom = 84.dp)
+                        ) {
+                            items(libState.playlists) { pl ->
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color(0x16FFFFFF),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { selectedPlaylistId = pl.id }
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = Color(0x28F3B848),
+                                            modifier = Modifier.size(42.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.LibraryMusic,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFFF5C463),
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                            }
+                                        }
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(horizontal = 12.dp)
+                                        ) {
+                                            Text(
+                                                text = pl.name,
+                                                color = Color.White,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${pl.tracks.size} 首歌曲",
+                                                color = Color(0x88FFFFFF),
+                                                fontSize = 12.sp,
+                                                modifier = Modifier.padding(top = 2.dp)
+                                            )
+                                        }
+                                        if (pl.tracks.isNotEmpty()) {
+                                            IconButton(
+                                                onClick = {
+                                                    val session = MusicLibraryStore.toPlayerSession(pl.name, pl.tracks, 0)
+                                                    MusicPlaybackManager.startSession(context, session, forceAudio = true)
+                                                    onStartMusicSession(session)
+                                                },
+                                                modifier = Modifier.size(34.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PlayArrow,
+                                                    contentDescription = "播放歌单",
+                                                    tint = Color(0xFFF3B848),
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                MusicLibraryStore.deletePlaylist(context, pl.id)
+                                                Toast.makeText(context, "已删除歌单「${pl.name}」", Toast.LENGTH_SHORT).show()
+                                            },
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Delete,
+                                                contentDescription = "删除歌单",
+                                                tint = Color(0x88FF8A80),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (detailCard != null && detailRoutes.isNotEmpty()) {
                 // Level 3: Full tracklist & quality/route switcher
                 val activeRoute = detailRoutes.getOrNull(detailRouteIdx) ?: detailRoutes.first()
                 Row(
@@ -1569,6 +2565,40 @@ fun MusicHubScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                val rowTrack = SavedMusicTrack(
+                                    name = ep.name,
+                                    url = ep.url,
+                                    coverUrl = detailPoster.ifBlank { detailCard?.pic.orEmpty() },
+                                    sourceKey = detailCard?.sourceId.orEmpty(),
+                                    vodId = detailCard?.id.orEmpty(),
+                                    routeName = activeRoute.name
+                                )
+                                val rowFav = libState.favorites.any { it.url == ep.url }
+                                IconButton(
+                                    onClick = {
+                                        val nowFav = MusicLibraryStore.toggleFavorite(context, rowTrack)
+                                        Toast.makeText(context, if (nowFav) "已收藏歌曲" else "已取消收藏", Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (rowFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                        contentDescription = "收藏",
+                                        tint = if (rowFav) Color(0xFFFF5E7E) else Color(0x88FFFFFF),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { playlistPickerTrack = rowTrack },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlaylistAdd,
+                                        contentDescription = "加入播放列表",
+                                        tint = Color(0xCCF5C463),
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
                                 Icon(
                                     imageVector = Icons.Rounded.PlayArrow,
                                     contentDescription = "播放",
@@ -1620,30 +2650,70 @@ fun MusicHubScreen(
                     }
                 }
             } else {
-                // Level 1: Music source chips
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                // 2-pane split layout matching SearchScreen: Left vertical music source sidebar + Right content pane
+                Row(
                     modifier = Modifier
+                        .weight(1f)
                         .fillMaxWidth()
-                        .padding(top = 6.dp, bottom = 6.dp)
                 ) {
-                    items(musicSources) { src ->
-                        val active = src.id == selectedSourceId
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (active) Color(0xFFF3B848) else Color(0x1EFFFFFF),
-                            modifier = Modifier.clickable { selectedSourceId = src.id }
-                        ) {
-                            Text(
-                                text = src.name,
-                                color = if (active) Color(0xFF1A140E) else Color(0xDDFFFFFF),
-                                fontSize = 12.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            )
+                    // Left sidebar: Music sources / routes
+                    LazyColumn(
+                        modifier = Modifier
+                            .width(86.dp)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(bottom = 84.dp)
+                    ) {
+                        items(musicSources) { src ->
+                            val active = src.id == selectedSourceId
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (active) Color(0x2EF3B848) else Color(0x10FFFFFF),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { selectedSourceId = src.id }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(end = 6.dp, top = 10.dp, bottom = 10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.dp)
+                                            .height(18.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(if (active) Color(0xFFF3B848) else Color.Transparent)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = src.name,
+                                        color = if (active) Color(0xFFF5C463) else Color(0xCCFFFFFF),
+                                        fontSize = 12.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
                         }
                     }
-                }
+
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(Color(0x1AFFFFFF))
+                    )
+                    Spacer(Modifier.width(8.dp))
+
+                    // Right content pane: Categories + Artist presets + Search + Track list
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) {
 
                 // Level 1b: Source categories (榜单 / 歌手 / 歌单...)
                 if (categories.isNotEmpty()) {
@@ -1878,7 +2948,62 @@ fun MusicHubScreen(
                         }
                     }
                 }
+                    }
+                }
             }
+        }
+
+        playlistPickerTrack?.let { target ->
+            AddToPlaylistDialog(
+                track = target,
+                onDismiss = { playlistPickerTrack = null }
+            )
+        }
+
+        if (showNewPlaylistDialog) {
+            AlertDialog(
+                onDismissRequest = { showNewPlaylistDialog = false },
+                containerColor = Color(0xFF1E1813),
+                title = { Text("新建歌单", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+                text = {
+                    OutlinedTextField(
+                        value = newPlaylistDraft,
+                        onValueChange = { newPlaylistDraft = it },
+                        singleLine = true,
+                        placeholder = { Text("输入歌单名称（如：车载精选）", color = Color(0x66FFFFFF), fontSize = 13.sp) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            focusedBorderColor = Color(0xFFF3B848),
+                            unfocusedBorderColor = Color(0x33FFFFFF)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val pl = MusicLibraryStore.createPlaylist(context, newPlaylistDraft)
+                            if (pl != null) {
+                                Toast.makeText(context, "已创建歌单「${pl.name}」", Toast.LENGTH_SHORT).show()
+                                showNewPlaylistDialog = false
+                            }
+                        },
+                        enabled = newPlaylistDraft.trim().isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFF3B848),
+                            contentColor = Color(0xFF1A140E)
+                        )
+                    ) {
+                        Text("创建", fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showNewPlaylistDialog = false }) {
+                        Text("取消", color = Color(0xCCFFFFFF))
+                    }
+                }
+            )
         }
     }
 }
