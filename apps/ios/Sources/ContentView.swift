@@ -376,11 +376,24 @@ struct HomeView: View {
             .sheet(isPresented: $showSourcePicker) {
                 NavigationStack {
                     List {
-                        let grouped = Dictionary(grouping: store.sources.filter { $0.enabled }, by: { $0.displayGroup })
+                        let grouped = Dictionary(grouping: store.sources.filter { $0.enabled }, by: { $0.isDirectHttp ? "可用直连源" : "暂不支持的 Spider 源" })
+                        if store.directHttpSources.isEmpty {
+                            Section("当前订阅状态") {
+                                Label("已导入 \\(store.sources.filter { $0.enabled }.count) 个源，但没有 iOS 可直接运行的 HTTP 源", systemImage: "exclamationmark.triangle.fill")
+                                    .foregroundColor(.orange)
+                                Text("这个订阅中的 Guard / JAR 源需要 JVM Bridge。当前 iOS 版本尚未集成该运行环境，因此不能通过重试或重新导入解决。原订阅仍然保留。")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
                         ForEach(grouped.keys.sorted(), id: \.self) { group in
                             Section(group) {
                                 ForEach(grouped[group] ?? []) { src in
                                     Button {
+                                        guard src.isDirectHttp else {
+                                            store.showToast("该源需要 \\(src.source_type ?? "Spider") 运行环境，当前 iOS 版本暂不支持")
+                                            return
+                                        }
                                         store.activeSourceId = src.id
                                         showSourcePicker = false
                                         Task { await store.loadHome(resetPage: true) }
@@ -389,17 +402,22 @@ struct HomeView: View {
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text(src.name)
                                                     .foregroundColor(.white)
-                                                Text(src.isDirectHttp ? "CMS / 直连源（iOS 推荐）" : (src.source_type ?? "spider"))
+                                                Text(src.isDirectHttp ? "CMS / HTTP（可在 iOS 运行）" : "\\(src.source_type ?? "Spider") · 当前版本不支持")
                                                     .font(.caption2)
                                                     .foregroundColor(src.isDirectHttp ? store.theme.accent : .secondary)
                                             }
                                             Spacer()
-                                            if store.activeSource?.id == src.id {
+                                            if !src.isDirectHttp {
+                                                Image(systemName: "lock.fill")
+                                                    .font(.caption)
+                                                    .foregroundColor(.secondary)
+                                            } else if store.activeSource?.id == src.id {
                                                 Image(systemName: "checkmark.circle.fill")
                                                     .foregroundColor(store.theme.accent)
                                             }
                                         }
                                     }
+                                    .disabled(!src.isDirectHttp)
                                 }
                             }
                         }
