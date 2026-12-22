@@ -445,6 +445,9 @@ fun SolisPillChip(
     onClick: () -> Unit,
     accentEnd: Color = MaterialTheme.colorScheme.tertiary,
     leadingCheck: Boolean = false,
+    fontSize: androidx.compose.ui.unit.TextUnit = 13.sp,
+    horizontalPadding: Dp = 14.dp,
+    verticalPadding: Dp = 7.dp,
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(50)
@@ -511,7 +514,7 @@ fun SolisPillChip(
             role = Role.Button,
             onClick = onClick
         )
-        .padding(horizontal = 14.dp, vertical = 7.dp)
+        .padding(horizontal = horizontalPadding, vertical = verticalPadding)
 
     Row(
         modifier = baseModifier,
@@ -530,11 +533,135 @@ fun SolisPillChip(
         Text(
             text = text,
             color = if (selected || focused) Color.White else MaterialTheme.colorScheme.onSurface,
-            fontSize = 13.sp,
+            fontSize = fontSize,
             fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+
+data class SolisUniformChipItem(
+    val label: String,
+    val selected: Boolean,
+    val dotColor: Color? = null,
+    val onClick: () -> Unit
+)
+
+@Composable
+fun SolisUniformChipGrid(
+    items: List<SolisUniformChipItem>,
+    columns: Int,
+    modifier: Modifier = Modifier,
+    chipHeight: Dp = 40.dp,
+    horizontalSpacing: Dp = 8.dp,
+    verticalSpacing: Dp = 8.dp
+) {
+    val safeCols = columns.coerceAtLeast(1)
+    val rows = items.chunked(safeCols)
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(verticalSpacing)
+    ) {
+        rows.forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                rowItems.forEach { item ->
+                    val shape = RoundedCornerShape(50)
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val pressed by interactionSource.collectIsPressedAsState()
+                    val focused by interactionSource.collectIsFocusedAsState()
+                    val scale by animateFloatAsState(
+                        targetValue = when {
+                            pressed -> 0.96f
+                            focused -> 1.05f
+                            else -> 1f
+                        },
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "solis_uniform_chip_scale"
+                    )
+                    val bgModifier = when {
+                        item.selected && focused -> Modifier
+                            .background(MaterialTheme.colorScheme.primary)
+                            .border(2.5.dp, Color.White, shape)
+                        item.selected -> Modifier
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .border(1.2.dp, MaterialTheme.colorScheme.primary, shape)
+                        focused -> Modifier
+                            .background(Color(0xFF10B981).copy(alpha = 0.28f))
+                            .border(2.5.dp, Color(0xFF34D399), shape)
+                        else -> Modifier
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.78f))
+                            .border(0.9.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+                    }
+                    val textColor = when {
+                        item.selected && focused -> MaterialTheme.colorScheme.onPrimary
+                        focused -> Color.White
+                        item.selected -> MaterialTheme.colorScheme.onPrimaryContainer
+                        else -> MaterialTheme.colorScheme.onSurface
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(chipHeight)
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                            }
+                            .clip(shape)
+                            .then(bgModifier)
+                            .onKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyUp &&
+                                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
+                                ) {
+                                    item.onClick()
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = LocalIndication.current,
+                                role = Role.Button,
+                                onClick = item.onClick
+                            )
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        if (item.dotColor != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(androidx.compose.foundation.shape.CircleShape)
+                                    .background(item.dotColor)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = item.label,
+                            color = textColor,
+                            fontSize = 13.sp,
+                            fontWeight = if (item.selected || focused) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                repeat(safeCols - rowItems.size) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
     }
 }
 

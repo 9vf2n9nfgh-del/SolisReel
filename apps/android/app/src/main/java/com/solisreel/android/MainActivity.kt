@@ -3945,11 +3945,20 @@ Toast.makeText(context, "本地导入失败: ${it.message}", Toast.LENGTH_SHORT)
     ) {
        Text("所有数据都只保存在这台设备上", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         val tabTitles = listOf("外观与播放", "订阅与源", "网盘账户", "数据与日志", "关于")
-        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             tabTitles.indices.forEach { idx ->
                 SolisPillChip(
                     text = tabTitles[idx],
                     selected = settingsTab == idx,
+                    fontSize = 15.sp,
+                    horizontalPadding = 18.dp,
+                    verticalPadding = 10.dp,
                     onClick = { settingsTab = idx }
                 )
             }
@@ -3983,35 +3992,60 @@ Toast.makeText(context, "本地导入失败: ${it.message}", Toast.LENGTH_SHORT)
         ) {
         when (activeSettingsTab) {
             0 -> {
+        val settingsCfg = androidx.compose.ui.platform.LocalConfiguration.current
+        val themeCols = if (settingsCfg.screenWidthDp >= 600) 4 else 3
         Text("外观排版", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-     FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { SOLIS_THEMES.forEach { spec -> FilterChip(selected = themeName == spec.id, onClick = { onThemeChange(spec.id) }, leadingIcon = { Box(modifier = Modifier.size(12.dp).clip(androidx.compose.foundation.shape.CircleShape).background(spec.previewColor)) }, label = { Text(spec.name) }) } }
-Spacer(Modifier.height(8.dp))
-Text("自定义背景与动态极光", style = MaterialTheme.typography.labelLarge)
-Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { OutlinedButton(onClick = { bgPicker.launch("image/*") }, modifier = Modifier.weight(1f)) { Text("选择相册背景图") }; OutlinedButton(onClick = { SolisBgPrefs.setCustomBgPath(context, ""); onCustomBgPathChange("") }, enabled = customBgPath.isNotBlank(), modifier = Modifier.weight(1f)) { Text("恢复动态极光") } }
-Text("背景通透度", style = MaterialTheme.typography.labelLarge)
-FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { listOf(0.58f to "通透 58%", 0.76f to "均衡 76%", 0.88f to "沉浸 88%").forEach { (alpha, label) -> FilterChip(selected = kotlin.math.abs(bgScrimAlpha - alpha) < 0.02f, onClick = { SolisBgPrefs.setBgScrimAlpha(context, alpha); onBgScrimAlphaChange(alpha) }, label = { Text(label) }) } }
-
-        Text("全局字体缩放: ${"%.2f".format(fontScale)}x")
-        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(0.85f, 0.90f, 1.00f, 1.10f, 1.20f, 1.30f, 1.40f).forEach { scale ->
-                    FilterChip(
-                        selected = kotlin.math.abs(fontScale - scale) < 0.01f,
-                        onClick = { onFontScaleChange(scale) },
-                        label = { Text("${"%.2f".format(scale)}x") }
-                    )
-                }
-            }
-
-        Text("封面网格列数: $posterColumns 列")
-        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(2, 3, 4, 5, 6).forEach { cols ->
-                FilterChip(
-                    selected = posterColumns == cols,
-                    onClick = { onPosterColumnsChange(cols) },
-                    label = { Text("${cols}列") }
+        SolisUniformChipGrid(
+            columns = themeCols,
+            items = SOLIS_THEMES.map { spec ->
+                SolisUniformChipItem(
+                    label = spec.name,
+                    selected = themeName == spec.id,
+                    dotColor = spec.previewColor,
+                    onClick = { onThemeChange(spec.id) }
                 )
             }
+        )
+        Text("自定义背景与动态极光", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { bgPicker.launch("image/*") }, modifier = Modifier.weight(1f)) { Text("选择相册背景图", fontSize = 13.sp, maxLines = 1) }
+            OutlinedButton(onClick = { SolisBgPrefs.setCustomBgPath(context, ""); onCustomBgPathChange("") }, enabled = customBgPath.isNotBlank(), modifier = Modifier.weight(1f)) { Text("恢复动态极光", fontSize = 13.sp, maxLines = 1) }
         }
+        Text("背景通透度", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SolisUniformChipGrid(
+            columns = 3,
+            items = listOf(0.58f to "通透 58%", 0.76f to "均衡 76%", 0.88f to "沉浸 88%").map { (alpha, label) ->
+                SolisUniformChipItem(
+                    label = label,
+                    selected = kotlin.math.abs(bgScrimAlpha - alpha) < 0.02f,
+                    onClick = { SolisBgPrefs.setBgScrimAlpha(context, alpha); onBgScrimAlphaChange(alpha) }
+                )
+            }
+        )
+
+        Text("全局字体缩放：${"%.2f".format(fontScale)}x", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SolisUniformChipGrid(
+            columns = 4,
+            items = listOf(0.85f, 0.90f, 1.00f, 1.10f, 1.20f, 1.30f, 1.40f).map { scale ->
+                SolisUniformChipItem(
+                    label = "${"%.2f".format(scale)}x",
+                    selected = kotlin.math.abs(fontScale - scale) < 0.01f,
+                    onClick = { onFontScaleChange(scale) }
+                )
+            }
+        )
+
+        Text("封面网格列数：$posterColumns 列", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SolisUniformChipGrid(
+            columns = 5,
+            items = listOf(2, 3, 4, 5, 6).map { cols ->
+                SolisUniformChipItem(
+                    label = "${cols}列",
+                    selected = posterColumns == cols,
+                    onClick = { onPosterColumnsChange(cols) }
+                )
+            }
+        )
 
         var immersiveHome by remember { mutableStateOf(PlayerPrefs.isImmersiveHomeEnabled(context)) }
         var longPressSpd by remember { mutableStateOf(PlayerPrefs.getLongPressSpeed(context)) }
@@ -4035,33 +4069,35 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
             )
         }
 
-        Text("长按倍速: ${longPressSpd}x", style = MaterialTheme.typography.labelLarge)
-        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(1.5f, 2.0f, 2.5f, 3.0f).forEach { spd ->
-                FilterChip(
+        Text("长按倍速：${longPressSpd}x", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SolisUniformChipGrid(
+            columns = 4,
+            items = listOf(1.5f, 2.0f, 2.5f, 3.0f).map { spd ->
+                SolisUniformChipItem(
+                    label = "${spd}x",
                     selected = kotlin.math.abs(longPressSpd - spd) < 0.05f,
                     onClick = {
                         longPressSpd = spd
                         PlayerPrefs.setLongPressSpeed(context, spd)
-                    },
-                    label = { Text("${spd}x") }
+                    }
                 )
             }
-        }
+        )
 
-        Text("滑动快进/快退步长: ${seekStepSec} 秒", style = MaterialTheme.typography.labelLarge)
-        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(15, 30, 60, 120).forEach { sec ->
-                FilterChip(
+        Text("滑动快进/快退步长：$seekStepSec 秒", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        SolisUniformChipGrid(
+            columns = 4,
+            items = listOf(15, 30, 60, 120).map { sec ->
+                SolisUniformChipItem(
+                    label = "${sec}秒",
                     selected = seekStepSec == sec,
                     onClick = {
                         seekStepSec = sec
                         PlayerPrefs.setSeekStepSec(context, sec)
-                    },
-                    label = { Text("${sec}秒") }
+                    }
                 )
             }
-        }
+        )
 
         Button(
             onClick = {

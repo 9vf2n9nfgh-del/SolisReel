@@ -160,27 +160,23 @@ fun MobilePlayerSettingsCard() {
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
+            SolisUniformChipGrid(
+                columns = 3,
+                items = listOf(
                     "auto" to "智能切换",
                     "exo" to "EXO",
                     "mpv" to "MPV"
-                ).forEach { (eng, label) ->
-                    FilterChip(
+                ).map { (eng, label) ->
+                    SolisUniformChipItem(
+                        label = label,
                         selected = playerEngine == eng,
                         onClick = {
                             playerEngine = eng
                             PlayerPrefs.setPlayerEngine(context, eng)
-                        },
-                        label = { Text(label) }
+                        }
                     )
                 }
-            }
+            )
             Text(
                 text = "智能切换：常规片源走 EXO 省电流畅，遇杜比视界(DV)或不支持编码自动切 MPV；低版本安卓可手动固定 EXO（播放页也可随时热切换）",
                 style = MaterialTheme.typography.bodySmall,
@@ -192,92 +188,76 @@ fun MobilePlayerSettingsCard() {
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                speedOptions.forEach { speed ->
-                    FilterChip(
+            SolisUniformChipGrid(
+                columns = 5,
+                items = speedOptions.map { speed ->
+                    SolisUniformChipItem(
+                        label = "${speed}x",
                         selected = defaultSpeed == speed,
                         onClick = {
                             defaultSpeed = speed
                             PlayerPrefs.setDefaultSpeed(context, speed)
-                        },
-                        label = { Text("${speed}x") }
+                        }
                     )
                 }
-            }
+            )
 
             Text(
                 text = "默认画面比例",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                resizeOptions.forEach { (mode, label) ->
-                    FilterChip(
+            SolisUniformChipGrid(
+                columns = 3,
+                items = resizeOptions.map { (mode, label) ->
+                    SolisUniformChipItem(
+                        label = label,
                         selected = resizeMode == mode,
                         onClick = {
                             resizeMode = mode
                             PlayerPrefs.setResizeMode(context, mode)
-                        },
-                        label = { Text(label) }
+                        }
                     )
                 }
-            }
+            )
 
             Text(
                 text = "默认跳过片头",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                skipOptions.forEach { sec ->
-                    FilterChip(
+            SolisUniformChipGrid(
+                columns = 5,
+                items = skipOptions.map { sec ->
+                    SolisUniformChipItem(
+                        label = "${sec}s",
                         selected = skipIntroSec == sec,
                         onClick = {
                             skipIntroSec = sec
                             PlayerPrefs.setSkipIntroSec(context, sec)
-                        },
-                        label = { Text("${sec}s") }
+                        }
                     )
                 }
-            }
+            )
 
             Text(
                 text = "默认跳过片尾",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                skipOptions.forEach { sec ->
-                    FilterChip(
+            SolisUniformChipGrid(
+                columns = 5,
+                items = skipOptions.map { sec ->
+                    SolisUniformChipItem(
+                        label = "${sec}s",
                         selected = skipOutroSec == sec,
                         onClick = {
                             skipOutroSec = sec
                             PlayerPrefs.setSkipOutroSec(context, sec)
-                        },
-                        label = { Text("${sec}s") }
+                        }
                     )
                 }
-            }
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
