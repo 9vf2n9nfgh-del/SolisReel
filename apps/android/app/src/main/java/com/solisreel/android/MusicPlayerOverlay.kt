@@ -7,6 +7,21 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -129,6 +144,88 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.border
 import androidx.compose.foundation.BorderStroke
+
+private fun Modifier.musicTvFocusable(
+    enabled: Boolean = true,
+    cornerRadius: androidx.compose.ui.unit.Dp = 14.dp,
+    focusedScale: Float = 1.04f,
+    focusedBorderColor: Color = Color(0xFF00E5B0),
+    onClick: () -> Unit
+): Modifier = composed {
+    val context = LocalContext.current
+    val isTv = remember(context) { com.solisreel.android.tv.TvMode.isTv(context) }
+    if (!isTv) {
+        this.clickable(enabled = enabled, onClick = onClick)
+    } else {
+        var focusedMod by remember { mutableStateOf(false) }
+        val interactionSource = remember { MutableInteractionSource() }
+        val focusedInt by interactionSource.collectIsFocusedAsState()
+        val focused = enabled && (focusedMod || focusedInt)
+        val scaleVal by animateFloatAsState(
+            targetValue = if (focused) focusedScale else 1f,
+            animationSpec = tween(durationMillis = 120),
+            label = "musicTvFocusScale"
+        )
+        val shape = RoundedCornerShape(cornerRadius)
+        this
+            .scale(scaleVal)
+            .onFocusChanged { focusedMod = it.isFocused || it.hasFocus }
+            .then(
+                if (focused) {
+                    Modifier.border(2.5.dp, focusedBorderColor, shape)
+                } else {
+                    Modifier
+                }
+            )
+            .onKeyEvent { ev ->
+                if (enabled && ev.type == KeyEventType.KeyUp &&
+                    (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
+                ) {
+                    onClick()
+                    true
+                } else {
+                    false
+                }
+            }
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+    }
+}
+
+private fun Modifier.musicTvFocusRing(
+    cornerRadius: androidx.compose.ui.unit.Dp = 999.dp,
+    focusedScale: Float = 1.12f,
+    focusedBorderColor: Color = Color(0xFF00E5B0)
+): Modifier = composed {
+    val context = LocalContext.current
+    val isTv = remember(context) { com.solisreel.android.tv.TvMode.isTv(context) }
+    if (!isTv) {
+        this
+    } else {
+        var focused by remember { mutableStateOf(false) }
+        val scaleVal by animateFloatAsState(
+            targetValue = if (focused) focusedScale else 1f,
+            animationSpec = tween(durationMillis = 120),
+            label = "musicTvIconFocusScale"
+        )
+        val shape = RoundedCornerShape(cornerRadius)
+        this
+            .scale(scaleVal)
+            .onFocusChanged { focused = it.isFocused || it.hasFocus }
+            .then(
+                if (focused) {
+                    Modifier.border(2.5.dp, focusedBorderColor, shape)
+                } else {
+                    Modifier
+                }
+            )
+    }
+}
+
 
 
 
@@ -375,7 +472,7 @@ private fun AddToPlaylistDialog(
                     color = Color(0x2AF3B848),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
+                        .musicTvFocusable {
                             val epLabel = if (track.artist.isNotBlank() && !track.name.contains(track.artist)) {
                                 "${track.name} - ${track.artist}"
                             } else {
@@ -467,7 +564,7 @@ private fun AddToPlaylistDialog(
                                 color = Color(0x16FFFFFF),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
+                                    .musicTvFocusable {
                                         val added = MusicLibraryStore.addTrackToPlaylist(context, pl.id, track)
                                         Toast.makeText(
                                             context,
@@ -789,6 +886,34 @@ fun MusicPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF120E0B))
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyUp) return@onPreviewKeyEvent false
+                when (ev.key) {
+                    Key.MediaPlayPause, Key.Spacebar -> {
+                        if (!state.isResolving) MusicPlaybackManager.togglePlayPause()
+                        true
+                    }
+                    Key.MediaNext, Key.ChannelUp -> {
+                        MusicPlaybackManager.skipNext()
+                        true
+                    }
+                    Key.MediaPrevious, Key.ChannelDown -> {
+                        MusicPlaybackManager.skipPrevious()
+                        true
+                    }
+                    Key.MediaFastForward -> {
+                        val target = (state.positionMs + 10_000L).coerceAtMost(state.durationMs.coerceAtLeast(0L))
+                        MusicPlaybackManager.seekTo(target)
+                        true
+                    }
+                    Key.MediaRewind -> {
+                        val target = (state.positionMs - 10_000L).coerceAtLeast(0L)
+                        MusicPlaybackManager.seekTo(target)
+                        true
+                    }
+                    else -> false
+                }
+            }
     ) {
         if (state.coverUrl.isNotBlank()) {
             AsyncImage(
@@ -827,7 +952,7 @@ fun MusicPlayerScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onMinimize) {
+                IconButton(modifier = Modifier.musicTvFocusRing(), onClick = onMinimize) {
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
                         contentDescription = "收起",
@@ -863,7 +988,7 @@ fun MusicPlayerScreen(
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = if (showFullLyrics) Color(0x33F3B848) else Color(0x1EFFFFFF),
-                    modifier = Modifier.clickable { showFullLyrics = !showFullLyrics }
+                    modifier = Modifier.musicTvFocusable { showFullLyrics = !showFullLyrics }
                 ) {
                     Text(
                         text = if (showFullLyrics) "封面" else "歌词",
@@ -887,7 +1012,7 @@ fun MusicPlayerScreen(
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = Color(0x28F3B848),
-                    modifier = Modifier.clickable(enabled = routes.size > 1) { showQualitySheet = true }
+                    modifier = Modifier.musicTvFocusable(enabled = routes.size > 1) { showQualitySheet = true }
                 ) {
                     Text(
                         text = state.qualityLabel.ifBlank { "标准音质" } + if (routes.size > 1) " ▾" else "",
@@ -914,7 +1039,7 @@ fun MusicPlayerScreen(
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = if (vizStyle != MusicVisualizerStyle.OFF) Color(0x28F3B848) else Color(0x1EFFFFFF),
-                    modifier = Modifier.clickable {
+                    modifier = Modifier.musicTvFocusable {
                         val next = vizStyle.next()
                         vizStyle = next
                         saveVisualizerStyle(context, next)
@@ -946,7 +1071,7 @@ fun MusicPlayerScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .clickable { showFullLyrics = true },
+                                .musicTvFocusable { showFullLyrics = true },
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
@@ -1068,7 +1193,7 @@ fun MusicPlayerScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .clickable { showFullLyrics = false },
+                                    .musicTvFocusable { showFullLyrics = false },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
@@ -1092,7 +1217,7 @@ fun MusicPlayerScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(10.dp))
-                                            .clickable { MusicPlaybackManager.seekTo(line.timeMs) }
+                                            .musicTvFocusable { MusicPlaybackManager.seekTo(line.timeMs) }
                                             .padding(horizontal = 12.dp, vertical = 4.dp)
                                     ) {
                                         Text(
@@ -1161,7 +1286,7 @@ fun MusicPlayerScreen(
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = if (isCurrentFav) Color(0x33FF5E7E) else Color(0x18FFFFFF),
-                        modifier = Modifier.clickable {
+                        modifier = Modifier.musicTvFocusable {
                             val favNow = MusicLibraryStore.toggleFavorite(context, currentSavedTrack)
                             Toast.makeText(
                                 context,
@@ -1193,7 +1318,7 @@ fun MusicPlayerScreen(
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = Color(0x18FFFFFF),
-                        modifier = Modifier.clickable { playlistPickerTrack = currentSavedTrack }
+                        modifier = Modifier.musicTvFocusable { playlistPickerTrack = currentSavedTrack }
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1269,7 +1394,7 @@ fun MusicPlayerScreen(
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = Color(0x1EFFFFFF),
-                    modifier = Modifier.clickable { MusicPlaybackManager.cyclePlayMode() }
+                    modifier = Modifier.musicTvFocusable { MusicPlaybackManager.cyclePlayMode() }
                 ) {
                     Text(
                         text = when (state.playMode) {
@@ -1285,7 +1410,7 @@ fun MusicPlayerScreen(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                     )
                 }
-                IconButton(onClick = { MusicPlaybackManager.skipPrevious() }) {
+                IconButton(modifier = Modifier.musicTvFocusRing(), onClick = { MusicPlaybackManager.skipPrevious() }) {
                     Icon(
                         imageVector = Icons.Rounded.SkipPrevious,
                         contentDescription = "上一曲",
@@ -1293,12 +1418,20 @@ fun MusicPlayerScreen(
                         modifier = Modifier.size(34.dp)
                     )
                 }
+                val tvPlayFocusRequester = remember { FocusRequester() }
+                val tvOverlayCtx = LocalContext.current
+                LaunchedEffect(Unit) {
+                    if (com.solisreel.android.tv.TvMode.isTv(tvOverlayCtx)) {
+                        runCatching { tvPlayFocusRequester.requestFocus() }
+                    }
+                }
                 Surface(
                     shape = CircleShape,
                     color = Color(0xFFF3B848),
                     modifier = Modifier
                         .size(64.dp)
-                        .clickable {
+                        .focusRequester(tvPlayFocusRequester)
+                        .musicTvFocusable(cornerRadius = 999.dp, focusedScale = 1.12f) {
                             if (!state.isResolving) MusicPlaybackManager.togglePlayPause()
                         }
                 ) {
@@ -1319,7 +1452,7 @@ fun MusicPlayerScreen(
                         }
                     }
                 }
-                IconButton(onClick = { MusicPlaybackManager.skipNext() }) {
+                IconButton(modifier = Modifier.musicTvFocusRing(), onClick = { MusicPlaybackManager.skipNext() }) {
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,
                         contentDescription = "下一曲",
@@ -1330,7 +1463,7 @@ fun MusicPlayerScreen(
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = Color(0x1EFFFFFF),
-                    modifier = Modifier.clickable { showQueueSheet = true }
+                    modifier = Modifier.musicTvFocusable { showQueueSheet = true }
                 ) {
                     Text(
                         text = "列表",
@@ -1392,7 +1525,7 @@ fun MusicPlayerScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (selected) Color(0x2AF3B848) else Color.Transparent)
-                                .clickable {
+                                .musicTvFocusable {
                                     MusicPlaybackManager.playIndex(idx)
                                     showQueueSheet = false
                                 }
@@ -1441,7 +1574,7 @@ fun MusicPlayerScreen(
                             }
                             IconButton(
                                 onClick = { playlistPickerTrack = qTrack },
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(30.dp).musicTvFocusRing()
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.PlaylistAdd,
@@ -1492,7 +1625,7 @@ fun MusicPlayerScreen(
                         color = if (active) Color(0x33F3B848) else Color(0x14FFFFFF),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
+                            .musicTvFocusable {
                                 MusicPlaybackManager.switchRoute(r)
                                 showQualitySheet = false
                             }
@@ -1536,7 +1669,7 @@ fun MusicMiniPlayerBar(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 6.dp)
-            .clickable { onExpand() }
+            .musicTvFocusable { onExpand() }
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -1591,7 +1724,7 @@ fun MusicMiniPlayerBar(
             }
             IconButton(
                 onClick = { MusicPlaybackManager.togglePlayPause() },
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(36.dp).musicTvFocusRing()
             ) {
                 if (state.isResolving) {
                     CircularProgressIndicator(
@@ -1609,7 +1742,7 @@ fun MusicMiniPlayerBar(
             }
             IconButton(
                 onClick = { MusicPlaybackManager.skipNext() },
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier.size(34.dp).musicTvFocusRing()
             ) {
                 Icon(
                     imageVector = Icons.Rounded.SkipNext,
@@ -1620,7 +1753,7 @@ fun MusicMiniPlayerBar(
             }
             IconButton(
                 onClick = { MusicPlaybackManager.stopAndDismiss() },
-                modifier = Modifier.size(32.dp)
+                modifier = Modifier.size(32.dp).musicTvFocusRing()
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
@@ -2229,7 +2362,7 @@ fun MusicHubScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (detailCard != null) {
-                    IconButton(onClick = {
+                    IconButton(modifier = Modifier.musicTvFocusRing(), onClick = {
                         detailCard = null
                         detailRoutes = emptyList()
                         detailRouteIdx = 0
@@ -2275,7 +2408,7 @@ fun MusicHubScreen(
                                 .clip(CircleShape)
                                 .background(Color(0x28F3B848))
                                 .border(1.dp, Color(0x70F3B848), CircleShape)
-                                .clickable { onBack() }
+                                .musicTvFocusable { onBack() }
                                 .padding(horizontal = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -2294,7 +2427,7 @@ fun MusicHubScreen(
                                 .clip(CircleShape)
                                 .background(Color(0x28F3B848))
                                 .border(1.dp, Color(0x70F3B848), CircleShape)
-                                .clickable { onOpenImport() }
+                                .musicTvFocusable { onOpenImport() }
                                 .padding(horizontal = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -2311,7 +2444,7 @@ fun MusicHubScreen(
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = Color(0xFFF3B848),
-                        modifier = Modifier.clickable { playFromDetail(0) }
+                        modifier = Modifier.musicTvFocusable { playFromDetail(0) }
                     ) {
                         Text(
                             text = "播放全部",
@@ -2352,7 +2485,7 @@ fun MusicHubScreen(
                         color = Color(0xFFF3B848),
                         modifier = Modifier
                             .height(52.dp)
-                            .clickable {
+                            .musicTvFocusable {
                                 activeArtist = ""
                                 doSearch()
                             }
@@ -2377,7 +2510,7 @@ fun MusicHubScreen(
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
                                 color = if (active) Color(0xFFF3B848) else Color(0x18FFFFFF),
-                                modifier = Modifier.clickable {
+                                modifier = Modifier.musicTvFocusable {
                                     selectedSourceId = src.id
                                     if (searchQuery.isNotBlank()) doSearch()
                                 }
@@ -2404,7 +2537,7 @@ fun MusicHubScreen(
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = if (active) Color(0x38F3B848) else Color(0x12FFFFFF),
-                            modifier = Modifier.clickable {
+                            modifier = Modifier.musicTvFocusable {
                                 activeArtist = artist
                                 searchQuery = artist
                                 doSearch(artist)
@@ -2445,7 +2578,7 @@ fun MusicHubScreen(
                                 color = Color(0x16FFFFFF),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { openTrackDetail(card) }
+                                    .musicTvFocusable { openTrackDetail(card) }
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -2537,7 +2670,7 @@ fun MusicHubScreen(
                                     Surface(
                                         shape = RoundedCornerShape(999.dp),
                                         color = if (active) Color(0xFFF3B848) else Color(0x1EFFFFFF),
-                                        modifier = Modifier.clickable {
+                                        modifier = Modifier.musicTvFocusable {
                                             hubVizStyle = style
                                             saveVisualizerStyle(context, style)
                                         }
@@ -2559,7 +2692,7 @@ fun MusicHubScreen(
                         color = Color(0x28F3B848),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onOpenImport() }
+                            .musicTvFocusable { onOpenImport() }
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -2592,7 +2725,7 @@ fun MusicHubScreen(
                                 listOf(Color(0xFF6B1D3B), Color(0xFF341822), Color(0xFF231712))
                             )
                         )
-                        .clickable {
+                        .musicTvFocusable {
                             if (libState.favorites.isNotEmpty()) {
                                 val session = MusicLibraryStore.toPlayerSession("我的收藏", libState.favorites, 0)
                                 MusicPlaybackManager.startSession(context, session, forceAudio = true)
@@ -2656,7 +2789,7 @@ fun MusicHubScreen(
                             color = if (active) Color(0xFFF3B848) else Color(0x18FFFFFF),
                             modifier = Modifier
                                 .weight(1f)
-                                .clickable {
+                                .musicTvFocusable {
                                     mySubTab = idx
                                     if (idx == 0) selectedPlaylistId = null
                                 }
@@ -2717,7 +2850,7 @@ fun MusicHubScreen(
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = Color(0xFFF3B848),
-                            modifier = Modifier.clickable {
+                            modifier = Modifier.musicTvFocusable {
                                 val session = MusicLibraryStore.toPlayerSession("我的收藏", libState.favorites, 0)
                                 MusicPlaybackManager.startSession(context, session, forceAudio = true)
                                 onStartMusicSession(session)
@@ -2743,7 +2876,7 @@ fun MusicHubScreen(
                                 color = Color(0x16FFFFFF),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
+                                    .musicTvFocusable {
                                         val session = MusicLibraryStore.toPlayerSession("我的收藏", libState.favorites, idx)
                                         MusicPlaybackManager.startSession(context, session, forceAudio = true)
                                         onStartMusicSession(session)
@@ -2782,7 +2915,7 @@ fun MusicHubScreen(
                                     }
                                     IconButton(
                                         onClick = { playlistPickerTrack = track },
-                                        modifier = Modifier.size(32.dp)
+                                        modifier = Modifier.size(32.dp).musicTvFocusRing()
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.PlaylistAdd,
@@ -2839,7 +2972,7 @@ fun MusicHubScreen(
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
                                 color = Color(0xFFF3B848),
-                                modifier = Modifier.clickable {
+                                modifier = Modifier.musicTvFocusable {
                                     val session = MusicLibraryStore.toPlayerSession(activePl.name, activePl.tracks, 0)
                                     MusicPlaybackManager.startSession(context, session, forceAudio = true)
                                     onStartMusicSession(session)
@@ -2875,7 +3008,7 @@ fun MusicHubScreen(
                                     color = Color(0x16FFFFFF),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable {
+                                        .musicTvFocusable {
                                             val session = MusicLibraryStore.toPlayerSession(activePl.name, activePl.tracks, idx)
                                             MusicPlaybackManager.startSession(context, session, forceAudio = true)
                                             onStartMusicSession(session)
@@ -2914,7 +3047,7 @@ fun MusicHubScreen(
                                         }
                                         IconButton(
                                             onClick = { MusicLibraryStore.toggleFavorite(context, track) },
-                                            modifier = Modifier.size(32.dp)
+                                            modifier = Modifier.size(32.dp).musicTvFocusRing()
                                         ) {
                                             Icon(
                                                 imageVector = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -2958,7 +3091,7 @@ fun MusicHubScreen(
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = Color(0x2AF3B848),
-                            modifier = Modifier.clickable {
+                            modifier = Modifier.musicTvFocusable {
                                 newPlaylistDraft = ""
                                 showNewPlaylistDialog = true
                             }
@@ -3010,7 +3143,7 @@ fun MusicHubScreen(
                                     color = Color(0x16FFFFFF),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { selectedPlaylistId = pl.id }
+                                        .musicTvFocusable { selectedPlaylistId = pl.id }
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -3185,7 +3318,7 @@ fun MusicHubScreen(
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
                                 color = if (active) Color(0xFFF3B848) else Color(0x1EFFFFFF),
-                                modifier = Modifier.clickable { detailRouteIdx = idx }
+                                modifier = Modifier.musicTvFocusable { detailRouteIdx = idx }
                             ) {
                                 Text(
                                     text = "${route.name} (${route.episodes.size})",
@@ -3209,7 +3342,7 @@ fun MusicHubScreen(
                             color = Color(0x14FFFFFF),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { playFromDetail(idx) }
+                                .musicTvFocusable { playFromDetail(idx) }
                         ) {
                             Row(
                                 modifier = Modifier
@@ -3257,7 +3390,7 @@ fun MusicHubScreen(
                                 }
                                 IconButton(
                                     onClick = { playlistPickerTrack = rowTrack },
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.size(32.dp).musicTvFocusRing()
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.PlaylistAdd,
@@ -3304,7 +3437,7 @@ fun MusicHubScreen(
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = Color(0xFFF3B848),
-                            modifier = Modifier.clickable { onOpenImport() }
+                            modifier = Modifier.musicTvFocusable { onOpenImport() }
                         ) {
                             Text(
                                 text = "+ 导入洛雪音源",
@@ -3339,7 +3472,7 @@ fun MusicHubScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(38.dp)
-                                .clickable { showSourceMenu = true }
+                                .musicTvFocusable { showSourceMenu = true }
                         ) {
                             Row(
                                 modifier = Modifier
@@ -3396,7 +3529,7 @@ fun MusicHubScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(38.dp)
-                                .clickable(enabled = lineOptions.isNotEmpty()) { showLineMenu = true }
+                                .musicTvFocusable(enabled = lineOptions.isNotEmpty()) { showLineMenu = true }
                         ) {
                             Row(
                                 modifier = Modifier
@@ -3496,7 +3629,7 @@ fun MusicHubScreen(
                                     color = if (active) Color(0x2EF3B848) else Color(0x10FFFFFF),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable {
+                                        .musicTvFocusable {
                                             activeQuickTag = ""
                                             isRightSearchList = false
                                             selectedCategoryId = board.id
@@ -3562,7 +3695,7 @@ fun MusicHubScreen(
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
                                     color = if (active) Color(0xFFF3B848) else Color(0x18FFFFFF),
-                                    modifier = Modifier.clickable {
+                                    modifier = Modifier.musicTvFocusable {
                                         activeQuickTag = tag
                                         when (tag) {
                                             "随机听歌" -> {
@@ -3703,7 +3836,7 @@ fun MusicHubScreen(
                         color = Color(0xFFF3B848),
                         modifier = Modifier
                             .height(52.dp)
-                            .clickable {
+                            .musicTvFocusable {
                                 activeArtist = ""
                                 doSearch()
                             }
@@ -3807,7 +3940,7 @@ fun MusicHubScreen(
                                             Surface(
                                                 shape = RoundedCornerShape(999.dp),
                                                 color = Color(0xFFF3B848),
-                                                modifier = Modifier.clickable { playFromInlineBoard(0) }
+                                                modifier = Modifier.musicTvFocusable { playFromInlineBoard(0) }
                                             ) {
                                                 Text(
                                                     text = "播放全部",
@@ -3831,7 +3964,7 @@ fun MusicHubScreen(
                                                 Surface(
                                                     shape = RoundedCornerShape(999.dp),
                                                     color = if (rActive) Color(0xFFF3B848) else Color(0x1CFFFFFF),
-                                                    modifier = Modifier.clickable { inlineBoardRouteIdx = idx }
+                                                    modifier = Modifier.musicTvFocusable { inlineBoardRouteIdx = idx }
                                                 ) {
                                                     Text(
                                                         text = "${r.name} (${r.episodes.size})",
@@ -3851,7 +3984,7 @@ fun MusicHubScreen(
                                         color = Color(0x14FFFFFF),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable { playFromInlineBoard(idx) }
+                                            .musicTvFocusable { playFromInlineBoard(idx) }
                                     ) {
                                         Row(
                                             modifier = Modifier
@@ -3899,7 +4032,7 @@ fun MusicHubScreen(
                                             }
                                             IconButton(
                                                 onClick = { playlistPickerTrack = rowTrack },
-                                                modifier = Modifier.size(28.dp)
+                                                modifier = Modifier.size(28.dp).musicTvFocusRing()
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Rounded.PlaylistAdd,
@@ -3939,7 +4072,7 @@ fun MusicHubScreen(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .height(if (isCompactLandscape) 108.dp else 148.dp)
-                                                .clickable { openTrackDetail(card) }
+                                                .musicTvFocusable { openTrackDetail(card) }
                                         ) {
                                             Box(modifier = Modifier.fillMaxSize()) {
                                                 if (card.pic.isNotBlank()) {
@@ -4036,7 +4169,7 @@ fun MusicHubScreen(
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            modifier = Modifier.clickable(enabled = !loadingMore) {
+                                            modifier = Modifier.musicTvFocusable(enabled = !loadingMore) {
                                                 loadCategory(selectedCategoryId, currentPage + 1, true)
                                             }
                                         ) {
@@ -4106,7 +4239,7 @@ fun MusicHubScreen(
                                         .weight(1f)
                                         .clip(RoundedCornerShape(20.dp))
                                         .background(if (selected) Color(0x2CF3B848) else Color.Transparent)
-                                        .clickable {
+                                        .musicTvFocusable {
                                             activeHubTab = idx
                                             if (idx != 2) selectedPlaylistId = null
                                         }
@@ -4135,7 +4268,7 @@ fun MusicHubScreen(
                                         .weight(1f)
                                         .clip(RoundedCornerShape(20.dp))
                                         .background(if (selected) Color(0x2CF3B848) else Color.Transparent)
-                                        .clickable {
+                                        .musicTvFocusable {
                                             activeHubTab = idx
                                             if (idx != 2) selectedPlaylistId = null
                                         }
