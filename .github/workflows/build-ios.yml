@@ -71,6 +71,7 @@ jobs:
           </dict>
           </plist>
           PLIST
+          /usr/libexec/PlistBuddy -c "Set :provisioningProfiles:com.8hiOO.ojjtdZ $PROFILE_UUID" "$RUNNER_TEMP/ExportOptions.plist"
           xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/SolisReel.xcarchive" -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
       - name: Upload IPA
         uses: actions/upload-artifact@v4
