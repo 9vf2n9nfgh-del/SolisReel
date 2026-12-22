@@ -340,7 +340,7 @@ struct HomeView: View {
             }
             .fileImporter(
                 isPresented: $showPyImporter,
-                allowedContentTypes: [UTType(filenameExtension: "py") ?? .plainText],
+                allowedContentTypes: [.item],
                 allowsMultipleSelection: false
             ) { result in
                 switch result {
