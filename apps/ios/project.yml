@@ -1,0 +1,26 @@
+name: SolisReel
+options:
+  bundleIdPrefix: com.8hiOO
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+targets:
+  SolisReel:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: SolisReel
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.8hiOO.ojjtdZ
+        PRODUCT_NAME: SolisReel
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_KEY_CFBundleDisplayName: SolisReel
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: 4KC2YP7TSG
+        CODE_SIGN_IDENTITY: Apple Distribution
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
