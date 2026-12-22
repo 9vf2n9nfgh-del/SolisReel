@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 @main
 struct SolisReelApp: App {
@@ -127,6 +128,7 @@ struct HomeView: View {
     @State private var importURL = ""
     @State private var importName = ""
     @State private var isImporting = false
+    @State private var showPyImporter = false
 
     private let columns = [
         GridItem(.flexible(), spacing: 10),
@@ -293,8 +295,19 @@ struct HomeView: View {
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                         }
+                        Section("本地 Python 源") {
+                            Button {
+                                showImportSheet = false
+                                showPyImporter = true
+                            } label: {
+                                Label("从文件中选择 .py", systemImage: "doc.badge.plus")
+                            }
+                            Text("可导入并登记 Python 源文件；但当前 iOS 版本尚未集成 Python 运行环境，导入成功不代表源已能运行或播放。")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
                         Section {
-                            Text("提示：iOS 原生支持 CMS/JSON 源、M3U 直播源、网盘直链及 LX 音乐源；Android 专属 .jar/.so 源在 iOS 沙盒中无法原生执行。")
+                            Text("iOS 原生支持 CMS/JSON 源、M3U 直播源、网盘直链及 LX 音乐源；Android 专属 .jar/.so 源在 iOS 沙盒中无法原生执行。")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -323,6 +336,41 @@ struct HomeView: View {
                             .disabled(isImporting || importURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
+                }
+            }
+            .fileImporter(
+                isPresented: $showPyImporter,
+                allowedContentTypes: [UTType(filenameExtension: "py") ?? .plainText],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard let pickedURL = urls.first else { return }
+                    Task {
+                        let accessed = pickedURL.startAccessingSecurityScopedResource()
+                        defer { if accessed { pickedURL.stopAccessingSecurityScopedResource() } }
+                        do {
+                            let fileName = pickedURL.lastPathComponent
+                            guard fileName.lowercased().hasSuffix(".py") else {
+                                store.showToast("请选择 .py 文件")
+                                return
+                            }
+                            let destination = FileManager.default.temporaryDirectory
+                                .appendingPathComponent("SolisReel-\\(UUID().uuidString)-\\(fileName)")
+                            try FileManager.default.copyItem(at: pickedURL, to: destination)
+                            let imported = try await store.importSubscription(
+                                url: destination.path,
+                                name: importName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : importName
+                            )
+                            store.showToast("已登记 \\(imported.spider_py_count) 个 Python 源；当前版本尚不能执行 PY 插件。")
+                            importName = ""
+                            showImportSheet = false
+                        } catch {
+                            store.showToast("PY 文件导入失败：\\(error.localizedDescription)")
+                        }
+                    }
+                case .failure(let error):
+                    store.showToast("文件选择失败：\\(error.localizedDescription)")
                 }
             }
             .sheet(isPresented: $showSourcePicker) {
