@@ -1,0 +1,85 @@
+namespace solis {
+    // ========== Lifecycle ==========
+    [Throws=SolisError]
+    void init_core(string store_path);
+
+    boolean is_initialized();
+
+    // ========== Sources ==========
+    [Throws=SolisError]
+    string get_sources();
+
+    [Throws=SolisError]
+    string add_or_update_sources(string sources_json);
+
+    [Throws=SolisError]
+    string remove_source(string source_id);
+
+    [Throws=SolisError]
+    string toggle_source(string source_id, boolean enabled);
+
+    [Throws=SolisError]
+    string import_subscription(string url_or_content);
+
+    // ========== Home & Search ==========
+    [Throws=SolisError]
+    string get_home_feed(string source_id, u32 page);
+
+    [Throws=SolisError]
+    string search(string keyword, u64 timeout_secs);
+
+    // ========== Detail & Play ==========
+    [Throws=SolisError]
+    string get_detail(string source_id, string vod_id);
+
+    [Throws=SolisError]
+    string resolve_play_url(string source_id, string vod_id, string route_name, string episode_url);
+
+    // ========== History ==========
+    [Throws=SolisError]
+    string get_history();
+
+    [Throws=SolisError]
+    string save_history(string record_json);
+
+    [Throws=SolisError]
+    string remove_history(string key);
+
+    [Throws=SolisError]
+    void clear_history();
+
+    // ========== Favorites ==========
+    [Throws=SolisError]
+    string get_favorites();
+
+    [Throws=SolisError]
+    string toggle_favorite(string record_json);
+
+    // ========== Settings ==========
+    [Throws=SolisError]
+    string get_settings();
+
+    [Throws=SolisError]
+    string update_settings(string settings_json);
+
+    // ========== Backup ==========
+    [Throws=SolisError]
+    string export_backup();
+
+    [Throws=SolisError]
+    void import_backup(string backup_json);
+
+    // ========== Drive Cookies ==========
+    [Throws=SolisError]
+    void set_drive_cookie(string drive, string cookie);
+
+    // ========== Logs ==========
+    string get_recent_logs(u32 limit);
+};
+
+[Error]
+enum SolisError {
+  NotInitialized,
+  InvalidJson,
+  Business,
+};

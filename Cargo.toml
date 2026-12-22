@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/solis-core",
+    "crates/solis-ios-ffi",
     "apps/desktop/src-tauri",
 ]
 
