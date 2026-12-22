@@ -442,11 +442,16 @@ final class AppStore: ObservableObject {
         }
     }
 
+    // iOS currently has no JVM / Python spider bridge. Never auto-select an
+    // unsupported spider source as the home source; doing so makes the whole
+    // home screen fail with "no bridge registered for runtime kind 'jvm'".
     var activeSource: SourceSite? {
-        if let found = sources.first(where: { $0.id == activeSourceId && $0.enabled }) {
+        if let found = sources.first(where: {
+            $0.id == activeSourceId && $0.enabled && $0.isDirectHttp
+        }) {
             return found
         }
-        return sources.first(where: { $0.enabled && $0.isDirectHttp }) ?? sources.first(where: { $0.enabled })
+        return sources.first(where: { $0.enabled && $0.isDirectHttp })
     }
 
     var directHttpSources: [SourceSite] {
@@ -477,8 +482,12 @@ final class AppStore: ObservableObject {
     func refreshAllMetadata() async {
         if let s = try? await SolisBridge.shared.call([SourceSite].self, method: "list_sources") {
             sources = s
-            if activeSourceId.isEmpty, let first = s.first(where: { $0.enabled && $0.isDirectHttp }) ?? s.first(where: { $0.enabled }) {
-                activeSourceId = first.id
+            if let selected = s.first(where: {
+                $0.id == activeSourceId && $0.enabled && $0.isDirectHttp
+            }) {
+                activeSourceId = selected.id
+            } else {
+                activeSourceId = s.first(where: { $0.enabled && $0.isDirectHttp })?.id ?? ""
             }
         }
         if let l = try? await SolisBridge.shared.call([LiveSource].self, method: "list_lives") {
@@ -499,7 +508,10 @@ final class AppStore: ObservableObject {
         guard let src = activeSource else {
             homeClasses = []
             homeItems = []
-            homeError = nil
+            let enabledCount = sources.filter(\.enabled).count
+            homeError = enabledCount == 0
+                ? "请先导入影视订阅源。"
+                : "当前订阅主要包含 JAR / Guard（Java Spider）源。此 iOS 版本尚未提供 JVM Bridge，暂时无法运行这些源。请切换到 MacCMS / T4（HTTP）源。"
             return
         }
         if resetPage {
