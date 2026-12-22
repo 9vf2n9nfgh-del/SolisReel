@@ -356,21 +356,21 @@ struct HomeView: View {
                                 return
                             }
                             let destination = FileManager.default.temporaryDirectory
-                                .appendingPathComponent("SolisReel-\\(UUID().uuidString)-\\(fileName)")
+                                .appendingPathComponent("SolisReel-\(UUID().uuidString)-\(fileName)")
                             try FileManager.default.copyItem(at: pickedURL, to: destination)
                             let imported = try await store.importSubscription(
                                 url: destination.path,
                                 name: importName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : importName
                             )
-                            store.showToast("已登记 \\(imported.spider_py_count) 个 Python 源；当前版本尚不能执行 PY 插件。")
+                            store.showToast("已登记 \(imported.spider_py_count) 个 Python 源；当前版本尚不能执行 PY 插件。")
                             importName = ""
                             showImportSheet = false
                         } catch {
-                            store.showToast("PY 文件导入失败：\\(error.localizedDescription)")
+                            store.showToast("PY 文件导入失败：\(error.localizedDescription)")
                         }
                     }
                 case .failure(let error):
-                    store.showToast("文件选择失败：\\(error.localizedDescription)")
+                    store.showToast("文件选择失败：\(error.localizedDescription)")
                 }
             }
             .sheet(isPresented: $showSourcePicker) {
