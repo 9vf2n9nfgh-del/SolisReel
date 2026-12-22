@@ -59,13 +59,24 @@ impl LocalStore {
         })
     }
 
-    /// 修复在线音源（尤其是旧备份中 `api` 被写成其他设备临时路径的洛雪音源）：
-    /// 若 `api` 为本地路径且当前设备不存在（或指向临时 solis_lx_ 缓存），且 `base_url` 是有效在线链接，则自动恢复为 `base_url`。
+    /// 仅修复旧备份中被写成其他设备临时缓存路径（`solis_lx_*.js`）的在线洛雪音源：
+    /// 绝不触碰 `csp_*`、`spider_jar`、`spider_catpaw` 或 `.json` 订阅源的 `api`。
     fn heal_portable_source_apis(sources: &mut [SourceSite]) -> bool {
         let mut changed = false;
         for src in sources.iter_mut() {
+            if src.source_type != "spider_js" {
+                continue;
+            }
             let api_trim = src.api.trim();
-            if api_trim.starts_with("http://") || api_trim.starts_with("https://") {
+            if api_trim.is_empty()
+                || api_trim.starts_with("http://")
+                || api_trim.starts_with("https://")
+                || api_trim.starts_with("csp_")
+            {
+                continue;
+            }
+            let is_lx_source = src.id.starts_with("lx_") || api_trim.contains("solis_lx_");
+            if !is_lx_source {
                 continue;
             }
             let Some(base) = src.base_url.as_deref().map(str::trim) else {
@@ -74,11 +85,14 @@ impl LocalStore {
             if !(base.starts_with("http://") || base.starts_with("https://")) {
                 continue;
             }
-            let is_lx_temp = src.id.starts_with("lx_") || api_trim.contains("solis_lx_");
-            let is_missing_local_js = !api_trim.is_empty()
-                && !Path::new(api_trim).exists()
-                && (base.to_ascii_lowercase().contains(".js") || src.source_type == "spider_js");
-            if is_lx_temp || is_missing_local_js {
+            let looks_like_local_path = api_trim.starts_with('/')
+                || api_trim.starts_with("file://")
+                || api_trim.contains("solis_lx_")
+                || (api_trim.len() >= 3
+                    && api_trim.as_bytes()[0].is_ascii_alphabetic()
+                    && api_trim.as_bytes()[1] == b':'
+                    && (api_trim.as_bytes()[2] == b'\' || api_trim.as_bytes()[2] == b'/'));
+            if looks_like_local_path {
                 src.api = base.to_string();
                 changed = true;
             }
