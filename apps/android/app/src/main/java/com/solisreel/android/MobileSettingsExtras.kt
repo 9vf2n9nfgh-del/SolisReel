@@ -189,7 +189,7 @@ fun MobilePlayerSettingsCard() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             SolisUniformChipGrid(
-                columns = 5,
+                columns = 3,
                 items = speedOptions.map { speed ->
                     SolisUniformChipItem(
                         label = "${speed}x",

@@ -2630,7 +2630,6 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
                                     if (onOpenDetail != null) onOpenDetail(parsed) else { detailData = parsed; selectedRouteIndex = 0 }
                                 } else {
                                     if (onOpenDetail != null) onOpenDetail(parsed) else { detailData = parsed; selectedRouteIndex = 0 }
-                                    onNavigateToSearch(targetItem.title)
                                 }
                             }
                             detailLoadingRoutes = false
@@ -3115,7 +3114,7 @@ if (selectedTypeId == c.typeId && selectedSourceKey == sid) loading = false
                                     )
                                 }
                                         val parsed = parseVodDetail(res, item)
-                                                val isSearchOnly = parsed.routes.isEmpty() || parsed.routes.all { r ->
+                                                val isSearchOnly = parsed.routes.isNotEmpty() && parsed.routes.all { r ->
                                                     r.name.contains("搜索") || r.name.equals("msearch", ignoreCase = true) ||
                                                         r.episodes.all { ep -> ep.url.isBlank() || ep.url.startsWith("msearch:", ignoreCase = true) || ep.url.contains("douban.com/subject/", ignoreCase = true) || ep.url == parsed.title }
                                                 }
@@ -3964,33 +3963,11 @@ Toast.makeText(context, "本地导入失败: ${it.message}", Toast.LENGTH_SHORT)
             }
         }
         HorizontalDivider()
-        androidx.compose.animation.AnimatedContent(
-            targetState = settingsTab,
-            transitionSpec = {
-                val dur = 220
-                if (targetState > initialState) {
-                    (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
-                        androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(dur)) { it / 10 })
-                        .togetherWith(
-                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)) +
-                                androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(160)) { -it / 12 }
-                        )
-                } else {
-                    (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(dur)) +
-                        androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.tween(dur)) { -it / 10 })
-                        .togetherWith(
-                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)) +
-                                androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.tween(160)) { it / 12 }
-                        )
-                }
-            },
-            label = "settings_subtab_fx"
-        ) { activeSettingsTab ->
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-        when (activeSettingsTab) {
+        when (settingsTab) {
             0 -> {
         val settingsCfg = androidx.compose.ui.platform.LocalConfiguration.current
         val themeCols = if (settingsCfg.screenWidthDp >= 600) 4 else 3
@@ -4820,7 +4797,7 @@ Toast.makeText(context, "\u5df2\u5bfc\u51fa\u5230 $savedPath", Toast.LENGTH_SHOR
                 }
             }
         }
-        }
+        
     }
     if (showUcTvQrDialog) {
         var qrRefreshKey by remember { mutableIntStateOf(0) }
@@ -8084,6 +8061,8 @@ private fun BottomBarIcon(
     onClick: () -> Unit
 ) {
     var focusedMod by remember { mutableStateOf(false) }
+    var dpadDownAtMs by remember { mutableStateOf(0L) }
+    var dpadLongTriggered by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
     val focusedInt by interactionSource.collectIsFocusedAsState()
     val focused = focusedMod || focusedInt
@@ -8107,7 +8086,46 @@ private fun BottomBarIcon(
         modifier = modifier
             .scale(barBounceScale)
             .clip(RoundedCornerShape(10.dp))
-            .onFocusChanged { focusedMod = it.isFocused || it.hasFocus }
+            .onFocusChanged {
+                focusedMod = it.isFocused || it.hasFocus
+                if (!focusedMod) {
+                    dpadDownAtMs = 0L
+                    dpadLongTriggered = false
+                }
+            }
+            .onPreviewKeyEvent { ev ->
+                if (onLongClick == null) return@onPreviewKeyEvent false
+                val isConfirmKey = ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter
+                if (!isConfirmKey) return@onPreviewKeyEvent false
+                val nativeEv = ev.nativeKeyEvent
+                when (ev.type) {
+                    KeyEventType.KeyDown -> {
+                        if (nativeEv.repeatCount == 0) {
+                            dpadDownAtMs = System.currentTimeMillis()
+                            dpadLongTriggered = false
+                        } else if (!dpadLongTriggered && (nativeEv.isLongPress || nativeEv.repeatCount >= 4 || (dpadDownAtMs > 0L && System.currentTimeMillis() - dpadDownAtMs >= 500L))) {
+                            dpadLongTriggered = true
+                            onLongClick()
+                        }
+                        true
+                    }
+                    KeyEventType.KeyUp -> {
+                        val downAt = dpadDownAtMs
+                        dpadDownAtMs = 0L
+                        if (dpadLongTriggered) {
+                            dpadLongTriggered = false
+                        } else if (downAt > 0L) {
+                            if (System.currentTimeMillis() - downAt >= 550L) {
+                                onLongClick()
+                            } else {
+                                onClick()
+                            }
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,

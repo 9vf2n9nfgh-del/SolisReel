@@ -10,6 +10,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import android.content.Context
 import androidx.compose.foundation.clickable
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.width
@@ -519,50 +521,48 @@ fun SearchScreen(
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
-                    // 左侧竖排线路侧边栏（魔蚁风格）
+                    // 左侧竖排胶囊线路栏
                     LazyColumn(
                         modifier = Modifier
-                            .width(96.dp)
+                            .width(104.dp)
                             .fillMaxHeight()
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
-                            .padding(vertical = 6.dp, horizontal = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .padding(vertical = 8.dp, horizontal = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(sidebarItems) { (sourceKey, label, cnt) ->
                             val isSelected = selectedSourceFilter == sourceKey
-                            Row(
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface.copy(alpha = 0.76f),
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.2.dp else 0.9.dp,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-                                        else Color.Transparent
-                                    )
+                                    .clip(RoundedCornerShape(999.dp))
                                     .clickable { selectedSourceFilter = sourceKey }
-                                    .padding(horizontal = 6.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                Box(
+                                Column(
                                     modifier = Modifier
-                                        .width(3.dp)
-                                        .height(16.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
                                     Text(
                                         text = label,
-                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                         style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 2,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = "${cnt}条",
-                                        color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        style = MaterialTheme.typography.labelSmall
+                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.82f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
                                     )
                                 }
                             }
@@ -584,6 +584,10 @@ fun SearchScreen(
                     key = { index, it -> "${it.sourceKey}_${it.id}_${it.title}_$index" }
                 ) { _, item ->
                     Card(
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
@@ -637,49 +641,55 @@ fun SearchScreen(
                             }
                     ) {
                         Column {
-Box(modifier = Modifier.fillMaxWidth()) {
-                            AsyncImage(
-                                model = buildPosterRequest(context, item.poster),
-                                contentDescription = item.title,
-                                contentScale = ContentScale.Crop,
+                            val posterReq = remember(item.poster) { buildPosterRequest(context, item.poster) }
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(0.72f)
-                                    .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                            )
-if (item.sourceName.isNotBlank()) {
-    Surface(
-        color = Color.Black.copy(alpha = 0.65f),
-        shape = RoundedCornerShape(6.dp),
-        modifier = Modifier
-            .align(Alignment.TopStart)
-            .padding(6.dp)
-    ) {
-        Text(
-            text = item.sourceName,
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-        )
-    }
-}
-}
-                            Column(modifier = Modifier.padding(8.dp)) {
+                                    .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                            ) {
+                                AsyncImage(
+                                    model = posterReq,
+                                    contentDescription = item.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .height(52.dp)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                                            )
+                                        )
+                                )
+                                val badgeText = item.remarks.ifBlank { item.sourceName }
+                                if (badgeText.isNotBlank()) {
+                                    Text(
+                                        text = badgeText,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)) {
                                 Text(
                                     text = item.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                val subText = listOfNotNull(
-                                    item.sourceName.takeIf { it.isNotBlank() },
-                                    item.remarks.takeIf { it.isNotBlank() }
-                                ).joinToString(" · ")
-                                if (subText.isNotEmpty()) {
+                                if (selectedSourceFilter == null && item.sourceName.isNotBlank() && item.remarks.isNotBlank()) {
                                     Text(
-                                        text = subText,
+                                        text = item.sourceName,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,

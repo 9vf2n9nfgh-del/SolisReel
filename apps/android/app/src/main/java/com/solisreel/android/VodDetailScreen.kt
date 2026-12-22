@@ -497,11 +497,19 @@ val displayCast: List<CastAvatar> = remember(scrapedMeta, castMembers) {
                         Text("正在加载线路...")
                     }
                 } else {
-                SolisGradientCtaButton(text = playButtonText, modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        if (rememberedRoute != null && rememberedEpIndex >= 0) { onPlayEpisode(rememberedRoute.name, rememberedRoute.episodes, rememberedEpIndex) } else if (currentRoute != null && episodes.isNotEmpty()) { val playIdx = if (safeEpisodeIndex >= 0) safeEpisodeIndex else 0; onPlayEpisode(currentRoute.name, episodes, playIdx) }
-                    },
-                )
+                if (routes.isEmpty()) {
+                    SolisGradientCtaButton(
+                        text = "全源搜索其他可用线路",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onQuickSearch(detail.title) }
+                    )
+                } else {
+                    SolisGradientCtaButton(text = playButtonText, modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            if (rememberedRoute != null && rememberedEpIndex >= 0) { onPlayEpisode(rememberedRoute.name, rememberedRoute.episodes, rememberedEpIndex) } else if (currentRoute != null && episodes.isNotEmpty()) { val playIdx = if (safeEpisodeIndex >= 0) safeEpisodeIndex else 0; onPlayEpisode(currentRoute.name, episodes, playIdx) }
+                        },
+                    )
+                }
                 }
             }
             if (isLoadingRoutes && routes.isEmpty()) {
@@ -541,6 +549,35 @@ val displayCast: List<CastAvatar> = remember(scrapedMeta, castMembers) {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            if (!isLoadingRoutes && routes.isEmpty()) {
+                item {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        tonalElevation = 1.dp,
+                        shadowElevation = 2.dp,
+                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("选集", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "当前源暂未解析到可播线路（可能是原站域名失效或暂无资源），可点击上方「全源搜索其他可用线路」快速换源观看。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
