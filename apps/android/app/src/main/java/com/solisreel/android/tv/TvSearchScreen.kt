@@ -1,7 +1,18 @@
 package com.solisreel.android.tv
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,13 +42,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backspace
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +86,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 
 private val TV_KEYBOARD_KEYS = listOf(
     "A", "B", "C", "D", "E", "F",
@@ -134,7 +149,155 @@ fun TvSearchScreen(
     val context = LocalContext.current
     var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var loadingSuggest by remember { mutableStateOf(false) }
+    var isVoiceListening by remember { mutableStateOf(false) }
+    var voiceHint by remember { mutableStateOf("") }
+    var inlineRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
     val firstKeyFocusRequester = remember { FocusRequester() }
+
+    fun cleanVoiceKeyword(raw: String): String {
+        return raw.trim().trimEnd('。', '！', '？', '，', '.', '!', '?', ',', ' ')
+    }
+
+    fun stopInlineVoice() {
+        runCatching { inlineRecognizer?.stopListening() }
+        runCatching { inlineRecognizer?.cancel() }
+        runCatching { inlineRecognizer?.destroy() }
+        inlineRecognizer = null
+        isVoiceListening = false
+        voiceHint = ""
+    }
+
+    fun buildSpeechIntent(): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.CHINA.toLanguageTag())
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "zh-CN")
+        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+        putExtra(RecognizerIntent.EXTRA_PROMPT, "请说出想看的片名、演员或关键词")
+    }
+
+    fun startInlineSpeechRecognizer() {
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            Toast.makeText(context, "当前设备未检测到系统语音识别服务，请使用遥控器语音键或安装讯飞/Google语音服务", Toast.LENGTH_LONG).show()
+            return
+        }
+        stopInlineVoice()
+        val sr = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+        if (sr == null) {
+            Toast.makeText(context, "语音识别初始化失败", Toast.LENGTH_SHORT).show()
+            return
+        }
+        inlineRecognizer = sr
+        isVoiceListening = true
+        voiceHint = "正在聆听，请对着遥控器说话..."
+        sr.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                voiceHint = "正在聆听，请说话..."
+            }
+            override fun onBeginningOfSpeech() {
+                voiceHint = "识别中..."
+            }
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {
+                voiceHint = "正在解析语音..."
+            }
+            override fun onError(error: Int) {
+                val msg = when (error) {
+                    SpeechRecognizer.ERROR_AUDIO -> "麦克风录音失败"
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "缺少麦克风权限"
+                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "语音识别网络超时"
+                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "未识别到语音，请重试"
+                    else -> "语音识别失败($error)"
+                }
+                stopInlineVoice()
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+            override fun onResults(resultsBundle: Bundle?) {
+                val spoken = resultsBundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()?.let { cleanVoiceKeyword(it) }.orEmpty()
+                stopInlineVoice()
+                if (spoken.isNotBlank()) {
+                    onQueryChange(spoken)
+                    onRunSearch(spoken)
+                } else {
+                    Toast.makeText(context, "未识别到有效片名，请重试", Toast.LENGTH_SHORT).show()
+                }
+            }
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()?.let { cleanVoiceKeyword(it) }.orEmpty()
+                if (partial.isNotBlank()) {
+                    voiceHint = partial
+                }
+            }
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        runCatching {
+            sr.startListening(buildSpeechIntent())
+        }.onFailure {
+            stopInlineVoice()
+            Toast.makeText(context, "启动语音识别失败：${it.message ?: it.javaClass.simpleName}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val recordAudioPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startInlineSpeechRecognizer()
+        } else {
+            Toast.makeText(context, "需要麦克风权限才能使用语音搜片", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val voiceActivityLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()?.let { cleanVoiceKeyword(it) }.orEmpty()
+            if (spoken.isNotBlank()) {
+                onQueryChange(spoken)
+                onRunSearch(spoken)
+            }
+        }
+    }
+
+    fun triggerVoiceSearch() {
+        if (isVoiceListening) {
+            stopInlineVoice()
+            return
+        }
+        val intent = buildSpeechIntent()
+        val hasVoiceActivity = runCatching { intent.resolveActivity(context.packageManager) != null }.getOrDefault(false)
+        if (hasVoiceActivity) {
+            runCatching {
+                voiceActivityLauncher.launch(intent)
+            }.onFailure {
+                // 系统语音弹窗启动失败时自动回退到内置 SpeechRecognizer
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    startInlineSpeechRecognizer()
+                } else {
+                    recordAudioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+            return
+        }
+        if (SpeechRecognizer.isRecognitionAvailable(context)) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                startInlineSpeechRecognizer()
+            } else {
+                recordAudioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        } else {
+            Toast.makeText(context, "当前电视/盒子未安装系统语音输入服务，请使用遥控器语音键或安装讯飞/Google语音输入法", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { stopInlineVoice() }
+    }
 
     LaunchedEffect(Unit) {
         delay(120L)
@@ -166,6 +329,14 @@ fun TvSearchScreen(
     Row(
         modifier = Modifier
             .fillMaxSize()
+            .onKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && (ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_SEARCH || ev.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_VOICE_ASSIST)) {
+                    triggerVoiceSearch()
+                    true
+                } else {
+                    false
+                }
+            }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -184,35 +355,92 @@ fun TvSearchScreen(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // 输入回显框
-                Surface(
+                // 输入回显框 + TV 语音搜片按钮
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFF132433),
-                    border = BorderStroke(1.5.dp, Color(0xFF34D399).copy(alpha = 0.6f))
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFF132433),
+                        border = BorderStroke(
+                            1.5.dp,
+                            if (isVoiceListening) Color(0xFFF87171) else Color(0xFF34D399).copy(alpha = 0.6f)
+                        )
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = null,
-                            tint = Color(0xFF34D399),
-                            modifier = Modifier.size(20.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (isVoiceListening) Icons.Default.Mic else Icons.Default.Search,
+                                contentDescription = null,
+                                tint = if (isVoiceListening) Color(0xFFF87171) else Color(0xFF34D399),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            val displayInput = when {
+                                isVoiceListening -> voiceHint.ifBlank { "正在聆听，请说话..." }
+                                query.isNotBlank() -> query
+                                else -> "输首字母(如MSJ)或语音搜片"
+                            }
+                            Text(
+                                text = displayInput,
+                                color = when {
+                                    isVoiceListening -> Color(0xFFFCA5A5)
+                                    query.isBlank() -> Color(0xFF8CA6B8)
+                                    else -> Color.White
+                                },
+                                fontSize = if (!isVoiceListening && query.isNotBlank()) 18.sp else 13.sp,
+                                fontWeight = if (!isVoiceListening && query.isNotBlank()) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    var voiceBtnFocused by remember { mutableStateOf(false) }
+                    Surface(
+                        modifier = Modifier
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .onFocusChanged { voiceBtnFocused = it.isFocused || it.hasFocus }
+                            .focusable()
+                            .clickable { triggerVoiceSearch() },
+                        shape = RoundedCornerShape(10.dp),
+                        color = when {
+                            voiceBtnFocused -> Color(0xFF34D399)
+                            isVoiceListening -> Color(0xFFDC2626)
+                            else -> Color(0xFF1A3145)
+                        },
+                        border = BorderStroke(
+                            if (voiceBtnFocused) 2.5.dp else 1.dp,
+                            if (voiceBtnFocused) Color.White else if (isVoiceListening) Color(0xFFFCA5A5) else Color(0xFF34D399).copy(alpha = 0.55f)
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = query.ifBlank { "按字母输片名首字母(如 MSJ)" },
-                            color = if (query.isBlank()) Color(0xFF8CA6B8) else Color.White,
-                            fontSize = if (query.isBlank()) 13.sp else 18.sp,
-                            fontWeight = if (query.isBlank()) FontWeight.Normal else FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isVoiceListening) Icons.Default.Stop else Icons.Default.Mic,
+                                contentDescription = if (isVoiceListening) "停止语音" else "语音输入",
+                                tint = if (voiceBtnFocused) Color(0xFF042219) else Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (isVoiceListening) "停止" else "语音",
+                                color = if (voiceBtnFocused) Color(0xFF042219) else Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
 
