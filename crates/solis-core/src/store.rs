@@ -91,7 +91,7 @@ impl LocalStore {
                 || (api_trim.len() >= 3
                     && api_trim.as_bytes()[0].is_ascii_alphabetic()
                     && api_trim.as_bytes()[1] == b':'
-                    && (api_trim.as_bytes()[2] == b'\' || api_trim.as_bytes()[2] == b'/'));
+                    && (api_trim.as_bytes()[2] == b'\\' || api_trim.as_bytes()[2] == b'/'));
             if looks_like_local_path {
                 src.api = base.to_string();
                 changed = true;
