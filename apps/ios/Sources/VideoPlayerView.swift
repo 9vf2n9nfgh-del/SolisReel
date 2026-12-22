@@ -307,7 +307,7 @@ struct VideoPlayerView: View {
             if store.externalPlayer != .builtin,
                let extURL = store.externalPlayer.launchURL(for: playURLString, title: session.title) {
                 isResolving = false
-                UIApplication.shared.open(extURL)
+                await MainActor.run { UIApplication.shared.open(extURL, options: [:], completionHandler: nil) }
                 return
             }
 
