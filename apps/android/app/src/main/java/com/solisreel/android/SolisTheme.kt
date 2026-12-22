@@ -279,6 +279,143 @@ val SOLIS_THEMES: List<SolisThemeSpec> = listOf(
             surfaceContainer = Color(0xFF131E33),
             surfaceContainerHighest = Color(0xFF1A2842)
         )
+    ),
+    SolisThemeSpec(
+        id = "neon_cyber",
+        name = "赛博霓虹",
+        isDark = true,
+        previewColor = Color(0xFF00F0FF),
+        accentEnd = Color(0xFFFF2E93),
+        scheme = darkColorScheme(
+            primary = Color(0xFF00F0FF),
+            onPrimary = Color(0xFF061018),
+            primaryContainer = Color(0xFF0B2F3A),
+            onPrimaryContainer = Color(0xFFA5F3FC),
+            secondary = Color(0xFFFF2E93),
+            onSecondary = Color.White,
+            secondaryContainer = Color(0xFF3E0F2A),
+            onSecondaryContainer = Color(0xFFFBCFE8),
+            tertiary = Color(0xFFA855F7),
+            onTertiary = Color.White,
+            background = Color(0xFF070614),
+            onBackground = Color(0xFFF0F9FF),
+            surface = Color(0xFF100E24),
+            onSurface = Color(0xFFF0F9FF),
+            surfaceVariant = Color(0xFF191536),
+            onSurfaceVariant = Color(0xFFA5B4FC),
+            outline = Color(0xFF2D255C),
+            outlineVariant = Color(0xFF2D255C),
+            surfaceContainer = Color(0xFF100E24),
+            surfaceContainerHighest = Color(0xFF191536)
+        )
+    ),
+    SolisThemeSpec(
+        id = "neon_violet",
+        name = "幻夜霓虹",
+        isDark = true,
+        previewColor = Color(0xFFFF3DF0),
+        accentEnd = Color(0xFF22D3EE),
+        scheme = darkColorScheme(
+            primary = Color(0xFFFF3DF0),
+            onPrimary = Color(0xFF1A061C),
+            primaryContainer = Color(0xFF3F1042),
+            onPrimaryContainer = Color(0xFFF5D0FE),
+            secondary = Color(0xFF22D3EE),
+            onSecondary = Color(0xFF061820),
+            tertiary = Color(0xFF8B5CF6),
+            onTertiary = Color.White,
+            background = Color(0xFF0B0718),
+            onBackground = Color(0xFFFAF5FF),
+            surface = Color(0xFF150F2B),
+            onSurface = Color(0xFFFAF5FF),
+            surfaceVariant = Color(0xFF211840),
+            onSurfaceVariant = Color(0xFFC4B5FD),
+            outline = Color(0xFF38276B),
+            outlineVariant = Color(0xFF38276B),
+            surfaceContainer = Color(0xFF150F2B),
+            surfaceContainerHighest = Color(0xFF211840)
+        )
+    ),
+    SolisThemeSpec(
+        id = "emerald_night",
+        name = "暗夜翡翠",
+        isDark = true,
+        previewColor = Color(0xFF10B981),
+        accentEnd = Color(0xFF14B8A6),
+        scheme = darkColorScheme(
+            primary = Color(0xFF10B981),
+            onPrimary = Color(0xFF042016),
+            primaryContainer = Color(0xFF0F3528),
+            onPrimaryContainer = Color(0xFFA7F3D0),
+            secondary = Color(0xFF14B8A6),
+            onSecondary = Color(0xFF04201E),
+            tertiary = Color(0xFF34D399),
+            onTertiary = Color(0xFF042016),
+            background = Color(0xFF071310),
+            onBackground = Color(0xFFECFDF5),
+            surface = Color(0xFF0E1F1B),
+            onSurface = Color(0xFFECFDF5),
+            surfaceVariant = Color(0xFF152C26),
+            onSurfaceVariant = Color(0xFF86B8A8),
+            outline = Color(0xFF1F3D35),
+            outlineVariant = Color(0xFF1F3D35),
+            surfaceContainer = Color(0xFF0E1F1B),
+            surfaceContainerHighest = Color(0xFF152C26)
+        )
+    ),
+    SolisThemeSpec(
+        id = "crimson_noir",
+        name = "绯红暗影",
+        isDark = true,
+        previewColor = Color(0xFFF43F5E),
+        accentEnd = Color(0xFFFB923C),
+        scheme = darkColorScheme(
+            primary = Color(0xFFF43F5E),
+            onPrimary = Color.White,
+            primaryContainer = Color(0xFF45121E),
+            onPrimaryContainer = Color(0xFFFECDD3),
+            secondary = Color(0xFFFB923C),
+            onSecondary = Color(0xFF1F0D04),
+            tertiary = Color(0xFFFB7185),
+            onTertiary = Color(0xFF22080E),
+            background = Color(0xFF120A0D),
+            onBackground = Color(0xFFFFF1F2),
+            surface = Color(0xFF1C1015),
+            onSurface = Color(0xFFFFF1F2),
+            surfaceVariant = Color(0xFF28181E),
+            onSurfaceVariant = Color(0xFFC4A0A9),
+            outline = Color(0xFF3D242E),
+            outlineVariant = Color(0xFF3D242E),
+            surfaceContainer = Color(0xFF1C1015),
+            surfaceContainerHighest = Color(0xFF28181E)
+        )
+    ),
+    SolisThemeSpec(
+        id = "amoled_void",
+        name = "纯黑极夜",
+        isDark = true,
+        previewColor = Color(0xFF818CF8),
+        accentEnd = Color(0xFF38BDF8),
+        scheme = darkColorScheme(
+            primary = Color(0xFF818CF8),
+            onPrimary = Color(0xFF0A0B14),
+            primaryContainer = Color(0xFF1E2242),
+            onPrimaryContainer = Color(0xFFE0E7FF),
+            secondary = Color(0xFF38BDF8),
+            onSecondary = Color(0xFF05131C),
+            tertiary = Color(0xFFA78BFA),
+            onTertiary = Color(0xFF0D0818),
+            background = Color(0xFF000000),
+            onBackground = Color(0xFFF4F4F5),
+            surface = Color(0xFF0C0D12),
+            onSurface = Color(0xFFF4F4F5),
+            surfaceVariant = Color(0xFF161822),
+            onSurfaceVariant = Color(0xFF9CA3AF),
+            outline = Color(0xFF252836),
+            outlineVariant = Color(0xFF252836),
+            surfaceContainer = Color(0xFF0C0D12),
+            surfaceContainerHighest = Color(0xFF161822)
+        )
     )
 )
 
@@ -291,6 +428,11 @@ fun resolveSolisTheme(id: String): SolisThemeSpec {
         "paper" -> "paper"
         "obsidian", "dark" -> "obsidian"
         "abyss" -> "abyss"
+        "neon_cyber", "neon", "cyber" -> "neon_cyber"
+        "neon_violet", "synthwave" -> "neon_violet"
+        "emerald_night", "emerald" -> "emerald_night"
+        "crimson_noir", "crimson" -> "crimson_noir"
+        "amoled_void", "amoled", "oled" -> "amoled_void"
         else -> "frost"
     }
     return SOLIS_THEMES.firstOrNull { it.id == normalized } ?: SOLIS_THEMES.first()
@@ -718,11 +860,14 @@ fun SolisAmbientBackdrop(
                 phase16 = 0f
                 phase22 = 0f
             }
+            val isNeon = theme.id.startsWith("neon_")
+            val glow1Base = if (isNeon) 0.28f else 0.20f
+            val glow2Base = if (isNeon) 0.24f else 0.17f
             val glow1 = theme.previewColor.copy(
-                alpha = if (motionOn) (0.20f + 0.04f * sin(phase16.toDouble()).toFloat()) else 0.20f
+                alpha = if (motionOn) (glow1Base + 0.05f * sin(phase16.toDouble()).toFloat()) else glow1Base
             )
             val glow2 = theme.accentEnd.copy(
-                alpha = if (motionOn) (0.17f + 0.04f * cos(phase22.toDouble()).toFloat()) else 0.17f
+                alpha = if (motionOn) (glow2Base + 0.05f * cos(phase22.toDouble()).toFloat()) else glow2Base
             )
             val glow3 = theme.scheme.tertiary.copy(
                 alpha = if (motionOn) (0.15f + 0.03f * sin(phase22.toDouble()).toFloat()) else 0.15f

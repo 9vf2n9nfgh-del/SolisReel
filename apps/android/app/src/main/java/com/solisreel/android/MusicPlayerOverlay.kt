@@ -9,6 +9,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.ui.composed
@@ -224,6 +229,63 @@ private fun Modifier.musicTvFocusRing(
                 }
             )
     }
+}
+
+private data class MusicThemePalette(
+    val isDark: Boolean,
+    val bgTop: Color,
+    val bgMid: Color,
+    val bgBottom: Color,
+    val surfaceCard: Color,
+    val surfaceElevated: Color,
+    val surfaceSubtle: Color,
+    val borderSubtle: Color,
+    val accent: Color,
+    val accentSoft: Color,
+    val onAccent: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val textMuted: Color,
+    val navBarBg: Color,
+    val navBarBorder: Color,
+    val navSelectedBg: Color,
+    val playerAccentOnDark: Color,
+)
+
+@Composable
+private fun rememberMusicThemePalette(): MusicThemePalette {
+    val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.background.luminance() < 0.5f
+    val bgTop = if (isDark) {
+        scheme.surfaceVariant.copy(alpha = 0.65f).compositeOver(scheme.background)
+    } else {
+        scheme.primaryContainer.copy(alpha = 0.42f).compositeOver(scheme.background)
+    }
+    val playerAccentOnDark = if (scheme.primary.luminance() < 0.28f) {
+        scheme.primaryContainer.copy(alpha = 0.95f)
+    } else {
+        scheme.primary
+    }
+    return MusicThemePalette(
+        isDark = isDark,
+        bgTop = bgTop,
+        bgMid = scheme.background,
+        bgBottom = if (isDark) scheme.background else scheme.surface,
+        surfaceCard = if (isDark) scheme.surfaceVariant.copy(alpha = 0.52f) else scheme.surface.copy(alpha = 0.92f),
+        surfaceElevated = if (isDark) scheme.surfaceVariant.copy(alpha = 0.88f) else scheme.surface,
+        surfaceSubtle = if (isDark) scheme.onSurface.copy(alpha = 0.09f) else scheme.primary.copy(alpha = 0.08f),
+        borderSubtle = scheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.72f),
+        accent = scheme.primary,
+        accentSoft = scheme.primary.copy(alpha = if (isDark) 0.22f else 0.14f),
+        onAccent = scheme.onPrimary,
+        textPrimary = scheme.onSurface,
+        textSecondary = scheme.onSurfaceVariant,
+        textMuted = scheme.onSurfaceVariant.copy(alpha = 0.72f),
+        navBarBg = if (isDark) scheme.surfaceVariant.copy(alpha = 0.94f) else scheme.surface.copy(alpha = 0.96f),
+        navBarBorder = scheme.outlineVariant.copy(alpha = 0.68f),
+        navSelectedBg = scheme.primaryContainer.copy(alpha = if (isDark) 0.85f else 0.92f),
+        playerAccentOnDark = playerAccentOnDark,
+    )
 }
 
 
@@ -939,12 +1001,30 @@ fun MusicPlayerScreen(
                 )
         )
 
+        val playerPalette = rememberMusicThemePalette()
+        val playerAccent = playerPalette.playerAccentOnDark
+        val playerCfg = androidx.compose.ui.platform.LocalConfiguration.current
+        val isLandscapePlayer = playerCfg.screenWidthDp > playerCfg.screenHeightDp
+        val coverRotation = remember { Animatable(0f) }
+        LaunchedEffect(state.isPlaying, state.trackTitle) {
+            if (state.isPlaying) {
+                while (true) {
+                    val start = coverRotation.value % 360f
+                    coverRotation.snapTo(start)
+                    coverRotation.animateTo(
+                        targetValue = start + 360f,
+                        animationSpec = tween(durationMillis = 22000, easing = LinearEasing)
+                    )
+                }
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+                .padding(horizontal = if (isLandscapePlayer) 24.dp else 20.dp, vertical = if (isLandscapePlayer) 6.dp else 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // Top bar
@@ -987,17 +1067,17 @@ fun MusicPlayerScreen(
                 }
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = if (showFullLyrics) Color(0x33F3B848) else Color(0x1EFFFFFF),
+                    color = if (showFullLyrics) playerAccent.copy(alpha = 0.28f) else Color(0x22FFFFFF),
                     modifier = Modifier.musicTvFocusable { showFullLyrics = !showFullLyrics }
                 ) {
                     Text(
-                        text = if (showFullLyrics) "封面" else "歌词",
-                        color = if (showFullLyrics) Color(0xFFF5C463) else Color.White,
+                        text = if (showFullLyrics) "退出全屏" else "全屏歌词",
+                        color = if (showFullLyrics) playerAccent else Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
                     )
                 }
             }
@@ -1055,7 +1135,7 @@ fun MusicPlayerScreen(
                 }
             }
 
-            // Main center stage: Cover + mini lyrics OR Full-screen synced lyrics
+            // Main center stage: Full-screen lyrics OR Landscape split (Left dynamic cover + Right scrolling lyrics) OR Portrait cover
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -1063,11 +1143,213 @@ fun MusicPlayerScreen(
                 contentAlignment = Alignment.Center
             ) {
                 AnimatedContent(
-                    targetState = showFullLyrics,
+                    targetState = Pair(showFullLyrics, isLandscapePlayer),
                     transitionSpec = { fadeIn() togetherWith fadeOut() },
                     label = "music_stage_toggle"
-                ) { fullLyrics ->
-                    if (!fullLyrics) {
+                ) { (fullLyrics, landscapeMode) ->
+                    if (fullLyrics) {
+                        val listState = rememberLazyListState()
+                        LaunchedEffect(activeIdx, state.lyrics.size) {
+                            if (activeIdx >= 0 && activeIdx < state.lyrics.size) {
+                                listState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
+                            }
+                        }
+                        if (state.lyrics.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .musicTvFocusable { showFullLyrics = false },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (state.lyricsLoading) "正在匹配同步歌词..." else "暂无歌词（点击或按确认键退出全屏）",
+                                    color = Color(0xBBFFFFFF),
+                                    fontSize = 16.sp
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(vertical = if (landscapeMode) 36.dp else 56.dp),
+                                verticalArrangement = Arrangement.spacedBy(if (landscapeMode) 16.dp else 14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                itemsIndexed(state.lyrics) { idx, line ->
+                                    val isCurrent = idx == activeIdx
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier
+                                            .fillMaxWidth(if (landscapeMode) 0.86f else 1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .musicTvFocusable { MusicPlaybackManager.seekTo(line.timeMs) }
+                                            .padding(horizontal = 16.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = line.text,
+                                            color = if (isCurrent) playerAccent else Color(0x88FFFFFF),
+                                            fontSize = if (isCurrent) (if (landscapeMode) 23.sp else 20.sp) else (if (landscapeMode) 16.sp else 14.sp),
+                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        if (line.trans.isNotBlank()) {
+                                            Text(
+                                                text = line.trans,
+                                                color = if (isCurrent) Color(0xDDFFFFFF) else Color(0x55FFFFFF),
+                                                fontSize = if (landscapeMode) 14.sp else 12.sp,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.padding(top = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (landscapeMode) {
+                        // 横屏双栏：左侧动态旋转封面 + 右侧同步滚动歌词
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(0.42f)
+                                    .fillMaxHeight(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .fillMaxHeight(if (vizStyle != MusicVisualizerStyle.OFF && vizStyle != MusicVisualizerStyle.RING) 0.74f else 0.88f)
+                                        .aspectRatio(1f)
+                                        .musicTvFocusable(cornerRadius = 999.dp) { showFullLyrics = true }
+                                ) {
+                                    if (vizStyle == MusicVisualizerStyle.RING) {
+                                        MusicRingSpectrumCanvas(
+                                            isPlaying = state.isPlaying,
+                                            seed = state.trackTitle.hashCode(),
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .fillMaxSize(if (vizStyle == MusicVisualizerStyle.RING) 0.74f else 0.92f)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF1A1614))
+                                            .border(3.dp, playerAccent.copy(alpha = if (state.isPlaying) 0.72f else 0.3f), CircleShape)
+                                            .graphicsLayer { rotationZ = coverRotation.value }
+                                    ) {
+                                        if (state.coverUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = state.coverUrl,
+                                                contentDescription = state.trackTitle,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.GraphicEq,
+                                                contentDescription = null,
+                                                tint = playerAccent,
+                                                modifier = Modifier.size(64.dp)
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xCC120E0B))
+                                                .border(2.dp, Color(0x55FFFFFF), CircleShape)
+                                        )
+                                    }
+                                }
+                                if (vizStyle != MusicVisualizerStyle.OFF && vizStyle != MusicVisualizerStyle.RING) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    MusicSpectrumOverlay(
+                                        style = vizStyle,
+                                        isPlaying = state.isPlaying,
+                                        seed = state.trackTitle.hashCode(),
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.85f)
+                                            .height(34.dp)
+                                    )
+                                }
+                            }
+
+                            val landLyricListState = rememberLazyListState()
+                            LaunchedEffect(activeIdx, state.lyrics.size) {
+                                if (activeIdx >= 0 && activeIdx < state.lyrics.size) {
+                                    landLyricListState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(0.58f)
+                                    .fillMaxHeight(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (state.lyrics.isEmpty()) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.musicTvFocusable { showFullLyrics = true }
+                                    ) {
+                                        Text(
+                                            text = if (state.lyricsLoading) "正在匹配同步歌词..." else "暂无同步歌词",
+                                            color = Color(0xAAFFFFFF),
+                                            fontSize = 15.sp
+                                        )
+                                        Text(
+                                            text = "可点右上角「全屏歌词」切换视图",
+                                            color = Color(0x66FFFFFF),
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                } else {
+                                    LazyColumn(
+                                        state = landLyricListState,
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentPadding = PaddingValues(vertical = 32.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        horizontalAlignment = Alignment.Start
+                                    ) {
+                                        itemsIndexed(state.lyrics) { idx, line ->
+                                            val isCurrent = idx == activeIdx
+                                            Column(
+                                                horizontalAlignment = Alignment.Start,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .musicTvFocusable { MusicPlaybackManager.seekTo(line.timeMs) }
+                                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = line.text,
+                                                    color = if (isCurrent) playerAccent else Color(0x88FFFFFF),
+                                                    fontSize = if (isCurrent) 19.sp else 14.sp,
+                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                                if (line.trans.isNotBlank()) {
+                                                    Text(
+                                                        text = line.trans,
+                                                        color = if (isCurrent) Color(0xCCFFFFFF) else Color(0x55FFFFFF),
+                                                        fontSize = 12.sp,
+                                                        modifier = Modifier.padding(top = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // 竖屏：动态旋转封面 + 频谱 + 2行同步歌词预览
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1089,34 +1371,39 @@ fun MusicPlayerScreen(
                                     )
                                 }
                                 Surface(
-                                    shape = if (vizStyle == MusicVisualizerStyle.RING) CircleShape else RoundedCornerShape(24.dp),
+                                    shape = CircleShape,
                                     color = Color(0x22FFFFFF),
                                     shadowElevation = 18.dp,
                                     modifier = Modifier
-                                        .fillMaxSize(if (vizStyle == MusicVisualizerStyle.RING) 0.74f else 1f)
+                                        .fillMaxSize(if (vizStyle == MusicVisualizerStyle.RING) 0.74f else 0.94f)
+                                        .border(3.dp, playerAccent.copy(alpha = if (state.isPlaying) 0.65f else 0.25f), CircleShape)
+                                        .graphicsLayer { rotationZ = coverRotation.value }
                                 ) {
-                                if (state.coverUrl.isNotBlank()) {
-                                    AsyncImage(
-                                        model = state.coverUrl,
-                                        contentDescription = state.trackTitle,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.GraphicEq,
-                                            contentDescription = null,
-                                            tint = Color(0xFFF3B848),
-                                            modifier = Modifier.size(72.dp)
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (state.coverUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = state.coverUrl,
+                                                contentDescription = state.trackTitle,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.GraphicEq,
+                                                contentDescription = null,
+                                                tint = playerAccent,
+                                                modifier = Modifier.size(72.dp)
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(26.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xCC120E0B))
+                                                .border(2.dp, Color(0x55FFFFFF), CircleShape)
                                         )
                                     }
                                 }
-                            }
-
                             }
                             if (vizStyle != MusicVisualizerStyle.OFF && vizStyle != MusicVisualizerStyle.RING) {
                                 Spacer(modifier = Modifier.height(14.dp))
@@ -1133,13 +1420,12 @@ fun MusicPlayerScreen(
                                 Spacer(modifier = Modifier.height(18.dp))
                             }
 
-                            // Mini 2-line synced lyric preview
                             val curLine = state.lyrics.getOrNull(activeIdx)
                             val nextLine = state.lyrics.getOrNull(activeIdx + 1)
                             if (curLine != null) {
                                 Text(
                                     text = curLine.text,
-                                    color = Color(0xFFF5C463),
+                                    color = playerAccent,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Medium,
                                     textAlign = TextAlign.Center,
@@ -1176,68 +1462,10 @@ fun MusicPlayerScreen(
                                 )
                             } else {
                                 Text(
-                                    text = "暂无同步歌词 · 点击切换视图",
+                                    text = "暂无同步歌词 · 点击切换全屏歌词",
                                     color = Color(0x66FFFFFF),
                                     fontSize = 12.sp
                                 )
-                            }
-                        }
-                    } else {
-                        val listState = rememberLazyListState()
-                        LaunchedEffect(activeIdx) {
-                            if (activeIdx >= 0 && activeIdx < state.lyrics.size) {
-                                listState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
-                            }
-                        }
-                        if (state.lyrics.isEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .musicTvFocusable { showFullLyrics = false },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (state.lyricsLoading) "正在匹配同步歌词..." else "暂无歌词（轻触返回封面）",
-                                    color = Color(0x99FFFFFF),
-                                    fontSize = 14.sp
-                                )
-                            }
-                        } else {
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(vertical = 48.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                itemsIndexed(state.lyrics) { idx, line ->
-                                    val isCurrent = idx == activeIdx
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .musicTvFocusable { MusicPlaybackManager.seekTo(line.timeMs) }
-                                            .padding(horizontal = 12.dp, vertical = 4.dp)
-                                    ) {
-                                        Text(
-                                            text = line.text,
-                                            color = if (isCurrent) Color(0xFFF5C463) else Color(0x88FFFFFF),
-                                            fontSize = if (isCurrent) 17.sp else 14.sp,
-                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                            textAlign = TextAlign.Center
-                                        )
-                                        if (line.trans.isNotBlank()) {
-                                            Text(
-                                                text = line.trans,
-                                                color = if (isCurrent) Color(0xCCFFFFFF) else Color(0x55FFFFFF),
-                                                fontSize = 12.sp,
-                                                textAlign = TextAlign.Center,
-                                                modifier = Modifier.padding(top = 2.dp)
-                                            )
-                                        }
-                                    }
-                                }
                             }
                         }
                     }
@@ -1275,7 +1503,7 @@ fun MusicPlayerScreen(
             }
 
             // Favorite & Playlist quick actions
-            if (currentSavedTrack != null) {
+            if (currentSavedTrack != null && !(showFullLyrics && isLandscapePlayer)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1381,13 +1609,13 @@ fun MusicPlayerScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(if (isLandscapePlayer) 2.dp else 10.dp))
 
             // Transport controls
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 12.dp),
+                    .padding(bottom = if (isLandscapePlayer) 4.dp else 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1649,6 +1877,7 @@ fun MusicMiniPlayerBar(
     onExpand: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val mt = rememberMusicThemePalette()
     val state by MusicPlaybackManager.state.collectAsState()
     if (!state.active) return
 
@@ -1680,7 +1909,7 @@ fun MusicMiniPlayerBar(
         ) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = Color(0x22F3B848),
+                color = mt.accentSoft,
                 modifier = Modifier.size(42.dp)
             ) {
                 if (state.coverUrl.isNotBlank()) {
@@ -1695,7 +1924,7 @@ fun MusicMiniPlayerBar(
                         Icon(
                             imageVector = Icons.Rounded.GraphicEq,
                             contentDescription = null,
-                            tint = Color(0xFFF3B848),
+                            tint = mt.accent,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -1708,7 +1937,7 @@ fun MusicMiniPlayerBar(
             ) {
                 Text(
                     text = state.trackTitle.ifBlank { "曜影音乐" },
-                    color = Color.White,
+                    color = mt.textPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -1716,7 +1945,7 @@ fun MusicMiniPlayerBar(
                 )
                 Text(
                     text = subtitle,
-                    color = Color(0xBBF5C463),
+                    color = mt.textSecondary,
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1728,7 +1957,7 @@ fun MusicMiniPlayerBar(
             ) {
                 if (state.isResolving) {
                     CircularProgressIndicator(
-                        color = Color(0xFFF3B848),
+                        color = mt.accent,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(18.dp)
                     )
@@ -1736,7 +1965,7 @@ fun MusicMiniPlayerBar(
                     Icon(
                         imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = "播放/暂停",
-                        tint = Color(0xFFF3B848)
+                        tint = mt.accent
                     )
                 }
             }
@@ -1747,7 +1976,7 @@ fun MusicMiniPlayerBar(
                 Icon(
                     imageVector = Icons.Rounded.SkipNext,
                     contentDescription = "下一曲",
-                    tint = Color(0xDDFFFFFF),
+                    tint = mt.textPrimary,
                     modifier = Modifier.size(22.dp)
                 )
             }
@@ -1758,7 +1987,7 @@ fun MusicMiniPlayerBar(
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "关闭音乐",
-                    tint = Color(0x88FFFFFF),
+                    tint = mt.textMuted,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -1773,7 +2002,7 @@ fun MusicMiniPlayerBar(
                 modifier = Modifier
                     .fillMaxWidth(progressFrac)
                     .fillMaxHeight()
-                    .background(Brush.horizontalGradient(listOf(Color(0xFFF3B848), Color(0xFFFF7A59))))
+                    .background(Brush.horizontalGradient(listOf(mt.accent, Color(0xFFFF7A59))))
             )
         }
         }
@@ -1843,6 +2072,7 @@ fun MusicHubScreen(
     onSourcesChanged: () -> Unit = {},
     refreshKey: Int = 0
 ) {
+    val mt = rememberMusicThemePalette()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val hubPrefs = remember(context) { context.getSharedPreferences("solis_music_hub_prefs", Context.MODE_PRIVATE) }
@@ -2330,9 +2560,9 @@ fun MusicHubScreen(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF1D140E),
-                        Color(0xFF100D12),
-                        Color(0xFF0A090C)
+                        mt.bgTop,
+                        mt.bgMid,
+                        mt.bgBottom
                     )
                 )
             )
@@ -2367,21 +2597,21 @@ fun MusicHubScreen(
                         detailRoutes = emptyList()
                         detailRouteIdx = 0
                     }) {
-                        Icon(Icons.Rounded.ArrowBack, contentDescription = "返回", tint = Color.White)
+                        Icon(Icons.Rounded.ArrowBack, contentDescription = "返回", tint = mt.textPrimary)
                     }
                 } else {
                     Box(
                         modifier = Modifier
                             .size(28.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Brush.linearGradient(listOf(Color(0xFFF3B848), Color(0xFFD9822B))))
-                            .border(0.75.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(8.dp)),
+                            .background(Brush.linearGradient(listOf(mt.accent, mt.accent.copy(alpha = 0.82f))))
+                            .border(0.75.dp, mt.textPrimary.copy(alpha = 0.35f), RoundedCornerShape(8.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.MusicNote,
                             contentDescription = null,
-                            tint = Color(0xFF1A140E),
+                            tint = mt.onAccent,
                             modifier = Modifier.size(17.dp)
                         )
                     }
@@ -2389,7 +2619,7 @@ fun MusicHubScreen(
                 }
                 Text(
                     text = detailCard?.title ?: "曜影音乐",
-                    color = Color.White,
+                    color = mt.textPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -2406,15 +2636,15 @@ fun MusicHubScreen(
                                 .height(34.dp)
                                 .widthIn(min = 76.dp)
                                 .clip(CircleShape)
-                                .background(Color(0x28F3B848))
-                                .border(1.dp, Color(0x70F3B848), CircleShape)
+                                .background(mt.accentSoft)
+                                .border(1.dp, mt.accent.copy(alpha = 0.45f), CircleShape)
                                 .musicTvFocusable { onBack() }
                                 .padding(horizontal = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "▶ 影视",
-                                color = Color(0xFFF5C463),
+                                color = mt.accent,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1
@@ -2425,15 +2655,15 @@ fun MusicHubScreen(
                                 .height(34.dp)
                                 .widthIn(min = 76.dp)
                                 .clip(CircleShape)
-                                .background(Color(0x28F3B848))
-                                .border(1.dp, Color(0x70F3B848), CircleShape)
+                                .background(mt.accentSoft)
+                                .border(1.dp, mt.accent.copy(alpha = 0.45f), CircleShape)
                                 .musicTvFocusable { onOpenImport() }
                                 .padding(horizontal = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "+ 音源",
-                                color = Color(0xFFF5C463),
+                                color = mt.accent,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1
@@ -2443,12 +2673,12 @@ fun MusicHubScreen(
                 } else {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = Color(0xFFF3B848),
+                        color = mt.accent,
                         modifier = Modifier.musicTvFocusable { playFromDetail(0) }
                     ) {
                         Text(
                             text = "播放全部",
-                            color = Color(0xFF1A140E),
+                            color = mt.onAccent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -2469,20 +2699,20 @@ fun MusicHubScreen(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("搜索歌名、歌手、专辑...", color = Color(0x77FFFFFF), fontSize = 13.sp) },
+                        placeholder = { Text("搜索歌名、歌手、专辑...", color = mt.textMuted, fontSize = 13.sp) },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedBorderColor = Color(0xFFF3B848),
-                            unfocusedBorderColor = Color(0x33FFFFFF)
+                            focusedTextColor = mt.textPrimary,
+                            unfocusedTextColor = mt.textPrimary,
+                            focusedBorderColor = mt.accent,
+                            unfocusedBorderColor = mt.borderSubtle
                         ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)
                     )
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFFF3B848),
+                        color = mt.accent,
                         modifier = Modifier
                             .height(52.dp)
                             .musicTvFocusable {
@@ -2494,7 +2724,7 @@ fun MusicHubScreen(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier.padding(horizontal = 16.dp)
                         ) {
-                            Icon(Icons.Rounded.Search, contentDescription = "搜索", tint = Color(0xFF1A140E))
+                            Icon(Icons.Rounded.Search, contentDescription = "搜索", tint = mt.onAccent)
                         }
                     }
                 }
@@ -2509,7 +2739,7 @@ fun MusicHubScreen(
                             val active = src.id == selectedSourceId
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = if (active) Color(0xFFF3B848) else Color(0x18FFFFFF),
+                                color = if (active) mt.accent else mt.surfaceSubtle,
                                 modifier = Modifier.musicTvFocusable {
                                     selectedSourceId = src.id
                                     if (searchQuery.isNotBlank()) doSearch()
@@ -2517,7 +2747,7 @@ fun MusicHubScreen(
                             ) {
                                 Text(
                                     text = src.name,
-                                    color = if (active) Color(0xFF1A140E) else Color(0xDDFFFFFF),
+                                    color = if (active) mt.onAccent else mt.textPrimary,
                                     fontSize = 11.sp,
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
@@ -2536,7 +2766,7 @@ fun MusicHubScreen(
                         val active = artist == activeArtist
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = if (active) Color(0x38F3B848) else Color(0x12FFFFFF),
+                            color = if (active) mt.accent.copy(alpha = 0.24f) else mt.surfaceSubtle,
                             modifier = Modifier.musicTvFocusable {
                                 activeArtist = artist
                                 searchQuery = artist
@@ -2545,7 +2775,7 @@ fun MusicHubScreen(
                         ) {
                             Text(
                                 text = artist,
-                                color = if (active) Color(0xFFF5C463) else Color(0xBBFFFFFF),
+                                color = if (active) mt.accent else mt.textSecondary,
                                 fontSize = 11.sp,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
@@ -2554,13 +2784,13 @@ fun MusicHubScreen(
                 }
                 if (loading) {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = Color(0xFFF3B848))
+                        CircularProgressIndicator(color = mt.accent)
                     }
                 } else if (tracks.isEmpty()) {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                         Text(
                             text = statusMsg ?: "输入歌名/歌手，或点击上方热门歌手快速搜索",
-                            color = Color(0x88FFFFFF),
+                            color = mt.textMuted,
                             fontSize = 13.sp,
                             textAlign = TextAlign.Center
                         )
@@ -2575,7 +2805,7 @@ fun MusicHubScreen(
                             val busy = openingTrackId == card.id
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = Color(0x16FFFFFF),
+                                color = mt.surfaceSubtle,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .musicTvFocusable { openTrackDetail(card) }
@@ -2588,13 +2818,13 @@ fun MusicHubScreen(
                                 ) {
                                     Text(
                                         text = String.format("%02d", idx + 1),
-                                        color = Color(0x88FFFFFF),
+                                        color = mt.textMuted,
                                         fontSize = 12.sp,
                                         modifier = Modifier.width(26.dp)
                                     )
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
-                                        color = Color(0x22F3B848),
+                                        color = mt.accentSoft,
                                         modifier = Modifier.size(44.dp)
                                     ) {
                                         if (card.pic.isNotBlank()) {
@@ -2606,7 +2836,7 @@ fun MusicHubScreen(
                                             )
                                         } else {
                                             Box(contentAlignment = Alignment.Center) {
-                                                Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color(0xFFF3B848))
+                                                Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = mt.accent)
                                             }
                                         }
                                     }
@@ -2617,7 +2847,7 @@ fun MusicHubScreen(
                                     ) {
                                         Text(
                                             text = card.title,
-                                            color = Color.White,
+                                            color = mt.textPrimary,
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.Medium,
                                             maxLines = 1,
@@ -2626,7 +2856,7 @@ fun MusicHubScreen(
                                         if (card.remarks.isNotBlank()) {
                                             Text(
                                                 text = card.remarks,
-                                                color = Color(0x99FFFFFF),
+                                                color = mt.textSecondary,
                                                 fontSize = 12.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -2635,9 +2865,9 @@ fun MusicHubScreen(
                                         }
                                     }
                                     if (busy) {
-                                        CircularProgressIndicator(color = Color(0xFFF3B848), strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                                        CircularProgressIndicator(color = mt.accent, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
                                     } else {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "播放", tint = Color(0xFFF3B848), modifier = Modifier.size(22.dp))
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "播放", tint = mt.accent, modifier = Modifier.size(22.dp))
                                     }
                                 }
                             }
@@ -2656,20 +2886,20 @@ fun MusicHubScreen(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = Color(0x18FFFFFF),
+                        color = mt.surfaceSubtle,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("播放页动态频谱", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("播放页动态频谱", color = mt.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(MusicVisualizerStyle.entries) { style ->
                                     val active = hubVizStyle == style
                                     Surface(
                                         shape = RoundedCornerShape(999.dp),
-                                        color = if (active) Color(0xFFF3B848) else Color(0x1EFFFFFF),
+                                        color = if (active) mt.accent else mt.surfaceSubtle,
                                         modifier = Modifier.musicTvFocusable {
                                             hubVizStyle = style
                                             saveVisualizerStyle(context, style)
@@ -2677,7 +2907,7 @@ fun MusicHubScreen(
                                     ) {
                                         Text(
                                             text = style.label,
-                                            color = if (active) Color(0xFF1A140E) else Color(0xDDFFFFFF),
+                                            color = if (active) mt.onAccent else mt.textPrimary,
                                             fontSize = 12.sp,
                                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -2689,7 +2919,7 @@ fun MusicHubScreen(
                     }
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = Color(0x28F3B848),
+                        color = mt.accentSoft,
                         modifier = Modifier
                             .fillMaxWidth()
                             .musicTvFocusable { onOpenImport() }
@@ -2699,9 +2929,9 @@ fun MusicHubScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, tint = Color(0xFFF5C463), modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Add, contentDescription = null, tint = mt.accent, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("导入在线 / 本地洛雪音源 (.js)", color = Color(0xFFF5C463), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("导入在线 / 本地洛雪音源 (.js)", color = mt.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     SubscriptionManagerSection(
@@ -2722,7 +2952,7 @@ fun MusicHubScreen(
                         .clip(RoundedCornerShape(18.dp))
                         .background(
                             Brush.horizontalGradient(
-                                listOf(Color(0xFF6B1D3B), Color(0xFF341822), Color(0xFF231712))
+                                listOf(Color(0xFF6B1D3B), Color(0xFF341822), mt.surfaceCard)
                             )
                         )
                         .musicTvFocusable {
@@ -2755,10 +2985,10 @@ fun MusicHubScreen(
                                 .weight(1f)
                                 .padding(horizontal = 12.dp)
                         ) {
-                            Text("我喜欢的音乐", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Text("我喜欢的音乐", color = mt.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                             Text(
                                 text = if (libState.favorites.isEmpty()) "点击红心收藏歌曲，随时一键连播" else "${libState.favorites.size} 首收藏歌曲 · 点击立即播放",
-                                color = Color(0xCCFFFFFF),
+                                color = mt.textPrimary,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(top = 2.dp)
                             )
@@ -2770,7 +3000,7 @@ fun MusicHubScreen(
                                 modifier = Modifier.size(38.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "播放收藏", tint = Color.White, modifier = Modifier.size(24.dp))
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "播放收藏", tint = mt.textPrimary, modifier = Modifier.size(24.dp))
                                 }
                             }
                         }
@@ -2786,7 +3016,7 @@ fun MusicHubScreen(
                         val active = mySubTab == idx
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = if (active) Color(0xFFF3B848) else Color(0x18FFFFFF),
+                            color = if (active) mt.accent else mt.surfaceSubtle,
                             modifier = Modifier
                                 .weight(1f)
                                 .musicTvFocusable {
@@ -2796,7 +3026,7 @@ fun MusicHubScreen(
                         ) {
                             Text(
                                 text = label,
-                                color = if (active) Color(0xFF1A140E) else Color(0xDDFFFFFF),
+                                color = if (active) mt.onAccent else mt.textPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                 textAlign = TextAlign.Center,
@@ -2821,13 +3051,13 @@ fun MusicHubScreen(
                             Icon(
                                 imageVector = Icons.Rounded.FavoriteBorder,
                                 contentDescription = null,
-                                tint = Color(0x88F5C463),
+                                tint = mt.accent.copy(alpha = 0.58f),
                                 modifier = Modifier.size(44.dp)
                             )
-                            Text("还没有收藏的歌曲", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text("还没有收藏的歌曲", color = mt.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                             Text(
                                 "在曲目列表或播放页点击红心即可收藏，随时在这里一键播放",
-                                color = Color(0x88FFFFFF),
+                                color = mt.textMuted,
                                 fontSize = 12.sp,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(horizontal = 24.dp)
@@ -2844,12 +3074,12 @@ fun MusicHubScreen(
                     ) {
                         Text(
                             text = "共收藏 ${libState.favorites.size} 首",
-                            color = Color(0xBBFFFFFF),
+                            color = mt.textSecondary,
                             fontSize = 12.sp
                         )
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = Color(0xFFF3B848),
+                            color = mt.accent,
                             modifier = Modifier.musicTvFocusable {
                                 val session = MusicLibraryStore.toPlayerSession("我的收藏", libState.favorites, 0)
                                 MusicPlaybackManager.startSession(context, session, forceAudio = true)
@@ -2858,7 +3088,7 @@ fun MusicHubScreen(
                         ) {
                             Text(
                                 text = "播放全部",
-                                color = Color(0xFF1A140E),
+                                color = mt.onAccent,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
@@ -2873,7 +3103,7 @@ fun MusicHubScreen(
                         itemsIndexed(libState.favorites) { idx, track ->
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = Color(0x16FFFFFF),
+                                color = mt.surfaceSubtle,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .musicTvFocusable {
@@ -2890,7 +3120,7 @@ fun MusicHubScreen(
                                 ) {
                                     Text(
                                         text = String.format("%02d", idx + 1),
-                                        color = Color(0x99F5C463),
+                                        color = mt.accent.copy(alpha = 0.65f),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.width(30.dp)
@@ -2898,7 +3128,7 @@ fun MusicHubScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = track.name,
-                                            color = Color.White,
+                                            color = mt.textPrimary,
                                             fontSize = 14.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -2906,7 +3136,7 @@ fun MusicHubScreen(
                                         if (track.artist.isNotBlank()) {
                                             Text(
                                                 text = track.artist,
-                                                color = Color(0x88FFFFFF),
+                                                color = mt.textMuted,
                                                 fontSize = 11.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -2920,7 +3150,7 @@ fun MusicHubScreen(
                                         Icon(
                                             imageVector = Icons.Rounded.PlaylistAdd,
                                             contentDescription = "加入歌单",
-                                            tint = Color(0xCCF5C463),
+                                            tint = mt.accent.copy(alpha = 0.85f),
                                             modifier = Modifier.size(19.dp)
                                         )
                                     }
@@ -2957,11 +3187,11 @@ fun MusicHubScreen(
                             onClick = { selectedPlaylistId = null },
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
                         ) {
-                            Text("‹ 全部歌单", color = Color(0xFFF5C463), fontSize = 12.sp)
+                            Text("‹ 全部歌单", color = mt.accent, fontSize = 12.sp)
                         }
                         Text(
                             text = "${activePl.name} (${activePl.tracks.size} 首)",
-                            color = Color.White,
+                            color = mt.textPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -2971,7 +3201,7 @@ fun MusicHubScreen(
                         if (activePl.tracks.isNotEmpty()) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = Color(0xFFF3B848),
+                                color = mt.accent,
                                 modifier = Modifier.musicTvFocusable {
                                     val session = MusicLibraryStore.toPlayerSession(activePl.name, activePl.tracks, 0)
                                     MusicPlaybackManager.startSession(context, session, forceAudio = true)
@@ -2980,7 +3210,7 @@ fun MusicHubScreen(
                             ) {
                                 Text(
                                     text = "播放全部",
-                                    color = Color(0xFF1A140E),
+                                    color = mt.onAccent,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
@@ -2993,7 +3223,7 @@ fun MusicHubScreen(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("歌单暂无歌曲，去「发现」或播放页点击 + 添加吧", color = Color(0x88FFFFFF), fontSize = 13.sp)
+                            Text("歌单暂无歌曲，去「发现」或播放页点击 + 添加吧", color = mt.textMuted, fontSize = 13.sp)
                         }
                     } else {
                         LazyColumn(
@@ -3005,7 +3235,7 @@ fun MusicHubScreen(
                                 val isFav = libState.favorites.any { it.url == track.url }
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = Color(0x16FFFFFF),
+                                    color = mt.surfaceSubtle,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .musicTvFocusable {
@@ -3022,7 +3252,7 @@ fun MusicHubScreen(
                                     ) {
                                         Text(
                                             text = String.format("%02d", idx + 1),
-                                            color = Color(0x99F5C463),
+                                            color = mt.accent.copy(alpha = 0.65f),
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             modifier = Modifier.width(30.dp)
@@ -3030,7 +3260,7 @@ fun MusicHubScreen(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = track.name,
-                                                color = Color.White,
+                                                color = mt.textPrimary,
                                                 fontSize = 14.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -3038,7 +3268,7 @@ fun MusicHubScreen(
                                             if (track.artist.isNotBlank()) {
                                                 Text(
                                                     text = track.artist,
-                                                    color = Color(0x88FFFFFF),
+                                                    color = mt.textMuted,
                                                     fontSize = 11.sp,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
@@ -3052,7 +3282,7 @@ fun MusicHubScreen(
                                             Icon(
                                                 imageVector = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                                 contentDescription = "收藏",
-                                                tint = if (isFav) Color(0xFFFF5E7E) else Color(0x88FFFFFF),
+                                                tint = if (isFav) Color(0xFFFF5E7E) else mt.textMuted,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
@@ -3085,7 +3315,7 @@ fun MusicHubScreen(
                     ) {
                         Text(
                             text = "自建播放列表 (${libState.playlists.size})",
-                            color = Color(0xBBFFFFFF),
+                            color = mt.textSecondary,
                             fontSize = 12.sp
                         )
                         Surface(
@@ -3100,9 +3330,9 @@ fun MusicHubScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, tint = Color(0xFFF5C463), modifier = Modifier.size(15.dp))
+                                Icon(Icons.Rounded.Add, contentDescription = null, tint = mt.accent, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(3.dp))
-                                Text("新建歌单", color = Color(0xFFF5C463), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text("新建歌单", color = mt.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
@@ -3118,13 +3348,13 @@ fun MusicHubScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.LibraryMusic,
                                     contentDescription = null,
-                                    tint = Color(0x88F5C463),
+                                    tint = mt.accent.copy(alpha = 0.58f),
                                     modifier = Modifier.size(44.dp)
                                 )
-                                Text("暂无自建歌单", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                Text("暂无自建歌单", color = mt.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                 Text(
                                     "点击右上角「新建歌单」，或在歌曲右侧点 + 自由添加播放列表",
-                                    color = Color(0x88FFFFFF),
+                                    color = mt.textMuted,
                                     fontSize = 12.sp,
                                     textAlign = TextAlign.Center,
                                     modifier = Modifier.padding(horizontal = 24.dp)
@@ -3140,7 +3370,7 @@ fun MusicHubScreen(
                             items(libState.playlists) { pl ->
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
-                                    color = Color(0x16FFFFFF),
+                                    color = mt.surfaceSubtle,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .musicTvFocusable { selectedPlaylistId = pl.id }
@@ -3153,14 +3383,14 @@ fun MusicHubScreen(
                                     ) {
                                         Surface(
                                             shape = RoundedCornerShape(10.dp),
-                                            color = Color(0x28F3B848),
+                                            color = mt.accentSoft,
                                             modifier = Modifier.size(42.dp)
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 Icon(
                                                     imageVector = Icons.Rounded.LibraryMusic,
                                                     contentDescription = null,
-                                                    tint = Color(0xFFF5C463),
+                                                    tint = mt.accent,
                                                     modifier = Modifier.size(22.dp)
                                                 )
                                             }
@@ -3172,7 +3402,7 @@ fun MusicHubScreen(
                                         ) {
                                             Text(
                                                 text = pl.name,
-                                                color = Color.White,
+                                                color = mt.textPrimary,
                                                 fontSize = 14.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1,
@@ -3180,7 +3410,7 @@ fun MusicHubScreen(
                                             )
                                             Text(
                                                 text = "${pl.tracks.size} 首歌曲",
-                                                color = Color(0x88FFFFFF),
+                                                color = mt.textMuted,
                                                 fontSize = 12.sp,
                                                 modifier = Modifier.padding(top = 2.dp)
                                             )
@@ -3197,7 +3427,7 @@ fun MusicHubScreen(
                                                 Icon(
                                                     imageVector = Icons.Rounded.PlayArrow,
                                                     contentDescription = "播放歌单",
-                                                    tint = Color(0xFFF3B848),
+                                                    tint = mt.accent,
                                                     modifier = Modifier.size(22.dp)
                                                 )
                                             }
@@ -3229,8 +3459,8 @@ fun MusicHubScreen(
                 val headerArt = detailPoster.ifBlank { detailCard?.pic.orEmpty() }
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = Color(0x1CFFFFFF),
-                    border = BorderStroke(1.dp, Color(0x28F3B848)),
+                    color = mt.surfaceSubtle,
+                    border = BorderStroke(1.dp, mt.accentSoft),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(124.dp)
@@ -3264,7 +3494,7 @@ fun MusicHubScreen(
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = Color(0x28F3B848),
+                                color = mt.accentSoft,
                                 shadowElevation = 8.dp,
                                 modifier = Modifier.size(88.dp)
                             ) {
@@ -3277,7 +3507,7 @@ fun MusicHubScreen(
                                     )
                                 } else {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color(0xFFF3B848), modifier = Modifier.size(34.dp))
+                                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = mt.accent, modifier = Modifier.size(34.dp))
                                     }
                                 }
                             }
@@ -3289,7 +3519,7 @@ fun MusicHubScreen(
                             ) {
                                 Text(
                                     text = detailCard?.title.orEmpty(),
-                                    color = Color.White,
+                                    color = mt.textPrimary,
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 2,
@@ -3297,7 +3527,7 @@ fun MusicHubScreen(
                                 )
                                 Text(
                                     text = "共 ${activeRoute.episodes.size} 首 · ${activeRoute.name}",
-                                    color = Color(0xCCF5C463),
+                                    color = mt.accent.copy(alpha = 0.85f),
                                     fontSize = 12.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -3317,12 +3547,12 @@ fun MusicHubScreen(
                             val active = idx == detailRouteIdx
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = if (active) Color(0xFFF3B848) else Color(0x1EFFFFFF),
+                                color = if (active) mt.accent else mt.surfaceSubtle,
                                 modifier = Modifier.musicTvFocusable { detailRouteIdx = idx }
                             ) {
                                 Text(
                                     text = "${route.name} (${route.episodes.size})",
-                                    color = if (active) Color(0xFF1A140E) else Color(0xDDFFFFFF),
+                                    color = if (active) mt.onAccent else mt.textPrimary,
                                     fontSize = 12.sp,
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -3339,7 +3569,7 @@ fun MusicHubScreen(
                     itemsIndexed(activeRoute.episodes) { idx, ep ->
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = Color(0x14FFFFFF),
+                            color = mt.surfaceSubtle,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .musicTvFocusable { playFromDetail(idx) }
@@ -3352,14 +3582,14 @@ fun MusicHubScreen(
                             ) {
                                 Text(
                                     text = String.format("%02d", idx + 1),
-                                    color = Color(0x99F5C463),
+                                    color = mt.accent.copy(alpha = 0.65f),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.width(32.dp)
                                 )
                                 Text(
                                     text = ep.name,
-                                    color = Color.White,
+                                    color = mt.textPrimary,
                                     fontSize = 14.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -3384,7 +3614,7 @@ fun MusicHubScreen(
                                     Icon(
                                         imageVector = if (rowFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                         contentDescription = "收藏",
-                                        tint = if (rowFav) Color(0xFFFF5E7E) else Color(0x88FFFFFF),
+                                        tint = if (rowFav) Color(0xFFFF5E7E) else mt.textMuted,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -3395,14 +3625,14 @@ fun MusicHubScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.PlaylistAdd,
                                         contentDescription = "加入播放列表",
-                                        tint = Color(0xCCF5C463),
+                                        tint = mt.accent.copy(alpha = 0.85f),
                                         modifier = Modifier.size(19.dp)
                                     )
                                 }
                                 Icon(
                                     imageVector = Icons.Rounded.PlayArrow,
                                     contentDescription = "播放",
-                                    tint = Color(0xFFF3B848),
+                                    tint = mt.accent,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -3424,24 +3654,24 @@ fun MusicHubScreen(
                         Icon(
                             imageVector = Icons.Rounded.GraphicEq,
                             contentDescription = null,
-                            tint = Color(0xFFF3B848),
+                            tint = mt.accent,
                             modifier = Modifier.size(56.dp)
                         )
-                        Text("暂未发现音乐源", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        Text("暂未发现音乐源", color = mt.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                         Text(
                             "支持导入洛雪音乐（LX Music）音源 .js 文件或含音乐/听书线路的订阅源，导入后会自动出现在这里。",
-                            color = Color(0xAAFFFFFF),
+                            color = mt.textSecondary,
                             fontSize = 13.sp,
                             textAlign = TextAlign.Center
                         )
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = Color(0xFFF3B848),
+                            color = mt.accent,
                             modifier = Modifier.musicTvFocusable { onOpenImport() }
                         ) {
                             Text(
                                 text = "+ 导入洛雪音源",
-                                color = Color(0xFF1A140E),
+                                color = mt.onAccent,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
@@ -3467,8 +3697,8 @@ fun MusicHubScreen(
                     Box(modifier = Modifier.weight(1f)) {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = Color(0x20FFFFFF),
-                            border = BorderStroke(1.dp, Color(0x45F3B848)),
+                            color = mt.surfaceSubtle,
+                            border = BorderStroke(1.dp, mt.accent.copy(alpha = 0.30f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(38.dp)
@@ -3483,7 +3713,7 @@ fun MusicHubScreen(
                             ) {
                                 Text(
                                     text = currentSourceName,
-                                    color = Color(0xFFF5C463),
+                                    color = mt.accent,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -3493,7 +3723,7 @@ fun MusicHubScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = "切换音源",
-                                    tint = Color(0xFFF5C463),
+                                    tint = mt.accent,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -3501,14 +3731,14 @@ fun MusicHubScreen(
                         DropdownMenu(
                             expanded = showSourceMenu,
                             onDismissRequest = { showSourceMenu = false },
-                            modifier = Modifier.background(Color(0xFF1F1914))
+                            modifier = Modifier.background(mt.surfaceElevated)
                         ) {
                             musicSources.forEach { src ->
                                 DropdownMenuItem(
                                     text = {
                                         Text(
                                             text = src.name,
-                                            color = if (src.id == selectedSourceId) Color(0xFFF5C463) else Color.White,
+                                            color = if (src.id == selectedSourceId) mt.accent else mt.textPrimary,
                                             fontWeight = if (src.id == selectedSourceId) FontWeight.SemiBold else FontWeight.Normal
                                         )
                                     },
@@ -3524,8 +3754,8 @@ fun MusicHubScreen(
                     Box(modifier = Modifier.weight(1f)) {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = Color(0x20FFFFFF),
-                            border = BorderStroke(1.dp, Color(0x45F3B848)),
+                            color = mt.surfaceSubtle,
+                            border = BorderStroke(1.dp, mt.accent.copy(alpha = 0.30f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(38.dp)
@@ -3540,7 +3770,7 @@ fun MusicHubScreen(
                             ) {
                                 Text(
                                     text = currentLineName,
-                                    color = Color.White,
+                                    color = mt.textPrimary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -3550,7 +3780,7 @@ fun MusicHubScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = "切换线路",
-                                    tint = Color(0xCCF5C463),
+                                    tint = mt.accent.copy(alpha = 0.85f),
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -3558,14 +3788,14 @@ fun MusicHubScreen(
                         DropdownMenu(
                             expanded = showLineMenu,
                             onDismissRequest = { showLineMenu = false },
-                            modifier = Modifier.background(Color(0xFF1F1914))
+                            modifier = Modifier.background(mt.surfaceElevated)
                         ) {
                             lineOptions.forEach { (lid, lname) ->
                                 DropdownMenuItem(
                                     text = {
                                         Text(
                                             text = lname,
-                                            color = if (lid == selectedLineId) Color(0xFFF5C463) else Color.White,
+                                            color = if (lid == selectedLineId) mt.accent else mt.textPrimary,
                                             fontWeight = if (lid == selectedLineId) FontWeight.SemiBold else FontWeight.Normal
                                         )
                                     },
@@ -3603,7 +3833,7 @@ fun MusicHubScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     CircularProgressIndicator(
-                                        color = Color(0xFFF3B848),
+                                        color = mt.accent,
                                         strokeWidth = 2.dp,
                                         modifier = Modifier.size(20.dp)
                                     )
@@ -3613,7 +3843,7 @@ fun MusicHubScreen(
                             item {
                                 Text(
                                     text = "暂无分类",
-                                    color = Color(0x66FFFFFF),
+                                    color = mt.textMuted,
                                     fontSize = 11.sp,
                                     textAlign = TextAlign.Center,
                                     modifier = Modifier
@@ -3645,12 +3875,12 @@ fun MusicHubScreen(
                                                 .width(3.dp)
                                                 .height(18.dp)
                                                 .clip(RoundedCornerShape(2.dp))
-                                                .background(if (active) Color(0xFFF3B848) else Color.Transparent)
+                                                .background(if (active) mt.accent else Color.Transparent)
                                         )
                                         Spacer(Modifier.width(5.dp))
                                         Text(
                                             text = board.title,
-                                            color = if (active) Color(0xFFF5C463) else Color(0xCCFFFFFF),
+                                            color = if (active) mt.accent else mt.textPrimary,
                                             fontSize = 11.sp,
                                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                             maxLines = 2,
@@ -3694,7 +3924,7 @@ fun MusicHubScreen(
                                 val active = activeQuickTag == tag
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
-                                    color = if (active) Color(0xFFF3B848) else Color(0x18FFFFFF),
+                                    color = if (active) mt.accent else mt.surfaceSubtle,
                                     modifier = Modifier.musicTvFocusable {
                                         activeQuickTag = tag
                                         when (tag) {
@@ -3800,7 +4030,7 @@ fun MusicHubScreen(
                                 ) {
                                     Text(
                                         text = tag,
-                                        color = if (active) Color(0xFF1A140E) else Color(0xDDFFFFFF),
+                                        color = if (active) mt.onAccent else mt.textPrimary,
                                         fontSize = 11.sp,
                                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -3820,20 +4050,20 @@ fun MusicHubScreen(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("搜索歌名、歌手...", color = Color(0x77FFFFFF), fontSize = 13.sp) },
+                        placeholder = { Text("搜索歌名、歌手...", color = mt.textMuted, fontSize = 13.sp) },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedBorderColor = Color(0xFFF3B848),
-                            unfocusedBorderColor = Color(0x33FFFFFF)
+                            focusedTextColor = mt.textPrimary,
+                            unfocusedTextColor = mt.textPrimary,
+                            focusedBorderColor = mt.accent,
+                            unfocusedBorderColor = mt.borderSubtle
                         ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)
                     )
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFFF3B848),
+                        color = mt.accent,
                         modifier = Modifier
                             .height(52.dp)
                             .musicTvFocusable {
@@ -3845,7 +4075,7 @@ fun MusicHubScreen(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier.padding(horizontal = 16.dp)
                         ) {
-                            Icon(Icons.Rounded.Search, contentDescription = "搜索", tint = Color(0xFF1A140E))
+                            Icon(Icons.Rounded.Search, contentDescription = "搜索", tint = mt.onAccent)
                         }
                     }
                 }
@@ -3861,7 +4091,7 @@ fun MusicHubScreen(
                                         .padding(vertical = 36.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    CircularProgressIndicator(color = Color(0xFFF3B848))
+                                    CircularProgressIndicator(color = mt.accent)
                                 }
                             }
                         } else if (!isRightSearchList && selectedBoardCard != null) {
@@ -3877,7 +4107,7 @@ fun MusicHubScreen(
                                     ) {
                                         Text(
                                             text = statusMsg ?: "该榜单暂无可播放曲目",
-                                            color = Color(0xAAF5C463),
+                                            color = mt.accent.copy(alpha = 0.72f),
                                             fontSize = 12.sp
                                         )
                                     }
@@ -3886,7 +4116,7 @@ fun MusicHubScreen(
                                 item(key = "right_board_header_${boardCard.id}") {
                                     Surface(
                                         shape = RoundedCornerShape(14.dp),
-                                        color = Color(0x1CFFFFFF),
+                                        color = mt.surfaceSubtle,
                                         border = BorderStroke(1.dp, Color(0x33F3B848)),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
@@ -3911,7 +4141,7 @@ fun MusicHubScreen(
                                                     )
                                                 } else {
                                                     Box(contentAlignment = Alignment.Center) {
-                                                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color(0xFFF3B848), modifier = Modifier.size(20.dp))
+                                                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = mt.accent, modifier = Modifier.size(20.dp))
                                                     }
                                                 }
                                             }
@@ -3923,7 +4153,7 @@ fun MusicHubScreen(
                                             ) {
                                                 Text(
                                                     text = boardCard.title,
-                                                    color = Color.White,
+                                                    color = mt.textPrimary,
                                                     fontSize = 14.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     maxLines = 1,
@@ -3931,7 +4161,7 @@ fun MusicHubScreen(
                                                 )
                                                 Text(
                                                     text = "共 ${activeInlineRoute.episodes.size} 首${if (boardCard.remarks.isNotBlank()) " · ${boardCard.remarks}" else ""}",
-                                                    color = Color(0x99FFFFFF),
+                                                    color = mt.textSecondary,
                                                     fontSize = 11.sp,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
@@ -3939,12 +4169,12 @@ fun MusicHubScreen(
                                             }
                                             Surface(
                                                 shape = RoundedCornerShape(999.dp),
-                                                color = Color(0xFFF3B848),
+                                                color = mt.accent,
                                                 modifier = Modifier.musicTvFocusable { playFromInlineBoard(0) }
                                             ) {
                                                 Text(
                                                     text = "播放全部",
-                                                    color = Color(0xFF1A140E),
+                                                    color = mt.onAccent,
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -3963,12 +4193,12 @@ fun MusicHubScreen(
                                                 val rActive = idx == inlineBoardRouteIdx
                                                 Surface(
                                                     shape = RoundedCornerShape(999.dp),
-                                                    color = if (rActive) Color(0xFFF3B848) else Color(0x1CFFFFFF),
+                                                    color = if (rActive) mt.accent else mt.surfaceSubtle,
                                                     modifier = Modifier.musicTvFocusable { inlineBoardRouteIdx = idx }
                                                 ) {
                                                     Text(
                                                         text = "${r.name} (${r.episodes.size})",
-                                                        color = if (rActive) Color(0xFF1A140E) else Color(0xDDFFFFFF),
+                                                        color = if (rActive) mt.onAccent else mt.textPrimary,
                                                         fontSize = 11.sp,
                                                         fontWeight = if (rActive) FontWeight.SemiBold else FontWeight.Normal,
                                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -3981,7 +4211,7 @@ fun MusicHubScreen(
                                 itemsIndexed(activeInlineRoute.episodes) { idx, ep ->
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
-                                        color = Color(0x14FFFFFF),
+                                        color = mt.surfaceSubtle,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .musicTvFocusable { playFromInlineBoard(idx) }
@@ -3994,14 +4224,14 @@ fun MusicHubScreen(
                                         ) {
                                             Text(
                                                 text = String.format("%02d", idx + 1),
-                                                color = if (idx < 3) Color(0xFFF3B848) else Color(0x88F5C463),
+                                                color = if (idx < 3) mt.accent else mt.accent.copy(alpha = 0.58f),
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier.width(26.dp)
                                             )
                                             Text(
                                                 text = ep.name,
-                                                color = Color.White,
+                                                color = mt.textPrimary,
                                                 fontSize = 13.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -4026,7 +4256,7 @@ fun MusicHubScreen(
                                                 Icon(
                                                     imageVector = if (rowFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                                     contentDescription = "收藏",
-                                                    tint = if (rowFav) Color(0xFFFF5E7E) else Color(0x77FFFFFF),
+                                                    tint = if (rowFav) Color(0xFFFF5E7E) else mt.textMuted,
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                             }
@@ -4050,7 +4280,7 @@ fun MusicHubScreen(
                                 item(key = "right_status_msg") {
                                     Text(
                                         text = msg,
-                                        color = Color(0xAAF5C463),
+                                        color = mt.accent.copy(alpha = 0.72f),
                                         fontSize = 12.sp,
                                         modifier = Modifier.padding(bottom = 4.dp)
                                     )
@@ -4067,7 +4297,7 @@ fun MusicHubScreen(
                                         val busy = openingTrackId == card.id
                                         Surface(
                                             shape = RoundedCornerShape(14.dp),
-                                            color = Color(0x18FFFFFF),
+                                            color = mt.surfaceSubtle,
                                             border = BorderStroke(0.75.dp, Color(0x22FFFFFF)),
                                             modifier = Modifier
                                                 .weight(1f)
@@ -4115,9 +4345,9 @@ fun MusicHubScreen(
                                                 ) {
                                                     Box(contentAlignment = Alignment.Center) {
                                                         if (busy) {
-                                                            CircularProgressIndicator(color = Color(0xFF1A140E), strokeWidth = 2.dp, modifier = Modifier.size(13.dp))
+                                                            CircularProgressIndicator(color = mt.onAccent, strokeWidth = 2.dp, modifier = Modifier.size(13.dp))
                                                         } else {
-                                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color(0xFF1A140E), modifier = Modifier.size(16.dp))
+                                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = mt.onAccent, modifier = Modifier.size(16.dp))
                                                         }
                                                     }
                                                 }
@@ -4129,7 +4359,7 @@ fun MusicHubScreen(
                                                 ) {
                                                     Text(
                                                         text = card.title,
-                                                        color = Color.White,
+                                                        color = mt.textPrimary,
                                                         fontSize = 12.sp,
                                                         fontWeight = FontWeight.SemiBold,
                                                         maxLines = 1,
@@ -4138,7 +4368,7 @@ fun MusicHubScreen(
                                                     if (card.remarks.isNotBlank()) {
                                                         Text(
                                                             text = card.remarks,
-                                                            color = Color(0xBBFFFFFF),
+                                                            color = mt.textSecondary,
                                                             fontSize = 10.sp,
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis
@@ -4175,14 +4405,14 @@ fun MusicHubScreen(
                                         ) {
                                             if (loadingMore) {
                                                 CircularProgressIndicator(
-                                                    color = Color(0xFFF3B848),
+                                                    color = mt.accent,
                                                     strokeWidth = 2.dp,
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                             }
                                             Text(
                                                 text = if (loadingMore) "正在自动加载下一页..." else "滑到底部自动加载更多",
-                                                color = Color(0xCCF5C463),
+                                                color = mt.accent.copy(alpha = 0.85f),
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Medium
                                             )
@@ -4213,7 +4443,7 @@ fun MusicHubScreen(
                     shape = RoundedCornerShape(30.dp),
                     color = Color(0xE81C1611),
                     shadowElevation = 14.dp,
-                    border = BorderStroke(1.dp, Color(0x45F3B848)),
+                    border = BorderStroke(1.dp, mt.accent.copy(alpha = 0.30f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 8.dp)
@@ -4238,7 +4468,7 @@ fun MusicHubScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(20.dp))
-                                        .background(if (selected) Color(0x2CF3B848) else Color.Transparent)
+                                        .background(if (selected) mt.accentSoft else Color.Transparent)
                                         .musicTvFocusable {
                                             activeHubTab = idx
                                             if (idx != 2) selectedPlaylistId = null
@@ -4250,13 +4480,13 @@ fun MusicHubScreen(
                                     Icon(
                                         imageVector = icon,
                                         contentDescription = label,
-                                        tint = if (selected) Color(0xFFF5C463) else Color(0x99FFFFFF),
+                                        tint = if (selected) mt.accent else mt.textSecondary,
                                         modifier = Modifier.size(17.dp)
                                     )
                                     Spacer(Modifier.width(5.dp))
                                     Text(
                                         text = label,
-                                        color = if (selected) Color(0xFFF5C463) else Color(0x99FFFFFF),
+                                        color = if (selected) mt.accent else mt.textSecondary,
                                         fontSize = 12.sp,
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                         maxLines = 1
@@ -4267,7 +4497,7 @@ fun MusicHubScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(20.dp))
-                                        .background(if (selected) Color(0x2CF3B848) else Color.Transparent)
+                                        .background(if (selected) mt.accentSoft else Color.Transparent)
                                         .musicTvFocusable {
                                             activeHubTab = idx
                                             if (idx != 2) selectedPlaylistId = null
@@ -4279,13 +4509,13 @@ fun MusicHubScreen(
                                     Icon(
                                         imageVector = icon,
                                         contentDescription = label,
-                                        tint = if (selected) Color(0xFFF5C463) else Color(0x99FFFFFF),
+                                        tint = if (selected) mt.accent else mt.textSecondary,
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Spacer(Modifier.height(2.dp))
                                     Text(
                                         text = label,
-                                        color = if (selected) Color(0xFFF5C463) else Color(0x99FFFFFF),
+                                        color = if (selected) mt.accent else mt.textSecondary,
                                         fontSize = 10.sp,
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                         maxLines = 1
@@ -4308,19 +4538,19 @@ fun MusicHubScreen(
         if (showNewPlaylistDialog) {
             AlertDialog(
                 onDismissRequest = { showNewPlaylistDialog = false },
-                containerColor = Color(0xFF1E1813),
-                title = { Text("新建歌单", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+                containerColor = mt.surfaceElevated,
+                title = { Text("新建歌单", color = mt.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
                 text = {
                     OutlinedTextField(
                         value = newPlaylistDraft,
                         onValueChange = { newPlaylistDraft = it },
                         singleLine = true,
-                        placeholder = { Text("输入歌单名称（如：车载精选）", color = Color(0x66FFFFFF), fontSize = 13.sp) },
+                        placeholder = { Text("输入歌单名称（如：车载精选）", color = mt.textMuted, fontSize = 13.sp) },
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedBorderColor = Color(0xFFF3B848),
-                            unfocusedBorderColor = Color(0x33FFFFFF)
+                            focusedTextColor = mt.textPrimary,
+                            unfocusedTextColor = mt.textPrimary,
+                            focusedBorderColor = mt.accent,
+                            unfocusedBorderColor = mt.borderSubtle
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -4336,8 +4566,8 @@ fun MusicHubScreen(
                         },
                         enabled = newPlaylistDraft.trim().isNotEmpty(),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFF3B848),
-                            contentColor = Color(0xFF1A140E)
+                            containerColor = mt.accent,
+                            contentColor = mt.onAccent
                         )
                     ) {
                         Text("创建", fontWeight = FontWeight.SemiBold)
@@ -4345,7 +4575,7 @@ fun MusicHubScreen(
                 },
                 dismissButton = {
                     TextButton(onClick = { showNewPlaylistDialog = false }) {
-                        Text("取消", color = Color(0xCCFFFFFF))
+                        Text("取消", color = mt.textPrimary)
                     }
                 }
             )
