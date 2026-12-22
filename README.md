@@ -2,6 +2,8 @@
 
 基于 **Rust 共享核心（`solis-core`）** 打造的跨平台个人影音、音乐与多源媒体播放器。一套底层引擎同时驱动 **Windows 桌面端** 与 **Android 手机 / TV / 车机** 四大终端，兼顾 4K 杜比视界影院画质、全栈多源解析、独立音乐专区与无缝跨端同步体验。
 
+> **iOS 移植进行中**：已新增 `crates/solis-ios-ffi`（UniFFI 桥接）与 `apps/ios`（SwiftUI 工程骨架）。当前为开发骨架，不含音乐板块，详见下方「iOS 移植」章节。
+
 ## 交流与反馈
 
 - **Telegram 交流反馈群**：[点击加入 SolisReel 交流群](https://t.me/+Q-VmBQPgyOo1YWI1)（问题反馈、版本动态与使用交流）
@@ -17,6 +19,7 @@
 | **Android 手机版** | [64位 arm64-v8a](../../releases/download/latest/SolisReel-Android-arm64-v8a.apk) / [32位 armeabi-v7a](../../releases/download/latest/SolisReel-Android-armeabi-v7a.apk) | 支持 Android 7.0+（双内核完整体验推荐 Android 8.0+），自动匹配架构检查更新。 |
 | **Android TV 电视版** | [64位 arm64-v8a](../../releases/download/latest/SolisReel-TV-arm64-v8a.apk) / [32位 armeabi-v7a](../../releases/download/latest/SolisReel-TV-armeabi-v7a.apk) | 独立包名 `com.solisreel.tv`，适配电视大屏左侧栏、遥控器焦点播控与手机扫码推源。 |
 | **Android 车机版** | [64位 arm64-v8a](../../releases/download/latest/SolisReel-Car-arm64-v8a.apk) / [32位 armeabi-v7a](../../releases/download/latest/SolisReel-Car-armeabi-v7a.apk) | 独立包名 `com.solisreel.car`，强制横屏大触控热区、主题同步左侧栏、方向盘媒体键与扫码推源，兼容 32 位老车机。 |
+| **iOS（开发中）** | 暂无正式包 | 见下方「iOS 移植」；需自行用 Xcode 编译，优先企业签 / TestFlight / 侧载。 |
 
 ---
 
@@ -61,8 +64,10 @@
 | --- | --- |
 | `crates/solis-core` | Rust 共享核心库，负责多源与直播解析、离线解密、多源并发搜索、4 路本地 HTTP 缓冲中继、运行日志缓冲及跨端备份（含本地脚本内嵌还原）。 |
 | `crates/solis-android-jni` | Android 原生 JNI 桥接层，将 `solis-core` 核心能力暴露给 Kotlin 层调用。 |
+| `crates/solis-ios-ffi` | **新增** iOS UniFFI 桥接层，将 `solis-core` 暴露给 Swift。 |
 | `apps/desktop` | Windows 桌面端应用，基于 Tauri 2 与原生 `libmpv` 实现 4K 高刷渲染、音乐中心及桌面端交互界面。 |
 | `apps/android` | Android 手机 / TV / 车机多风味应用，基于 Kotlin + Jetpack Compose Material 3 构建，内置 ExoPlayer 与 libmpv 双内核及独立音乐中心。 |
+| `apps/ios` | **新增** iOS SwiftUI 工程骨架（已去掉音乐板块）。 |
 | `runtimes` | 插件运行时与桥接组件（JVM Bridge、Node JS Bridge、Python Bridge），支撑桌面端与移动端的扩展脚本执行。 |
 | `.github/workflows` | GitHub Actions 手动测试包与标签发版工作流配置。 |
 
@@ -83,12 +88,45 @@ cargo ndk -t arm64-v8a -o apps/android/app/src/main/jniLibs build --release -p s
 gradle -p apps/android assembleMobileDebug
 ```
 
+### iOS（开发骨架）
+
+```bash
+# 在 macOS 上构建 FFI 静态库 / XCFramework
+./apps/ios/Scripts/build-ios.sh
+
+# 详细说明见
+# - apps/ios/README.md
+# - crates/solis-ios-ffi/README.md
+```
+
 ### GitHub Actions 构建与发版模式
 
 仓库 `.github/workflows` 包含 4 条独立构建工作流（`build-windows.yml`、`build-android.yml`、`build-tv.yml`、`build-car.yml`），统一采用**手动测试包 + 聚合发版**模式：
 
 - **日常测试构建**：在 Actions 页面手动触发 `Run workflow`，保持 `publish_release = false`（默认），仅输出 Actions Artifacts 测试包，不发布 Release 也不推送更新。
 - **正式统一推送更新**：在手动触发时勾选 `publish_release = true`（可填写 `release_notes`），或推送 `v*` 标签自动同步更新 `latest` Release 与应用内更新清单。
+
+---
+
+## iOS 移植（当前进度）
+
+| 模块 | 状态 |
+|------|------|
+| `solis-ios-ffi`（UniFFI） | ✅ 已落地，源管理 / 历史 / 收藏 / 设置 / 备份可用 |
+| SwiftUI 工程骨架 | ✅ 首页 / 搜索 / 详情 / 播放器 / 源管理 / 历史 / 设置 |
+| 真实多源搜索 & 详情 | 🚧 占位，优先补 HTTP 源 |
+| 音乐中心 | ❌ 本移植版本明确去掉 |
+| 正式签名 IPA | ❌ 需在 macOS + Xcode + 证书环境下完成 |
+
+**使用方式简述：**
+
+1. `git pull` 拉取最新代码
+2. 在 macOS 执行 `./apps/ios/Scripts/build-ios.sh`
+3. 用 UniFFI 生成 Swift 绑定
+4. 在 Xcode 中创建工程，引入 `apps/ios/SolisReel` 源码与 XCFramework
+5. 将 `SolisCoreService` 中的 stub 调用替换为真实 UniFFI 函数后编译运行
+
+更细的步骤见 [`apps/ios/README.md`](apps/ios/README.md) 与 [`crates/solis-ios-ffi/README.md`](crates/solis-ios-ffi/README.md)。
 
 ## 免责声明
 
