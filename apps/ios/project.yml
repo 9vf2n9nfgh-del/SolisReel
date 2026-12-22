@@ -1,0 +1,53 @@
+name: SolisReel
+options:
+  bundleIdPrefix: com.solisreel
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+
+settings:
+  base:
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.9"
+    ENABLE_BITCODE: NO
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: NO
+
+targets:
+  SolisReel:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Sources
+        excludes:
+          - "**/*.md"
+    settings:
+      base:
+        PRODUCT_NAME: SolisReel
+        PRODUCT_BUNDLE_IDENTIFIER: com.solisreel.ios
+        INFOPLIST_FILE: Sources/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/SolisReel-Bridging-Header.h
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        LIBRARY_SEARCH_PATHS:
+          - "$(PROJECT_DIR)/../../crates/solis-ios-ffi/target/aarch64-apple-ios/release"
+          - "$(inherited)"
+        HEADER_SEARCH_PATHS:
+          - "$(PROJECT_DIR)/../../crates/solis-ios-ffi/include"
+          - "$(inherited)"
+        OTHER_LDFLAGS:
+          - "-lsolis_ios_ffi"
+          - "-lresolv"
+          - "$(inherited)"
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
+    dependencies:
+      - sdk: AVFoundation.framework
+      - sdk: AVKit.framework
+      - sdk: JavaScriptCore.framework
+      - sdk: MediaPlayer.framework
+      - sdk: Security.framework
+      - sdk: SystemConfiguration.framework

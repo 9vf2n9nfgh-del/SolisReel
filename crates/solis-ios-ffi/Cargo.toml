@@ -1,0 +1,25 @@
+[workspace]
+
+[package]
+name = "solis-ios-ffi"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "iOS C-ABI staticlib bridge for SolisReel pure-Rust core"
+
+[lib]
+name = "solis_ios_ffi"
+crate-type = ["staticlib"]
+
+[dependencies]
+anyhow = "1"
+chrono = "0.4"
+serde_json = "1"
+solis-core = { path = "../solis-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = true

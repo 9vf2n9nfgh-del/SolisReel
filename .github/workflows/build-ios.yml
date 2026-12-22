@@ -1,0 +1,107 @@
+name: Build iOS IPA (TrollStore & Sideload)
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "是否发布到 GitHub Release（默认仅生成 Actions 测试包）"
+        required: false
+        default: false
+        type: boolean
+      release_notes:
+        description: "Release 更新日志（留空则使用默认说明）"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust iOS target (aarch64-apple-ios)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/solis-ios-ffi -> target
+
+      - name: Build solis-ios-ffi staticlib (arm64)
+        working-directory: crates/solis-ios-ffi
+        run: |
+          cargo build --release --target aarch64-apple-ios
+          ls -lh target/aarch64-apple-ios/release/libsolis_ios_ffi.a
+
+      - name: Prepare iOS AppIcon (1024x1024 PNG)
+        run: |
+          mkdir -p apps/ios/Sources/Assets.xcassets/AppIcon.appiconset
+          printf '{"info":{"author":"xcode","version":1}}\n' > apps/ios/Sources/Assets.xcassets/Contents.json
+          printf '{"images":[{"filename":"AppIcon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}\n' > apps/ios/Sources/Assets.xcassets/AppIcon.appiconset/Contents.json
+          sips -z 1024 1024 -s format png apps/desktop/src-tauri/icons/icon.png \
+            --out apps/ios/Sources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+          ls -lh apps/ios/Sources/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+
+      - name: Install XcodeGen and generate Xcode project
+        working-directory: apps/ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          ls -la SolisReel.xcodeproj
+
+      - name: Build unsigned SolisReel.app (iOS arm64)
+        working-directory: apps/ios
+        run: |
+          xcodebuild \
+            -project SolisReel.xcodeproj \
+            -scheme SolisReel \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            BUILD_DIR="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            clean build
+
+      - name: Package universal unsigned IPA (TrollStore & Sideload compatible)
+        id: pack
+        working-directory: apps/ios
+        run: |
+          APP_PATH="build/Release-iphoneos/SolisReel.app"
+          test -d "$APP_PATH"
+          rm -rf dist Payload
+          mkdir -p dist Payload
+          cp -R "$APP_PATH" Payload/SolisReel.app
+          # Remove any stray code signature folders so both TrollStore and self-sign tools accept cleanly
+          rm -rf Payload/SolisReel.app/_CodeSignature
+          IPA_NAME="SolisReel-iOS-arm64-unsigned-b${GITHUB_RUN_NUMBER}.ipa"
+          zip -r -9 "dist/${IPA_NAME}" Payload
+          ls -lh "dist/${IPA_NAME}"
+          echo "ipa_name=${IPA_NAME}" >> "$GITHUB_OUTPUT"
+          echo "ipa_path=apps/ios/dist/${IPA_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload iOS IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SolisReel-iOS-IPA-b${{ github.run_number }}
+          path: ${{ steps.pack.outputs.ipa_path }}
+          retention-days: 30
+
+      - name: Publish GitHub Release (Optional)
+        if: ${{ inputs.publish_release == true }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ios-v1.0.0-b${{ github.run_number }}
+          name: SolisReel iOS v1.0.0 (b${{ github.run_number }})
+          body: |
+            ${{ inputs.release_notes || 'SolisReel 曜影 iOS 未签名通用包（支持巨魔 TrollStore 永久安装 / AltStore / SideStore / 爱思 / 个人证书自签安装）。' }}
+          files: ${{ steps.pack.outputs.ipa_path }}
