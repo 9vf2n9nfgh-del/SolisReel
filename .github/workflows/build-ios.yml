@@ -19,10 +19,17 @@ permissions:
 
 jobs:
   build-ios:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Record runner environment
+        run: |
+          echo "Runner architecture: $(uname -m)"
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Install Rust iOS target (aarch64-apple-ios)
         uses: dtolnay/rust-toolchain@stable
