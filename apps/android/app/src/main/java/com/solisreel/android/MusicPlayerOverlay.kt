@@ -1713,6 +1713,8 @@ fun MusicHubScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val hubPrefs = remember(context) { context.getSharedPreferences("solis_music_hub_prefs", Context.MODE_PRIVATE) }
+    val hubConfig = androidx.compose.ui.platform.LocalConfiguration.current
+    val isCompactLandscape = hubConfig.screenHeightDp < 540 || hubConfig.screenWidthDp > hubConfig.screenHeightDp
     var musicSources by remember { mutableStateOf<List<MusicSourceItem>>(emptyList()) }
     var selectedSourceId by remember { mutableStateOf(hubPrefs.getString("last_source_id", "").orEmpty()) }
     var searchQuery by remember { mutableStateOf("") }
@@ -2207,7 +2209,7 @@ fun MusicHubScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .padding(horizontal = if (isCompactLandscape) 12.dp else 16.dp, vertical = if (isCompactLandscape) 4.dp else 10.dp)
         ) {
             BackHandler {
                 if (detailCard != null) {
@@ -3325,7 +3327,7 @@ fun MusicHubScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 10.dp),
+                        .padding(bottom = if (isCompactLandscape) 6.dp else 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -3537,12 +3539,17 @@ fun MusicHubScreen(
                     )
                     Spacer(Modifier.width(8.dp))
 
-                    // 右列：5 个功能小胶囊 + 搜索框 + 内容列表
-                    Column(
+                    // 右列：统一可滚动列表（快捷胶囊 + 搜索框 + 榜单头卡 + 歌曲列表全部随页面滚动，横屏/宽窄屏永不遮挡）
+                    val rightBottomPad = if (isCompactLandscape) 68.dp else 148.dp
+                    LazyColumn(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxHeight()
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 6.dp else 8.dp),
+                        contentPadding = PaddingValues(bottom = rightBottomPad)
                     ) {
+                        item(key = "right_quick_and_search") {
+                            Column(modifier = Modifier.fillMaxWidth()) {
                         val quickTags = listOf("随机听歌", "每日推荐", "猜你喜欢", "新歌推荐", "歌手")
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -3710,268 +3717,68 @@ fun MusicHubScreen(
                     }
                 }
 
-                if (loading || (!isRightSearchList && inlineBoardLoading)) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = Color(0xFFF3B848))
-                    }
-                } else if (!isRightSearchList && selectedBoardCard != null) {
-                    val boardCard = selectedBoardCard!!
-                    val activeInlineRoute = inlineBoardRoutes.getOrNull(inlineBoardRouteIdx) ?: inlineBoardRoutes.firstOrNull()
-                    if (activeInlineRoute == null) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = statusMsg ?: "该榜单暂无可播放曲目",
-                                color = Color(0xAAF5C463),
-                                fontSize = 12.sp
-                            )
-                        }
-                    } else {
-                        // 紧凑榜单头卡（封面 + 标题 + 曲目数 + 播放全部）
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color(0x1CFFFFFF),
-                            border = BorderStroke(1.dp, Color(0x33F3B848)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                val bCover = inlineBoardPoster.ifBlank { boardCard.pic }
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = Color(0x24F3B848),
-                                    modifier = Modifier.size(44.dp)
-                                ) {
-                                    if (bCover.isNotBlank()) {
-                                        AsyncImage(
-                                            model = bCover,
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color(0xFFF3B848), modifier = Modifier.size(22.dp))
-                                        }
-                                    }
-                                }
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(horizontal = 10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(
-                                        text = boardCard.title,
-                                        color = Color.White,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "共 ${activeInlineRoute.episodes.size} 首${if (boardCard.remarks.isNotBlank()) " · ${boardCard.remarks}" else ""}",
-                                        color = Color(0x99FFFFFF),
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = Color(0xFFF3B848),
-                                    modifier = Modifier.clickable { playFromInlineBoard(0) }
-                                ) {
-                                    Text(
-                                        text = "播放全部",
-                                        color = Color(0xFF1A140E),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                    )
-                                }
                             }
                         }
-                        if (inlineBoardRoutes.size > 1) {
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 8.dp)
-                            ) {
-                                itemsIndexed(inlineBoardRoutes) { idx, r ->
-                                    val rActive = idx == inlineBoardRouteIdx
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = if (rActive) Color(0xFFF3B848) else Color(0x1CFFFFFF),
-                                        modifier = Modifier.clickable { inlineBoardRouteIdx = idx }
-                                    ) {
-                                        Text(
-                                            text = "${r.name} (${r.episodes.size})",
-                                            color = if (rActive) Color(0xFF1A140E) else Color(0xDDFFFFFF),
-                                            fontSize = 11.sp,
-                                            fontWeight = if (rActive) FontWeight.SemiBold else FontWeight.Normal,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        LazyColumn(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            contentPadding = PaddingValues(bottom = 148.dp)
-                        ) {
-                            itemsIndexed(activeInlineRoute.episodes) { idx, ep ->
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = Color(0x14FFFFFF),
+
+                        if (loading || (!isRightSearchList && inlineBoardLoading)) {
+                            item(key = "right_loading") {
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { playFromInlineBoard(idx) }
+                                        .padding(vertical = 36.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Row(
+                                    CircularProgressIndicator(color = Color(0xFFF3B848))
+                                }
+                            }
+                        } else if (!isRightSearchList && selectedBoardCard != null) {
+                            val boardCard = selectedBoardCard!!
+                            val activeInlineRoute = inlineBoardRoutes.getOrNull(inlineBoardRouteIdx) ?: inlineBoardRoutes.firstOrNull()
+                            if (activeInlineRoute == null) {
+                                item(key = "right_board_empty") {
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                            .padding(vertical = 32.dp),
+                                        contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            text = String.format("%02d", idx + 1),
-                                            color = if (idx < 3) Color(0xFFF3B848) else Color(0x88F5C463),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.width(26.dp)
+                                            text = statusMsg ?: "该榜单暂无可播放曲目",
+                                            color = Color(0xAAF5C463),
+                                            fontSize = 12.sp
                                         )
-                                        Text(
-                                            text = ep.name,
-                                            color = Color.White,
-                                            fontSize = 13.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        val rowTrack = SavedMusicTrack(
-                                            name = ep.name,
-                                            url = ep.url,
-                                            coverUrl = inlineBoardPoster.ifBlank { boardCard.pic },
-                                            sourceKey = boardCard.sourceId,
-                                            vodId = boardCard.id,
-                                            routeName = activeInlineRoute.name
-                                        )
-                                        val rowFav = libState.favorites.any { it.url == ep.url }
-                                        IconButton(
-                                            onClick = {
-                                                val nowFav = MusicLibraryStore.toggleFavorite(context, rowTrack)
-                                                Toast.makeText(context, if (nowFav) "已收藏歌曲" else "已取消收藏", Toast.LENGTH_SHORT).show()
-                                            },
-                                            modifier = Modifier.size(28.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = if (rowFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                                contentDescription = "收藏",
-                                                tint = if (rowFav) Color(0xFFFF5E7E) else Color(0x77FFFFFF),
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { playlistPickerTrack = rowTrack },
-                                            modifier = Modifier.size(28.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.PlaylistAdd,
-                                                contentDescription = "加入歌单",
-                                                tint = Color(0xBBF5C463),
-                                                modifier = Modifier.size(17.dp)
-                                            )
-                                        }
                                     }
                                 }
-                            }
-                        }
-                    }
-                } else {
-                    statusMsg?.let { msg ->
-                        Text(
-                            text = msg,
-                            color = Color(0xAAF5C463),
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(bottom = 8.dp)
-                        )
-                    }
-                    // Level 2: Modern Editorial Featured Hero + 2-Column Square Album/Chart Grid
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 148.dp)
-                    ) {
-                        val hero = tracks.firstOrNull()
-                        if (hero != null) {
-                            item(key = "hero_${hero.id}") {
-                                val heroBusy = openingTrackId == hero.id
-                                Surface(
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = Color(0x20FFFFFF),
-                                    border = BorderStroke(1.dp, Color(0x38F3B848)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(126.dp)
-                                        .clickable { openTrackDetail(hero) }
-                                ) {
-                                    Box(modifier = Modifier.fillMaxSize()) {
-                                        if (hero.pic.isNotBlank()) {
-                                            AsyncImage(
-                                                model = hero.pic,
-                                                contentDescription = null,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize().blur(12.dp)
-                                            )
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .background(
-                                                        Brush.horizontalGradient(
-                                                            listOf(Color(0xDD120D0A), Color(0x88120D0A))
-                                                        )
-                                                    )
-                                            )
-                                        }
+                            } else {
+                                item(key = "right_board_header_${boardCard.id}") {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = Color(0x1CFFFFFF),
+                                        border = BorderStroke(1.dp, Color(0x33F3B848)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
                                         Row(
                                             modifier = Modifier
-                                                .fillMaxSize()
-                                                .padding(12.dp),
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
+                                            val bCover = inlineBoardPoster.ifBlank { boardCard.pic }
                                             Surface(
-                                                shape = RoundedCornerShape(12.dp),
-                                                color = Color(0x28F3B848),
-                                                modifier = Modifier.size(86.dp)
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = Color(0x24F3B848),
+                                                modifier = Modifier.size(40.dp)
                                             ) {
-                                                if (hero.pic.isNotBlank()) {
+                                                if (bCover.isNotBlank()) {
                                                     AsyncImage(
-                                                        model = hero.pic,
+                                                        model = bCover,
                                                         contentDescription = null,
                                                         contentScale = ContentScale.Crop,
                                                         modifier = Modifier.fillMaxSize()
                                                     )
                                                 } else {
                                                     Box(contentAlignment = Alignment.Center) {
-                                                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color(0xFFF3B848), modifier = Modifier.size(32.dp))
+                                                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color(0xFFF3B848), modifier = Modifier.size(20.dp))
                                                     }
                                                 }
                                             }
@@ -3979,192 +3786,278 @@ fun MusicHubScreen(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .padding(horizontal = 10.dp),
-                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
                                             ) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    color = Color(0x3AF3B848)
-                                                ) {
-                                                    Text(
-                                                        text = "精选推荐",
-                                                        color = Color(0xFFF5C463),
-                                                        fontSize = 10.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                    )
-                                                }
                                                 Text(
-                                                    text = hero.title,
+                                                    text = boardCard.title,
                                                     color = Color.White,
-                                                    fontSize = 15.sp,
+                                                    fontSize = 14.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    maxLines = 2,
+                                                    maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
-                                                if (hero.remarks.isNotBlank()) {
-                                                    Text(
-                                                        text = hero.remarks,
-                                                        color = Color(0xBBFFFFFF),
-                                                        fontSize = 11.sp,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
+                                                Text(
+                                                    text = "共 ${activeInlineRoute.episodes.size} 首${if (boardCard.remarks.isNotBlank()) " · ${boardCard.remarks}" else ""}",
+                                                    color = Color(0x99FFFFFF),
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             }
                                             Surface(
-                                                shape = CircleShape,
+                                                shape = RoundedCornerShape(999.dp),
                                                 color = Color(0xFFF3B848),
-                                                modifier = Modifier.size(36.dp)
+                                                modifier = Modifier.clickable { playFromInlineBoard(0) }
                                             ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    if (heroBusy) {
-                                                        CircularProgressIndicator(color = Color(0xFF1A140E), strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                                                    } else {
-                                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "播放", tint = Color(0xFF1A140E), modifier = Modifier.size(22.dp))
-                                                    }
+                                                Text(
+                                                    text = "播放全部",
+                                                    color = Color(0xFF1A140E),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (inlineBoardRoutes.size > 1) {
+                                    item(key = "right_board_routes_${boardCard.id}") {
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            itemsIndexed(inlineBoardRoutes) { idx, r ->
+                                                val rActive = idx == inlineBoardRouteIdx
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = if (rActive) Color(0xFFF3B848) else Color(0x1CFFFFFF),
+                                                    modifier = Modifier.clickable { inlineBoardRouteIdx = idx }
+                                                ) {
+                                                    Text(
+                                                        text = "${r.name} (${r.episodes.size})",
+                                                        color = if (rActive) Color(0xFF1A140E) else Color(0xDDFFFFFF),
+                                                        fontSize = 11.sp,
+                                                        fontWeight = if (rActive) FontWeight.SemiBold else FontWeight.Normal,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                    )
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            }
-                        }
-                        val gridRows = tracks.drop(1).chunked(2)
-                        items(gridRows) { pair ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                pair.forEach { card ->
-                                    val busy = openingTrackId == card.id
+                                itemsIndexed(activeInlineRoute.episodes) { idx, ep ->
                                     Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = Color(0x18FFFFFF),
-                                        border = BorderStroke(0.75.dp, Color(0x22FFFFFF)),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color(0x14FFFFFF),
                                         modifier = Modifier
-                                            .weight(1f)
-                                            .aspectRatio(0.92f)
-                                            .clickable { openTrackDetail(card) }
+                                            .fillMaxWidth()
+                                            .clickable { playFromInlineBoard(idx) }
                                     ) {
-                                        Box(modifier = Modifier.fillMaxSize()) {
-                                            if (card.pic.isNotBlank()) {
-                                                AsyncImage(
-                                                    model = card.pic,
-                                                    contentDescription = null,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = String.format("%02d", idx + 1),
+                                                color = if (idx < 3) Color(0xFFF3B848) else Color(0x88F5C463),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.width(26.dp)
+                                            )
+                                            Text(
+                                                text = ep.name,
+                                                color = Color.White,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            val rowTrack = SavedMusicTrack(
+                                                name = ep.name,
+                                                url = ep.url,
+                                                coverUrl = inlineBoardPoster.ifBlank { boardCard.pic },
+                                                sourceKey = boardCard.sourceId,
+                                                vodId = boardCard.id,
+                                                routeName = activeInlineRoute.name
+                                            )
+                                            val rowFav = libState.favorites.any { it.url == ep.url }
+                                            IconButton(
+                                                onClick = {
+                                                    val nowFav = MusicLibraryStore.toggleFavorite(context, rowTrack)
+                                                    Toast.makeText(context, if (nowFav) "已收藏歌曲" else "已取消收藏", Toast.LENGTH_SHORT).show()
+                                                },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (rowFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                                    contentDescription = "收藏",
+                                                    tint = if (rowFav) Color(0xFFFF5E7E) else Color(0x77FFFFFF),
+                                                    modifier = Modifier.size(16.dp)
                                                 )
-                                            } else {
+                                            }
+                                            IconButton(
+                                                onClick = { playlistPickerTrack = rowTrack },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PlaylistAdd,
+                                                    contentDescription = "加入歌单",
+                                                    tint = Color(0xBBF5C463),
+                                                    modifier = Modifier.size(17.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            statusMsg?.let { msg ->
+                                item(key = "right_status_msg") {
+                                    Text(
+                                        text = msg,
+                                        color = Color(0xAAF5C463),
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(bottom = 4.dp)
+                                    )
+                                }
+                            }
+                            val cols = if (isCompactLandscape) 3 else 2
+                            val gridRows = tracks.chunked(cols)
+                            items(gridRows) { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowItems.forEach { card ->
+                                        val busy = openingTrackId == card.id
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = Color(0x18FFFFFF),
+                                            border = BorderStroke(0.75.dp, Color(0x22FFFFFF)),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(if (isCompactLandscape) 108.dp else 148.dp)
+                                                .clickable { openTrackDetail(card) }
+                                        ) {
+                                            Box(modifier = Modifier.fillMaxSize()) {
+                                                if (card.pic.isNotBlank()) {
+                                                    AsyncImage(
+                                                        model = card.pic,
+                                                        contentDescription = null,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                } else {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .background(
+                                                                Brush.linearGradient(
+                                                                    listOf(Color(0xFF2B2118), Color(0xFF17131B))
+                                                                )
+                                                            ),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color(0x88F3B848), modifier = Modifier.size(32.dp))
+                                                    }
+                                                }
                                                 Box(
                                                     modifier = Modifier
                                                         .fillMaxSize()
                                                         .background(
-                                                            Brush.linearGradient(
-                                                                listOf(Color(0xFF2B2118), Color(0xFF17131B))
+                                                            Brush.verticalGradient(
+                                                                colors = listOf(Color.Transparent, Color(0x33000000), Color(0xE60B090C))
                                                             )
-                                                        ),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = Color(0x88F3B848), modifier = Modifier.size(38.dp))
-                                                }
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .background(
-                                                        Brush.verticalGradient(
-                                                            colors = listOf(Color.Transparent, Color(0x33000000), Color(0xE60B090C))
                                                         )
+                                                )
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = Color(0xCCF3B848),
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(6.dp)
+                                                        .size(26.dp)
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        if (busy) {
+                                                            CircularProgressIndicator(color = Color(0xFF1A140E), strokeWidth = 2.dp, modifier = Modifier.size(13.dp))
+                                                        } else {
+                                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color(0xFF1A140E), modifier = Modifier.size(16.dp))
+                                                        }
+                                                    }
+                                                }
+                                                Column(
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomStart)
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = card.title,
+                                                        color = Color.White,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
-                                            )
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = Color(0xCCF3B848),
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .padding(8.dp)
-                                                    .size(28.dp)
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    if (busy) {
-                                                        CircularProgressIndicator(color = Color(0xFF1A140E), strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
-                                                    } else {
-                                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color(0xFF1A140E), modifier = Modifier.size(18.dp))
+                                                    if (card.remarks.isNotBlank()) {
+                                                        Text(
+                                                            text = card.remarks,
+                                                            color = Color(0xBBFFFFFF),
+                                                            fontSize = 10.sp,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
                                                     }
                                                 }
                                             }
-                                            Column(
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomStart)
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 9.dp, vertical = 8.dp)
-                                            ) {
-                                                Text(
-                                                    text = card.title,
-                                                    color = Color.White,
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                if (card.remarks.isNotBlank()) {
-                                                    Text(
-                                                        text = card.remarks,
-                                                        color = Color(0xBBFFFFFF),
-                                                        fontSize = 10.sp,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.padding(top = 1.dp)
-                                                    )
-                                                }
-                                            }
                                         }
                                     }
-                                }
-                                if (pair.size == 1) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
-                            }
-                        }
-                        if (hasMore && selectedCategoryId.isNotBlank()) {
-                            item(key = "auto_load_more_${selectedCategoryId}_${currentPage}") {
-                                LaunchedEffect(selectedCategoryId, currentPage, hasMore, loadingMore) {
-                                    if (hasMore && !loadingMore) {
-                                        loadCategory(selectedCategoryId, currentPage + 1, true)
+                                    repeat(cols - rowItems.size) {
+                                        Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 10.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.clickable(enabled = !loadingMore) {
+                            }
+                            if (hasMore && selectedCategoryId.isNotBlank()) {
+                                item(key = "auto_load_more_${selectedCategoryId}_${currentPage}") {
+                                    LaunchedEffect(selectedCategoryId, currentPage, hasMore, loadingMore) {
+                                        if (hasMore && !loadingMore) {
                                             loadCategory(selectedCategoryId, currentPage + 1, true)
                                         }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 10.dp),
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        if (loadingMore) {
-                                            CircularProgressIndicator(
-                                                color = Color(0xFFF3B848),
-                                                strokeWidth = 2.dp,
-                                                modifier = Modifier.size(16.dp)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.clickable(enabled = !loadingMore) {
+                                                loadCategory(selectedCategoryId, currentPage + 1, true)
+                                            }
+                                        ) {
+                                            if (loadingMore) {
+                                                CircularProgressIndicator(
+                                                    color = Color(0xFFF3B848),
+                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = if (loadingMore) "正在自动加载下一页..." else "滑到底部自动加载更多",
+                                                color = Color(0xCCF5C463),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium
                                             )
                                         }
-                                        Text(
-                                            text = if (loadingMore) "正在自动加载下一页..." else "滑到底部自动加载更多",
-                                            color = Color(0xCCF5C463),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
                                     }
                                 }
                             }
                         }
-                    }
-                }
                     }
                 }
             }
@@ -4201,39 +4094,70 @@ fun MusicHubScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .padding(horizontal = 8.dp, vertical = if (isCompactLandscape) 4.dp else 6.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         musicNavItems.forEach { (idx, label, icon) ->
                             val selected = activeHubTab == idx
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(if (selected) Color(0x2CF3B848) else Color.Transparent)
-                                    .clickable {
-                                        activeHubTab = idx
-                                        if (idx != 2) selectedPlaylistId = null
-                                    }
-                                    .padding(vertical = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = label,
-                                    tint = if (selected) Color(0xFFF5C463) else Color(0x99FFFFFF),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = label,
-                                    color = if (selected) Color(0xFFF5C463) else Color(0x99FFFFFF),
-                                    fontSize = 10.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 1
-                                )
+                            if (isCompactLandscape) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(if (selected) Color(0x2CF3B848) else Color.Transparent)
+                                        .clickable {
+                                            activeHubTab = idx
+                                            if (idx != 2) selectedPlaylistId = null
+                                        }
+                                        .padding(vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = label,
+                                        tint = if (selected) Color(0xFFF5C463) else Color(0x99FFFFFF),
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        text = label,
+                                        color = if (selected) Color(0xFFF5C463) else Color(0x99FFFFFF),
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1
+                                    )
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(if (selected) Color(0x2CF3B848) else Color.Transparent)
+                                        .clickable {
+                                            activeHubTab = idx
+                                            if (idx != 2) selectedPlaylistId = null
+                                        }
+                                        .padding(vertical = 6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = label,
+                                        tint = if (selected) Color(0xFFF5C463) else Color(0x99FFFFFF),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = label,
+                                        color = if (selected) Color(0xFFF5C463) else Color(0x99FFFFFF),
+                                        fontSize = 10.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                     }

@@ -147,8 +147,8 @@ fun TvSideRail(
     isCarMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val navItems = remember {
-        listOf(
+    val navItems = remember(isCarMode) {
+        val all = listOf(
             TvNavItem("home", "首页", Icons.Default.Home),
             TvNavItem("search", "搜索", Icons.Default.Search),
             TvNavItem("live", "直播", Icons.Default.LiveTv),
@@ -157,17 +157,20 @@ fun TvSideRail(
             TvNavItem("library", "片库", Icons.Default.Bookmark),
             TvNavItem("settings", "设置", Icons.Default.Settings)
         )
+        if (isCarMode) all.filterNot { it.route == "music" || it.route == "library" } else all
+    }
+    val cs = MaterialTheme.colorScheme
+    val railBrush = if (isCarMode) {
+        Brush.verticalGradient(listOf(cs.surface.copy(alpha = 0.96f), cs.surfaceVariant.copy(alpha = 0.72f)))
+    } else {
+        Brush.verticalGradient(listOf(Color(0xFF0A141C), Color(0xFF071017)))
     }
 
     Column(
         modifier = modifier
             .width(if (isCarMode) 136.dp else 126.dp)
             .fillMaxHeight()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF0A141C), Color(0xFF071017))
-                )
-            )
+            .background(railBrush)
             .padding(vertical = 10.dp, horizontal = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -179,13 +182,13 @@ fun TvSideRail(
             Surface(
                 modifier = Modifier.size(32.dp),
                 shape = RoundedCornerShape(9.dp),
-                color = Color(0xFF10B981)
+                color = if (isCarMode) cs.primary else Color(0xFF10B981)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = null,
-                        tint = Color(0xFF052017),
+                        tint = if (isCarMode) cs.onPrimary else Color(0xFF052017),
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -193,13 +196,13 @@ fun TvSideRail(
             Column {
                 Text(
                     text = if (isCarMode) "曜影 车机" else "曜影 TV",
-                    color = Color(0xFFF1F8FF),
+                    color = if (isCarMode) cs.onSurface else Color(0xFFF1F8FF),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = "v$appVersion",
-                    color = Color(0xFF8FB3C8),
+                    color = if (isCarMode) cs.onSurfaceVariant else Color(0xFF8FB3C8),
                     fontSize = 10.sp
                 )
             }
@@ -222,15 +225,31 @@ fun TvSideRail(
                     ),
                     label = "rail_item_bounce"
                 )
-                val bg = when {
-                    focused -> Color(0xFF00E5B0)
-                    selected -> Color(0xFF10B981).copy(alpha = 0.22f)
-                    else -> Color.Transparent
+                val bg = if (isCarMode) {
+                    when {
+                        focused -> cs.primary
+                        selected -> cs.primaryContainer
+                        else -> Color.Transparent
+                    }
+                } else {
+                    when {
+                        focused -> Color(0xFF00E5B0)
+                        selected -> Color(0xFF10B981).copy(alpha = 0.22f)
+                        else -> Color.Transparent
+                    }
                 }
-                val borderStroke = when {
-                    focused -> BorderStroke(3.dp, Color.White)
-                    selected -> BorderStroke(1.2.dp, Color(0xFF34D399).copy(alpha = 0.55f))
-                    else -> null
+                val borderStroke = if (isCarMode) {
+                    when {
+                        focused -> BorderStroke(2.dp, cs.onPrimary)
+                        selected -> BorderStroke(1.2.dp, cs.primary.copy(alpha = 0.55f))
+                        else -> null
+                    }
+                } else {
+                    when {
+                        focused -> BorderStroke(3.dp, Color.White)
+                        selected -> BorderStroke(1.2.dp, Color(0xFF34D399).copy(alpha = 0.55f))
+                        else -> null
+                    }
                 }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -252,19 +271,35 @@ fun TvSideRail(
                         Icon(
                             imageVector = item.icon,
                             contentDescription = item.label,
-                            tint = when {
-                                focused -> Color(0xFF042219)
-                                selected -> Color(0xFF6EE7B7)
-                                else -> Color(0xFFB4C9D8)
+                            tint = if (isCarMode) {
+                                when {
+                                    focused -> cs.onPrimary
+                                    selected -> cs.primary
+                                    else -> cs.onSurfaceVariant
+                                }
+                            } else {
+                                when {
+                                    focused -> Color(0xFF042219)
+                                    selected -> Color(0xFF6EE7B7)
+                                    else -> Color(0xFFB4C9D8)
+                                }
                             },
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
                             text = item.label,
-                            color = when {
-                                focused -> Color(0xFF042219)
-                                selected -> Color.White
-                                else -> Color(0xFFC9DAE6)
+                            color = if (isCarMode) {
+                                when {
+                                    focused -> cs.onPrimary
+                                    selected -> cs.onPrimaryContainer
+                                    else -> cs.onSurface
+                                }
+                            } else {
+                                when {
+                                    focused -> Color(0xFF042219)
+                                    selected -> Color.White
+                                    else -> Color(0xFFC9DAE6)
+                                }
                             },
                             fontSize = 14.sp,
                             fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Normal
@@ -286,8 +321,16 @@ fun TvSideRail(
         )
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = if (qrFocused) Color(0xFF00E5B0) else Color.White.copy(alpha = 0.06f),
-            border = if (qrFocused) BorderStroke(3.dp, Color.White) else BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+            color = if (isCarMode) {
+                if (qrFocused) cs.primary else cs.primaryContainer.copy(alpha = 0.55f)
+            } else {
+                if (qrFocused) Color(0xFF00E5B0) else Color.White.copy(alpha = 0.06f)
+            },
+            border = if (isCarMode) {
+                if (qrFocused) BorderStroke(2.dp, cs.onPrimary) else BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.65f))
+            } else {
+                if (qrFocused) BorderStroke(3.dp, Color.White) else BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(38.dp)
@@ -304,13 +347,21 @@ fun TvSideRail(
                 Icon(
                     imageVector = Icons.Default.QrCode2,
                     contentDescription = "扫码推源",
-                    tint = if (qrFocused) Color(0xFF042219) else Color(0xFF6EE7B7),
+                    tint = if (isCarMode) {
+                        if (qrFocused) cs.onPrimary else cs.primary
+                    } else {
+                        if (qrFocused) Color(0xFF042219) else Color(0xFF6EE7B7)
+                    },
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = "扫码推源",
-                    color = if (qrFocused) Color(0xFF042219) else Color(0xFFE6F4FA),
+                    color = if (isCarMode) {
+                        if (qrFocused) cs.onPrimary else cs.onSurface
+                    } else {
+                        if (qrFocused) Color(0xFF042219) else Color(0xFFE6F4FA)
+                    },
                     fontSize = 12.sp,
                     fontWeight = if (qrFocused) FontWeight.Bold else FontWeight.Medium
                 )

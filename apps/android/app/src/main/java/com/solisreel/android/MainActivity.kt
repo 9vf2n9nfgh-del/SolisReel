@@ -1503,7 +1503,12 @@ quickPendingLocal = Pair(displayName, resolvedPath)
             onDismissRequest = { if (!importingMusicSub) showMusicImportDialog = false },
             title = { Text("导入音乐音源") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
                     Text(
                         text = "仅用于音乐中心（支持洛雪音源 .js 链接或本地 .js 文件，与视频源彻底隔离）",
                         style = MaterialTheme.typography.bodySmall,
@@ -1520,7 +1525,10 @@ quickPendingLocal = Pair(displayName, resolvedPath)
                         value = musicImportUrl,
                         onValueChange = { musicImportUrl = it },
                         label = { Text("在线音源链接（.js / 音乐订阅地址）") },
-                        singleLine = true,
+                        singleLine = false,
+                        minLines = 2,
+                        maxLines = 4,
+                        textStyle = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedButton(
@@ -4079,7 +4087,7 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
         }
                 HorizontalDivider()
         MobilePlayerSettingsCard()
-        if (!TvMode.isTv(context)) {
+        if (!TvMode.isTv(context) && !TvMode.isCar(context)) {
                 HorizontalDivider()
         Text("第三方下载软件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text("配置后，在播放界面点击「下载」将直接调用手机上的下载软件（如 ADM / 1DM / 迅雷 / Aria2 等）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -4258,7 +4266,7 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
                 }
             }
         }
-        val isTvSettingsSub = remember { TvMode.isTv(context) }
+        val isTvSettingsSub = remember { TvMode.isTv(context) || TvMode.isCar(context) }
         if (sourceSubTab == 0) {
             if (!isTvSettingsSub) {
             OutlinedTextField(
@@ -4315,7 +4323,7 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
             } else {
                 Text(
-                    "电视端请使用左侧「扫码推源」添加视频订阅或恢复备份",
+                    if (TvMode.isCar(context)) "车机端请使用左侧「扫码推源」添加视频订阅或恢复备份" else "电视端请使用左侧「扫码推源」添加视频订阅或恢复备份",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -4384,7 +4392,7 @@ FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.
             }
             } else {
                 Text(
-                    "电视端请使用左侧「扫码推源」导入音乐音源或恢复备份",
+                    if (TvMode.isCar(context)) "车机端请使用左侧「扫码推源」导入音乐音源或恢复备份" else "电视端请使用左侧「扫码推源」导入音乐音源或恢复备份",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
