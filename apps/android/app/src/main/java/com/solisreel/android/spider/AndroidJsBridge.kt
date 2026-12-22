@@ -180,7 +180,15 @@ class AndroidJsBridge(private val context: Context) {
             File(trimmed).exists() -> trimmed
             baseUrl.isNotBlank() -> {
                 if (baseUrl.startsWith("http://") || baseUrl.startsWith("https://")) {
-                    runCatching { URL(URL(baseUrl), trimmed).toString() }.getOrDefault(trimmed)
+                    val looksLikeForeignLocalPath =
+                        trimmed.startsWith("/") ||
+                            (trimmed.length >= 3 && trimmed[0].isLetter() && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/')) ||
+                            trimmed.contains("solis_lx_")
+                    if (looksLikeForeignLocalPath) {
+                        baseUrl
+                    } else {
+                        runCatching { URL(URL(baseUrl), trimmed).toString() }.getOrDefault(trimmed)
+                    }
                 } else {
                     val baseFile = if (baseUrl.startsWith("file://")) File(baseUrl.removePrefix("file://")) else File(baseUrl)
                     val baseDir = if (baseFile.isDirectory) baseFile else baseFile.parentFile
@@ -520,15 +528,46 @@ class AndroidJsBridge(private val context: Context) {
         return code
     }
 
-    private fun downloadText(url: String): String {
-        val request = Request.Builder().url(url).get().build()
-        httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IllegalStateException("Failed to fetch script ($url): HTTP ${response.code}")
+    private fun buildGithubMirrorCandidates(url: String): List<String> {
+        val list = mutableListOf(url)
+        if (url.startsWith("https://raw.githubusercontent.com/")) {
+            val rest = url.removePrefix("https://raw.githubusercontent.com/")
+            list.add("https://ghfast.top/$url")
+            list.add("https://gh-proxy.com/$url")
+            list.add("https://raw.gitmirror.com/$rest")
+            val parts = rest.split("/", limit = 4)
+            if (parts.size == 4) {
+                list.add("https://cdn.jsdelivr.net/gh/${parts[0]}/${parts[1]}@${parts[2]}/${parts[3]}")
             }
-            return response.body?.string()
-                ?: throw IllegalStateException("Empty script response from $url")
+        } else if (url.startsWith("https://github.com/")) {
+            list.add("https://ghfast.top/$url")
+            list.add("https://gh-proxy.com/$url")
         }
+        return list
+    }
+
+    private fun downloadText(url: String): String {
+        val candidates = buildGithubMirrorCandidates(url)
+        var lastError: Throwable? = null
+        for (candidate in candidates) {
+            try {
+                val request = Request.Builder().url(candidate).get().build()
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        lastError = IllegalStateException("Failed to fetch script ($candidate): HTTP ${response.code}")
+                    } else {
+                        val body = response.body?.string()
+                        if (!body.isNullOrBlank()) {
+                            return body
+                        }
+                        lastError = IllegalStateException("Empty script response from $candidate")
+                    }
+                }
+            } catch (e: Throwable) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IllegalStateException("Failed to fetch script ($url)")
     }
 
     private fun errorJson(message: String): String {

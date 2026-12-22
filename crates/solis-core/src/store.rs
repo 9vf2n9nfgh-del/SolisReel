@@ -34,7 +34,7 @@ impl LocalStore {
                 .with_context(|| format!("创建数据目录失败: {}", parent.display()))?;
         }
 
-        let data = if file_path.exists() {
+        let mut data = if file_path.exists() {
             let raw = tokio::fs::read_to_string(&file_path)
                 .await
                 .with_context(|| format!("读取数据文件失败: {}", file_path.display()))?;
@@ -49,10 +49,41 @@ impl LocalStore {
             initial
         };
 
+        if Self::heal_portable_source_apis(&mut data.sources) {
+            let _ = Self::write_atomic(&file_path, &data).await;
+        }
+
         Ok(Self {
             file_path,
             data: RwLock::new(data),
         })
+    }
+
+    /// 修复在线音源（尤其是旧备份中 `api` 被写成其他设备临时路径的洛雪音源）：
+    /// 若 `api` 为本地路径且当前设备不存在（或指向临时 solis_lx_ 缓存），且 `base_url` 是有效在线链接，则自动恢复为 `base_url`。
+    fn heal_portable_source_apis(sources: &mut [SourceSite]) -> bool {
+        let mut changed = false;
+        for src in sources.iter_mut() {
+            let api_trim = src.api.trim();
+            if api_trim.starts_with("http://") || api_trim.starts_with("https://") {
+                continue;
+            }
+            let Some(base) = src.base_url.as_deref().map(str::trim) else {
+                continue;
+            };
+            if !(base.starts_with("http://") || base.starts_with("https://")) {
+                continue;
+            }
+            let is_lx_temp = src.id.starts_with("lx_") || api_trim.contains("solis_lx_");
+            let is_missing_local_js = !api_trim.is_empty()
+                && !Path::new(api_trim).exists()
+                && (base.to_ascii_lowercase().contains(".js") || src.source_type == "spider_js");
+            if is_lx_temp || is_missing_local_js {
+                src.api = base.to_string();
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn file_path(&self) -> &Path {
@@ -397,37 +428,152 @@ impl LocalStore {
         self.flush_locked(&guard).await?;
         Ok(guard.parses.clone())
     }
-    /// 导出完整配置与数据备份 JSON（含设置、订阅源、直播源、解析接口、历史、收藏、网盘 Cookie）
-   pub async fn export_backup_json(&self) -> Result<String> {
-       let guard = self.data.read().await;
-       let wrapper = serde_json::json!({
-           "schema": "solisreel-backup-v1",
-"exported_at": Utc::now().timestamp(),
-"data": &*guard,
-           });
-       Ok(serde_json::to_string_pretty(&wrapper)?)
+    fn local_file_path_from_api(api: &str) -> Option<PathBuf> {
+        let trimmed = api.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("http://")
+            || trimmed.starts_with("https://")
+            || trimmed.starts_with("assets://")
+            || trimmed.starts_with("csp_")
+        {
+            return None;
+        }
+        let raw_path = trimmed.strip_prefix("file://").unwrap_or(trimmed);
+        let p = Path::new(raw_path);
+        if p.is_file() {
+            Some(p.to_path_buf())
+        } else {
+            None
+        }
     }
 
-    /// 从备份 JSON 恢复全部配置与数据（兼容带 `data` 包装与裸 PersistedData）
+    fn sanitize_embed_segment(input: &str, fallback: &str) -> String {
+        let cleaned: String = input
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let trimmed = cleaned.trim_matches(|c| c == '.' || c == '_');
+        if trimmed.is_empty() {
+            fallback.to_string()
+        } else {
+            trimmed.chars().take(80).collect()
+        }
+    }
+
+    /// 导出完整配置与数据备份 JSON（含设置、订阅源、直播源、解析接口、历史、收藏、网盘 Cookie，以及本地导入的源脚本文件内容）
+    pub async fn export_backup_json(&self) -> Result<String> {
+        let guard = self.data.read().await;
+        let mut embedded_files = serde_json::Map::new();
+        const MAX_EMBED_BYTES: u64 = 2 * 1024 * 1024;
+        for src in &guard.sources {
+            let Some(path) = Self::local_file_path_from_api(&src.api) else {
+                continue;
+            };
+            let Ok(meta) = tokio::fs::metadata(&path).await else {
+                continue;
+            };
+            if meta.len() == 0 || meta.len() > MAX_EMBED_BYTES {
+                continue;
+            }
+            if let Ok(content) = tokio::fs::read_to_string(&path).await {
+                if content.trim().is_empty() {
+                    continue;
+                }
+                let filename = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("source.js")
+                    .to_string();
+                embedded_files.insert(
+                    src.id.clone(),
+                    serde_json::json!({
+                        "filename": filename,
+                        "content": content,
+                    }),
+                );
+            }
+        }
+        let wrapper = serde_json::json!({
+            "schema": "solisreel-backup-v1",
+            "exported_at": Utc::now().timestamp(),
+            "data": &*guard,
+            "embedded_files": embedded_files,
+        });
+        Ok(serde_json::to_string_pretty(&wrapper)?)
+    }
+
+    /// 从备份 JSON 恢复全部配置与数据（兼容带 `data` 包装与裸 PersistedData；自动还原内嵌的本地源脚本文件并自愈在线源链接）
     pub async fn import_backup_json(&self, raw: &str) -> Result<String> {
         let val: serde_json::Value = serde_json::from_str(raw.trim())
             .with_context(|| "备份 JSON 格式无效")?;
+        let embedded_files = val.get("embedded_files").and_then(|v| v.as_object()).cloned();
         let payload = val.get("data").cloned().unwrap_or(val);
-        let restored: PersistedData = serde_json::from_value(payload)
+        let mut restored: PersistedData = serde_json::from_value(payload)
             .with_context(|| "备份数据结构不兼容")?;
-        let summary = format!(
-            "恢复成功：点播源 {} 个、直播源 {} 个、解析接口 {} 个、观看历史 {} 条、收藏 {} 条。",
-            restored.sources.len(),
-            restored.lives.len(),
-            restored.parses.len(),
-            restored.history.len(),
-            restored.favorites.len()
-        );
+
+        let mut restored_local_files = 0usize;
+        if let Some(files_map) = embedded_files {
+            if !files_map.is_empty() {
+                let embed_dir = self
+                    .file_path
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("imported_sources");
+                let _ = tokio::fs::create_dir_all(&embed_dir).await;
+                for src in restored.sources.iter_mut() {
+                    let Some(entry) = files_map.get(&src.id) else {
+                        continue;
+                    };
+                    let Some(content) = entry.get("content").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    let raw_filename = entry
+                        .get("filename")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("source.js");
+                    let safe_id = Self::sanitize_embed_segment(&src.id, "src");
+                    let safe_name = Self::sanitize_embed_segment(raw_filename, "source.js");
+                    let target_path = embed_dir.join(format!("{}_{}", safe_id, safe_name));
+                    if tokio::fs::write(&target_path, content.as_bytes()).await.is_ok() {
+                        src.api = target_path.display().to_string();
+                        restored_local_files += 1;
+                    }
+                }
+            }
+        }
+
+        Self::heal_portable_source_apis(&mut restored.sources);
+        let summary = if restored_local_files > 0 {
+            format!(
+                "恢复成功：点播/音源 {} 个（含内嵌本地脚本 {} 个）、直播源 {} 个、解析接口 {} 个、观看历史 {} 条、收藏 {} 条。",
+                restored.sources.len(),
+                restored_local_files,
+                restored.lives.len(),
+                restored.parses.len(),
+                restored.history.len(),
+                restored.favorites.len()
+            )
+        } else {
+            format!(
+                "恢复成功：点播源 {} 个、直播源 {} 个、解析接口 {} 个、观看历史 {} 条、收藏 {} 条。",
+                restored.sources.len(),
+                restored.lives.len(),
+                restored.parses.len(),
+                restored.history.len(),
+                restored.favorites.len()
+            )
+        };
         let mut guard = self.data.write().await;
         *guard = restored;
         self.flush_locked(&guard).await?;
         Ok(summary)
-   }
+    }
 }
 
 #[cfg(test)]

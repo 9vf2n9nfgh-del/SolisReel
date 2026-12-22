@@ -404,32 +404,75 @@ async function stageRemoteEsmTree(remoteUrl, code, cacheRoot, visiting = new Map
   return targetPath;
 }
 
+function buildGithubMirrorCandidates(rawUrl) {
+  const candidates = [rawUrl];
+  if (rawUrl.startsWith('https://raw.githubusercontent.com/')) {
+    const rest = rawUrl.slice('https://raw.githubusercontent.com/'.length);
+    candidates.push(`https://ghfast.top/${rawUrl}`);
+    candidates.push(`https://gh-proxy.com/${rawUrl}`);
+    candidates.push(`https://raw.gitmirror.com/${rest}`);
+    const parts = rest.split('/');
+    if (parts.length >= 4) {
+      candidates.push(`https://cdn.jsdelivr.net/gh/${parts[0]}/${parts[1]}@${parts[2]}/${parts.slice(3).join('/')}`);
+    }
+  } else if (rawUrl.startsWith('https://github.com/')) {
+    candidates.push(`https://ghfast.top/${rawUrl}`);
+    candidates.push(`https://gh-proxy.com/${rawUrl}`);
+  }
+  return candidates;
+}
+
 const resolvedRemoteCache = new Map();
-async function resolveSpiderPath(api) {
-  if (/^https?:\/\//i.test(api)) {
-    const existing = resolvedRemoteCache.get(api);
+async function resolveSpiderPath(api, baseUrl = '') {
+  let effectiveApi = String(api || '').trim();
+  if (!/^https?:\/\//i.test(effectiveApi)) {
+    const candidateLocal = path.resolve(effectiveApi);
+    if (!fsSync.existsSync(candidateLocal) && /^https?:\/\//i.test(String(baseUrl || '').trim())) {
+      effectiveApi = String(baseUrl).trim();
+    }
+  }
+  if (/^https?:\/\//i.test(effectiveApi)) {
+    const existing = resolvedRemoteCache.get(effectiveApi);
     if (existing) {
       return existing;
     }
     const p = (async () => {
-      const hash = crypto.createHash('sha1').update(api).digest('hex');
+      const hash = crypto.createHash('sha1').update(effectiveApi).digest('hex');
       const dir = path.join(os.tmpdir(), 'solisreel-js-cache', hash);
       await fs.mkdir(dir, { recursive: true });
-      const resp = await fetchWithFallback(api, { headers: { 'User-Agent': 'okhttp/3.15' } }, 20000);
-      if (!resp.ok) throw new Error(`Download spider failed: ${resp.status}`);
-      const code = await resp.text();
-      const localPath = await stageRemoteEsmTree(api, code, dir);
+      const candidates = buildGithubMirrorCandidates(effectiveApi);
+      let code = '';
+      let lastErr = null;
+      for (const candidate of candidates) {
+        try {
+          const resp = await fetchWithFallback(candidate, { headers: { 'User-Agent': 'okhttp/3.15' } }, 20000);
+          if (!resp.ok) {
+            lastErr = new Error(`Download spider failed (${candidate}): ${resp.status}`);
+            continue;
+          }
+          const text = await resp.text();
+          if (text && text.trim()) {
+            code = text;
+            break;
+          }
+          lastErr = new Error(`Empty spider response (${candidate})`);
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      if (!code) throw lastErr || new Error(`Download spider failed: ${effectiveApi}`);
+      const localPath = await stageRemoteEsmTree(effectiveApi, code, dir);
       return { localPath, code };
     })();
-    resolvedRemoteCache.set(api, p);
+    resolvedRemoteCache.set(effectiveApi, p);
     try {
       return await p;
     } catch (e) {
-      resolvedRemoteCache.delete(api);
+      resolvedRemoteCache.delete(effectiveApi);
       throw e;
     }
   }
-  const localPath = path.resolve(api);
+  const localPath = path.resolve(effectiveApi);
   const code = await fs.readFile(localPath, 'utf8');
   return { localPath, code };
 }// DrPyRuleAdapter
@@ -1960,8 +2003,8 @@ async function tryLoadLxMusicSpider(localPath, code) {
   };
 }
 
-async function loadSpiderModule(api) {
-  const { localPath, code } = await resolveSpiderPath(api);
+async function loadSpiderModule(api, baseUrl = '') {
+  const { localPath, code } = await resolveSpiderPath(api, baseUrl);
   const lxSpider = await tryLoadLxMusicSpider(localPath, code);
   if (lxSpider) {
     return lxSpider;
@@ -2027,11 +2070,11 @@ throw new Error('Fallback to VM sandbox');
   }
 }
 
-async function loadSpider(siteId, api, ext) {
-  const key = `${siteId || ''}::${api}`;
+async function loadSpider(siteId, api, ext, baseUrl = '') {
+  const key = `${siteId || ''}::${api}::${baseUrl || ''}`;
   let entry = cache.get(key);
   if (!entry) {
-    const spider = await loadSpiderModule(api);
+    const spider = await loadSpiderModule(api, baseUrl);
     entry = { spider, initialized: false };
     cache.set(key, entry);
   }
@@ -3403,7 +3446,7 @@ const server = http.createServer(async (req, res) => {
         const out = await invokeCatpawSpider(srv, api, action, ext, params);
         return sendJson(res, 200, out);
       }
-      const entry = await loadSpider(site_id, api, ext);
+      const entry = await loadSpider(site_id, api, ext, base_url);
       const { spider } = entry;
       const isDrpyEngine = typeof spider?.getRule === 'function' || typeof spider?.DRPY === 'function';
 

@@ -1435,12 +1435,8 @@ return parse_subscription_bundle_with_base(&content, base.as_deref());
     let text = fetch_text_tvbox(client, &fetch_url).await?;
     let trimmed_text = text.trim();
     if is_lx_music_script(&text) {
-        let temp_path = std::env::temp_dir().join(format!("solis_lx_{}.js", stable_id("lx", &fetch_url)));
-        let path_str = if tokio::fs::write(&temp_path, &text).await.is_ok() {
-            temp_path.display().to_string()
-        } else {
-            fetch_url.clone()
-        };
+        // 在线导入的洛雪音源直接保存原始在线链接，避免写入本机临时目录导致跨端恢复备份或清理缓存后失效
+        let path_str = fetch_url.clone();
         let file_stem = url::Url::parse(&fetch_url)
             .ok()
             .and_then(|u| {
